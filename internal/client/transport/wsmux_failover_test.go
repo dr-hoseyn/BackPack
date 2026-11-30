@@ -209,10 +209,19 @@ func TestWSSMuxShortDialBudgetReservesTimeForBackup(t *testing.T) {
 }
 
 func TestWSSMuxShortDialBudgetAllowsSlowPrimary(t *testing.T) {
+	testWSSMuxSlowRoute(t, false, 650*time.Millisecond)
+}
+
+func TestWSSMuxShortDialBudgetAllowsSlowBackup(t *testing.T) {
+	testWSSMuxSlowRoute(t, true, 340*time.Millisecond)
+}
+
+func testWSSMuxSlowRoute(t *testing.T, useBackup bool, delay time.Duration) {
+	t.Helper()
 	const token = "slow-primary-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
-	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		timer := time.NewTimer(650 * time.Millisecond)
+	healthy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
@@ -231,26 +240,30 @@ func TestWSSMuxShortDialBudgetAllowsSlowPrimary(t *testing.T) {
 			_ = conn.Close()
 		}
 	}))
-	defer primary.Close()
-	backup := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	defer healthy.Close()
+	stalled := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
-	defer backup.Close()
+	defer stalled.Close()
 
-	primaryAddr := primary.Listener.Addr().String()
+	healthyAddr := healthy.Listener.Addr().String()
+	primaryAddr, backupAddr := healthyAddr, stalled.Listener.Addr().String()
+	if useBackup {
+		primaryAddr, backupAddr = backupAddr, primaryAddr
+	}
 	client := &WsMuxTransport{config: &WsMuxConfig{
-		Endpoints: network.NewEndpoints(primaryAddr, backup.Listener.Addr().String()),
+		Endpoints: network.NewEndpoints(primaryAddr, backupAddr),
 		Token:     token, Mode: config.WSSMUX, DialTimeOut: time.Second,
 	}}
 	client.logger = logrus.New()
 	mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
 	conn, err := client.dialTunnel(t.Context(), &mux)
 	if err != nil {
-		t.Fatalf("healthy primary should connect within the round: %v", err)
+		t.Fatalf("healthy route should connect within the round: %v", err)
 	}
 	defer conn.Close()
-	if got := conn.RemoteAddr().String(); got != primaryAddr {
-		t.Fatalf("connected to %s, want primary %s", got, primaryAddr)
+	if got := conn.RemoteAddr().String(); got != healthyAddr {
+		t.Fatalf("connected to %s, want healthy route %s", got, healthyAddr)
 	}
 }
 
@@ -340,8 +353,14 @@ func testOrdinaryDataFallback(t *testing.T, stall bool) {
 			t.Fatalf("generic 503 must be reported separately from admission rejection: %+v", stats)
 		}
 	}
-	if got := rejectedData.Load(); got != 1 {
-		t.Fatalf("primary data route was tried %d times, want 1", got)
+	wantPrimaryDials := int32(1)
+	if stall {
+		// The backup can win while the primary is still pending. Canceling
+		// that attempt does not put the primary in a failure cooldown.
+		wantPrimaryDials = 2
+	}
+	if got := rejectedData.Load(); got != wantPrimaryDials {
+		t.Fatalf("primary data route was tried %d times, want %d", got, wantPrimaryDials)
 	}
 	if control.RemoteAddr().String() != primaryAddr || endpoints.Current() != primaryAddr {
 		t.Fatal("data fallback moved the control route")

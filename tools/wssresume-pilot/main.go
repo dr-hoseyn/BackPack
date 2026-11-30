@@ -156,30 +156,40 @@ func minTime(a, b time.Time) time.Time {
 }
 
 type relay struct {
-	key      []byte
-	target   *net.TCPAddr
-	mu       sync.Mutex
-	sessions map[[16]byte]*stream
+	key         []byte
+	dialBackend func() (*net.TCPConn, error)
+	mu          sync.Mutex
+	sessions    map[[16]byte]*stream
 }
 
 func (r *relay) session(req handshake) (*stream, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if req.flags&openFlag == 0 {
-		if s := r.sessions[req.id]; s != nil {
+		s := r.sessions[req.id]
+		r.mu.Unlock()
+		if s != nil {
 			return s, nil
 		}
 		return nil, errProtocol
 	}
-	if req.offset != 0 || req.flags&eofFlag != 0 || r.sessions[req.id] != nil || len(r.sessions) >= maxStreams {
+	if _, exists := r.sessions[req.id]; req.offset != 0 || req.flags&eofFlag != 0 || exists || len(r.sessions) >= maxStreams {
+		r.mu.Unlock()
 		return nil, errProtocol
 	}
-	app, err := connect(r.target, 500*time.Millisecond)
+	// Reserve the ID and the capacity slot before dialing. A nil entry
+	// keeps duplicate opens out without blocking lookups of live streams.
+	r.sessions[req.id] = nil
+	r.mu.Unlock()
+	app, err := r.dialBackend()
+	r.mu.Lock()
 	if err != nil {
+		delete(r.sessions, req.id)
+		r.mu.Unlock()
 		return nil, err
 	}
 	s := newStream(app)
 	r.sessions[req.id] = s
+	r.mu.Unlock()
 	go s.collect()
 	go func() {
 		<-s.done
@@ -275,7 +285,10 @@ func run(mode, bind, next, keyFile string, trace bool) error {
 		return err
 	}
 	defer ln.Close()
-	r := &relay{key: key, target: target, sessions: make(map[[16]byte]*stream)}
+	r := &relay{
+		key: key, sessions: make(map[[16]byte]*stream),
+		dialBackend: func() (*net.TCPConn, error) { return connect(target, 500*time.Millisecond) },
+	}
 	inFlight := make(chan struct{}, maxStreams)
 	// Both roles listen on loopback. Only the authenticated tunnel reaches
 	// the exit, and the configured backend is fixed for this listener.

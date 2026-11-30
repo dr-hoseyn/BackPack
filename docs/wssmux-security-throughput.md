@@ -202,8 +202,11 @@ the namespace's loopback MTU, offloads and qdiscs.
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the
-configured `dial_timeout`. It tries up to three routes with an 800 ms limit
-per quick attempt, then gives one route that timed out the remaining budget.
+configured `dial_timeout`. It tries up to three routes with an initial quick
+budget of up to 800 ms, adjusted for observed handshake times, then gives one
+route that timed out any remaining budget. A short round can start a backup
+while the preferred dial is still pending. The first successful upgrade wins
+and the other attempt is canceled.
 The control address stays in place. At most 16 WSS Mux upgrades are in flight
 at a time, including requests from pool repair and the control channel.
 

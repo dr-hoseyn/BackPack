@@ -349,6 +349,7 @@ func wssMuxPathChecks(g string, snap metrics.Snapshot) []Check {
 			}
 			if route.CapacityRetryAt.After(time.Now()) {
 				check.Level = CheckWarn
+				check.Detail += fmt.Sprintf(", capacity cooldown until %s", route.CapacityRetryAt.UTC().Format(time.RFC3339))
 				check.Fix = "compare the client connection_pool with the server wssmux_max_sessions and current reservations"
 			}
 			out = append(out, check)
