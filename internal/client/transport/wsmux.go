@@ -297,6 +297,9 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	if cfg.Mode == config.WSSMUX {
 		// Explore alternatives quickly, then give a slow but viable route
 		// its remaining budget if this round found no ready backup.
+		if timeout <= 0 {
+			timeout = 45 * time.Second
+		}
 		round, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		ctx = round
@@ -307,10 +310,8 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	// control and data upgrades may fail independently. Data dials never
 	// move the control preference.
 	var err error
-	attempts := 0
 	var slowRoute string
 	try := func(addr string, timeout time.Duration) *websocket.Conn {
-		attempts++
 		start := time.Now()
 		conn, dialErr := dial(addr, 1, timeout)
 		err = dialErr
@@ -326,14 +327,29 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		}
 		return conn
 	}
+	deadline, _ := ctx.Deadline()
+	probeTimeout := func(remainingRoutes int) time.Duration {
+		if cfg.Mode == config.WSSMUX {
+			// Reserve time for later candidates even when the caller gives
+			// the whole round less than one normal probe timeout.
+			return min(timeout, max(time.Nanosecond, time.Until(deadline)/time.Duration(remainingRoutes)))
+		}
+		return timeout
+	}
+	remainingAttempts := maxAttempts
 	if c.dataRoutes.available(first, time.Now()) {
-		if conn := try(first, timeout); conn != nil {
+		remainingAttempts--
+		if conn := try(first, probeTimeout(min(maxAttempts, cfg.Endpoints.Len()))); conn != nil {
 			return conn, nil
 		}
 	}
+	var candidates [maxAttempts]string
+	count := 0
+	now := time.Now()
 	order := cfg.Endpoints.InPreferenceOrder()
 	offset := 0
-	if len(order) > maxAttempts && !cfg.Endpoints.Spread() && !cfg.Endpoints.DataHealthSteering() {
+	if len(order) > maxAttempts && !cfg.Endpoints.Spread() &&
+		(cfg.Mode == config.WSSMUX || !cfg.Endpoints.DataHealthSteering()) {
 		// A short attempt budget must not permanently hide later backups
 		// when the preferred route and the first alternatives fail slowly.
 		order = slices.DeleteFunc(order, func(addr string) bool { return addr == first })
@@ -341,29 +357,31 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	}
 	for i := range order {
 		addr := order[(i+offset)%len(order)]
-		if attempts >= maxAttempts {
+		if count == remainingAttempts {
 			break
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if addr == first || !c.dataRoutes.available(addr, time.Now()) {
+		if addr == first || !c.dataRoutes.available(addr, now) {
 			continue
 		}
-		if conn := try(addr, timeout); conn != nil {
-			return conn, nil
-		}
+		candidates[count] = addr
+		count++
 	}
 	// If every route is cooling down, probe one instead of waiting for the
 	// entire cooldown to end. Next() still rotates that probe across routes.
-	if attempts == 0 {
-		conn := try(first, timeout)
-		if conn != nil {
+	if count == 0 && remainingAttempts == maxAttempts {
+		candidates[0] = first
+		count = 1
+	}
+	for i, addr := range candidates[:count] {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if conn := try(addr, probeTimeout(count-i)); conn != nil {
 			return conn, nil
 		}
 	}
-	if cfg.Mode == config.WSSMUX && cfg.DialTimeOut > timeout && ctx.Err() == nil && slowRoute != "" {
-		conn := try(slowRoute, cfg.DialTimeOut)
+	if remaining := time.Until(deadline); cfg.Mode == config.WSSMUX && remaining > 0 && ctx.Err() == nil && slowRoute != "" {
+		conn := try(slowRoute, remaining)
 		return conn, err
 	}
 	return nil, err

@@ -135,7 +135,7 @@ func TestWSMuxRouteCooldownExpiresAndIgnoresAnOlderFailure(t *testing.T) {
 	}
 }
 
-func TestWSSMuxControlFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
+func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 	// TCP connects but the primary never replies to the TLS ClientHello.
 	primary, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -151,7 +151,7 @@ func TestWSSMuxControlFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testi
 	const token = "failover-test-token"
 	upgrader := websocket.Upgrader{}
 	backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/channel" {
+		if r.URL.Path != "/channel" && !strings.HasPrefix(r.URL.Path, "/tunnel/") {
 			http.NotFound(w, r)
 			return
 		}
@@ -197,6 +197,26 @@ func TestWSSMuxControlFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testi
 	if got := endpoints.Next(); got != backupAddr {
 		t.Fatalf("data pool would dial %s, want %s", got, backupAddr)
 	}
+
+	t.Run("data", func(t *testing.T) {
+		primaryAddr := primary.Addr().String()
+		endpoints.Prefer(primaryAddr)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		conn, err := client.dialTunnel(ctx, &network.WSMuxOptions{PoolSize: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		t.Logf("authenticated data fallback established in %v", time.Since(start))
+		if got := conn.RemoteAddr().String(); got != backupAddr {
+			t.Fatalf("data connected to %s, want %s", got, backupAddr)
+		}
+		if got := endpoints.Current(); got != primaryAddr {
+			t.Fatalf("control preference is %s, want %s", got, primaryAddr)
+		}
+	})
 }
 
 func TestWSSMuxOrdinaryDataFallbackKeepsControlOnPrimary(t *testing.T) {
