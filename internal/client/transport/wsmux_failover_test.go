@@ -208,6 +208,52 @@ func TestWSSMuxShortDialBudgetReservesTimeForBackup(t *testing.T) {
 	testOrdinaryDataFallback(t, true)
 }
 
+func TestWSSMuxShortDialBudgetAllowsSlowPrimary(t *testing.T) {
+	const token = "slow-primary-test-token"
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(650 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		headers.Set(network.WSMuxVersionHeader, "2")
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer primary.Close()
+	backup := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer backup.Close()
+
+	primaryAddr := primary.Listener.Addr().String()
+	client := &WsMuxTransport{config: &WsMuxConfig{
+		Endpoints: network.NewEndpoints(primaryAddr, backup.Listener.Addr().String()),
+		Token:     token, Mode: config.WSSMUX, DialTimeOut: time.Second,
+	}}
+	client.logger = logrus.New()
+	mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
+	conn, err := client.dialTunnel(t.Context(), &mux)
+	if err != nil {
+		t.Fatalf("healthy primary should connect within the round: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != primaryAddr {
+		t.Fatalf("connected to %s, want primary %s", got, primaryAddr)
+	}
+}
+
 func testOrdinaryDataFallback(t *testing.T, stall bool) {
 	t.Helper()
 	const token = "ordinary-data-fallback-test-token"

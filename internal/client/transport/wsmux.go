@@ -320,11 +320,17 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	var err error
 	attempts := 0
 	var slowRoute string
-	quickAttempt := func(addr string, remaining int) time.Duration {
+	quickAttempt := func(addr string, remaining int, initial bool) time.Duration {
 		if cfg.Mode == config.WSSMUX {
 			budget := c.dataRoutes.quickBudget(addr, timeout, cfg.DialTimeOut)
 			deadline, _ := ctx.Deadline()
-			return min(budget, time.Until(deadline)/time.Duration(remaining))
+			left := time.Until(deadline)
+			if initial && remaining > 1 {
+				// Give the preferred route time for a slower handshake while
+				// reserving at least a quarter of the round for backups.
+				return min(budget, left-left/4)
+			}
+			return min(budget, left/time.Duration(remaining))
 		}
 		return timeout
 	}
@@ -350,7 +356,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		return conn
 	}
 	if c.dataRoutes.available(first, time.Now()) {
-		if conn := try(first, quickAttempt(first, min(endpointCount, maxAttempts))); conn != nil {
+		if conn := try(first, quickAttempt(first, endpointCount, true)); conn != nil {
 			return conn, nil
 		}
 	}
@@ -376,7 +382,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if conn := try(addr, quickAttempt(addr, remaining-i)); conn != nil {
+		if conn := try(addr, quickAttempt(addr, remaining-i, false)); conn != nil {
 			return conn, nil
 		}
 	}
@@ -404,7 +410,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			}
 			defer c.dataRoutes.probing.Store(false)
 		}
-		conn := try(first, quickAttempt(first, 1))
+		conn := try(first, quickAttempt(first, 1, false))
 		if conn != nil {
 			return conn, nil
 		}
