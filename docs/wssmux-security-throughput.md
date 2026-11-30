@@ -206,10 +206,10 @@ configured `dial_timeout`. It tries up to three routes with an initial quick
 budget of up to 800 ms, adjusted for observed handshake times, then gives one
 route that timed out any remaining budget. A short round can start a backup
 while the preferred dial is still pending when both upgrade slots are
-available. If a third route is eligible, the overlapping attempts share a
-deadline that reserves time for that route. With one available slot, the
-attempts share the remaining time sequentially. The first successful upgrade
-wins and any competing attempt is canceled.
+available. The backup slot advances through eligible routes within the round
+deadline while the preferred dial keeps its own timeout. With one available
+slot, the attempts share the remaining time sequentially. The first
+successful upgrade wins and any competing attempt is canceled.
 The control address stays in place. At most 16 WSS Mux upgrades are in flight
 at a time, including requests from pool repair and the control channel.
 

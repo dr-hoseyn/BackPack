@@ -429,23 +429,19 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	if firstAvailable && attempts == 0 {
 		firstBudget := quickAttempt(first, remaining+1)
 		if cfg.Mode == config.WSSMUX && remaining > 0 {
-			raceDeadline, _ := ctx.Deadline()
-			if remaining > 1 {
-				// Neither overlapping attempt can spend the time reserved
-				// for a backup that has not started yet.
-				left := time.Until(raceDeadline)
-				reserved := left / time.Duration(remaining+1) * time.Duration(remaining-1)
-				raceDeadline = raceDeadline.Add(-reserved)
-			}
-			extended := min(quickAttempt(first, 1), time.Until(raceDeadline))
+			extended := quickAttempt(first, 1)
 			if extended > firstBudget && firstBudget > 0 {
 				if release, ok := c.reserveUpgradePair(); ok {
-					raceCtx, cancelRace := context.WithDeadline(ctx, raceDeadline)
-					conn, used := raceWSMuxDataRoutes(raceCtx, first, candidates[0], extended, firstBudget,
+					headStart := firstBudget
+					if remaining > 1 {
+						// Start the backup slot earlier when it has to serve
+						// multiple routes in sequence.
+						headStart = quickAttempt(first, remaining+2)
+					}
+					conn, used := raceWSMuxDataRoutes(ctx, first, candidates[:remaining], extended, headStart,
 						func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions) (*websocket.Conn, error) {
 							return dialUpgrade(ctx, addr, 1, budget, options)
-						}, func() time.Duration { return quickAttempt(candidates[0], remaining) }, mux, record)
-					cancelRace()
+						}, quickAttempt, mux, record)
 					release()
 					if conn != nil {
 						return conn, nil
@@ -510,55 +506,70 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	return nil, err
 }
 
-// Start a backup after the preferred route's head start when a short round
-// cannot fit both quick dials in sequence. Both share the round deadline.
-func raceWSMuxDataRoutes(ctx context.Context, primary, backup string, primaryBudget, headStart time.Duration,
+// The preferred attempt keeps its own budget. Backups share a second slot
+// and advance independently, with one result chosen for the whole round.
+func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, primaryBudget, headStart time.Duration,
 	dial func(context.Context, string, time.Duration, *network.WSMuxOptions) (*websocket.Conn, error),
-	backupBudget func() time.Duration, mux *network.WSMuxOptions, record func(string, time.Time, error),
+	backupBudget func(string, int) time.Duration, mux *network.WSMuxOptions, record func(string, time.Time, error),
 ) (*websocket.Conn, int) {
 	type attempt struct {
 		started time.Time
-		options network.WSMuxOptions
 		err     error
 	}
-	first, second := attempt{options: *mux}, attempt{options: *mux}
+	var first attempt
+	backupAttempts := make([]attempt, len(backups))
+	primaryOptions, backupOptions := *mux, *mux
 	firstDone := make(chan struct{})
 	timer := time.NewTimer(headStart)
 	defer timer.Stop()
-	conn, winner, _ := network.Race(ctx, []string{primary, backup}, 0, func(ctx context.Context, addr string) (*websocket.Conn, error) {
-		current, budget := &first, primaryBudget
+	conn, winner, _ := network.Race(ctx, []string{primary, backups[0]}, 0, func(ctx context.Context, addr string) (*websocket.Conn, error) {
 		if addr == primary {
 			defer close(firstDone)
-		} else {
-			select {
-			case <-firstDone:
-				if first.err == nil {
-					return nil, nil
-				}
-			case <-timer.C:
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			first.started = time.Now()
+			conn, err := dial(ctx, primary, primaryBudget, &primaryOptions)
+			first.err = err
+			return conn, err
+		}
+		select {
+		case <-firstDone:
+			if first.err == nil {
+				return nil, nil
 			}
-			current, budget = &second, backupBudget()
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		var err error
+		for i, backup := range backups {
+			budget := backupBudget(backup, len(backups)-i)
 			if budget <= 0 || ctx.Err() != nil {
 				return nil, context.DeadlineExceeded
 			}
+			current := &backupAttempts[i]
+			current.started = time.Now()
+			options := backupOptions
+			conn, dialErr := dial(ctx, backup, budget, &options)
+			err, current.err = dialErr, dialErr
+			if conn != nil {
+				backupOptions = options
+				return conn, nil
+			}
 		}
-		current.started = time.Now()
-		conn, err := dial(ctx, addr, budget, &current.options)
-		current.err = err
-		return conn, err
+		return nil, err
 	})
 	record(primary, first.started, first.err)
 	used := 1
-	if !second.started.IsZero() {
-		record(backup, second.started, second.err)
+	for i, attempt := range backupAttempts {
+		if attempt.started.IsZero() {
+			break
+		}
+		record(backups[i], attempt.started, attempt.err)
 		used++
 	}
 	if conn != nil {
-		*mux = first.options
-		if winner == backup {
-			*mux = second.options
+		*mux = primaryOptions
+		if winner != primary {
+			*mux = backupOptions
 		}
 	}
 	return conn, used

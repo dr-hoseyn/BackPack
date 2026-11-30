@@ -210,26 +210,37 @@ func TestWSSMuxShortDialBudgetReservesTimeForBackup(t *testing.T) {
 }
 
 func TestWSSMuxShortDialBudgetAllowsSlowPrimary(t *testing.T) {
-	testWSSMuxSlowRoute(t, 0, 650*time.Millisecond, 2, 0)
+	testWSSMuxSlowRoute(t, 2, 0, 650*time.Millisecond, 2, 0)
 }
 
 func TestWSSMuxShortDialBudgetAllowsSlowBackup(t *testing.T) {
-	testWSSMuxSlowRoute(t, 1, 340*time.Millisecond, 2, 0)
+	testWSSMuxSlowRoute(t, 2, 1, 340*time.Millisecond, 2, 0)
 }
 
-func TestWSSMuxShortDialBudgetAllowsThirdRoute(t *testing.T) {
-	testWSSMuxSlowRoute(t, 2, 290*time.Millisecond, 2, 0)
+func TestWSSMuxShortDialBudgetWithThreeRoutes(t *testing.T) {
+	t.Run("slow primary", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 0, 705*time.Millisecond, 2, 0)
+	})
+	t.Run("slow first backup", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 1, 340*time.Millisecond, 2, 0)
+	})
+	t.Run("slow last backup", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 2, 290*time.Millisecond, 2, 0)
+	})
+	t.Run("one slot", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 2, 220*time.Millisecond, 1, 0)
+	})
 }
 
 func TestWSSMuxShortDialBudgetAllowsSlowBackupWithOneUpgradeSlot(t *testing.T) {
-	testWSSMuxSlowRoute(t, 1, 340*time.Millisecond, 1, 0)
+	testWSSMuxSlowRoute(t, 2, 1, 340*time.Millisecond, 1, 0)
 }
 
 func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
-	testWSSMuxSlowRoute(t, 1, 340*time.Millisecond, 0, 180*time.Millisecond)
+	testWSSMuxSlowRoute(t, 2, 1, 340*time.Millisecond, 0, 180*time.Millisecond)
 }
 
-func testWSSMuxSlowRoute(t *testing.T, priorStalledRoutes int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
+func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
 	t.Helper()
 	const token = "slow-primary-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
@@ -256,14 +267,14 @@ func testWSSMuxSlowRoute(t *testing.T, priorStalledRoutes int, delay time.Durati
 	defer healthy.Close()
 	healthyAddr := healthy.Listener.Addr().String()
 	var routes []string
-	for range max(1, priorStalledRoutes) {
+	for range routeCount - 1 {
 		stalled := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 		}))
 		t.Cleanup(stalled.Close)
 		routes = append(routes, stalled.Listener.Addr().String())
 	}
-	routes = slices.Insert(routes, priorStalledRoutes, healthyAddr)
+	routes = slices.Insert(routes, healthyIndex, healthyAddr)
 	client := &WsMuxTransport{config: &WsMuxConfig{
 		Endpoints: network.NewEndpoints(routes[0], routes[1:]...),
 		Token:     token, Mode: config.WSSMUX, DialTimeOut: time.Second,
