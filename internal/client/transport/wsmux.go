@@ -429,18 +429,23 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	if firstAvailable && attempts == 0 {
 		firstBudget := quickAttempt(first, remaining+1)
 		if cfg.Mode == config.WSSMUX && remaining > 0 {
-			extended := quickAttempt(first, 1)
+			raceDeadline, _ := ctx.Deadline()
 			if remaining > 1 {
-				deadline, _ := ctx.Deadline()
-				left := time.Until(deadline)
-				extended = min(extended, left-left/4)
+				// Neither overlapping attempt can spend the time reserved
+				// for a backup that has not started yet.
+				left := time.Until(raceDeadline)
+				reserved := left / time.Duration(remaining+1) * time.Duration(remaining-1)
+				raceDeadline = raceDeadline.Add(-reserved)
 			}
+			extended := min(quickAttempt(first, 1), time.Until(raceDeadline))
 			if extended > firstBudget && firstBudget > 0 {
 				if release, ok := c.reserveUpgradePair(); ok {
-					conn, used := raceWSMuxDataRoutes(ctx, first, candidates[0], extended, firstBudget,
+					raceCtx, cancelRace := context.WithDeadline(ctx, raceDeadline)
+					conn, used := raceWSMuxDataRoutes(raceCtx, first, candidates[0], extended, firstBudget,
 						func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions) (*websocket.Conn, error) {
 							return dialUpgrade(ctx, addr, 1, budget, options)
 						}, func() time.Duration { return quickAttempt(candidates[0], remaining) }, mux, record)
+					cancelRace()
 					release()
 					if conn != nil {
 						return conn, nil
