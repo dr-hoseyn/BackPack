@@ -209,14 +209,22 @@ func TestWSSMuxShortDialBudgetReservesTimeForBackup(t *testing.T) {
 }
 
 func TestWSSMuxShortDialBudgetAllowsSlowPrimary(t *testing.T) {
-	testWSSMuxSlowRoute(t, false, 650*time.Millisecond)
+	testWSSMuxSlowRoute(t, false, 650*time.Millisecond, 2, 0)
 }
 
 func TestWSSMuxShortDialBudgetAllowsSlowBackup(t *testing.T) {
-	testWSSMuxSlowRoute(t, true, 340*time.Millisecond)
+	testWSSMuxSlowRoute(t, true, 340*time.Millisecond, 2, 0)
 }
 
-func testWSSMuxSlowRoute(t *testing.T, useBackup bool, delay time.Duration) {
+func TestWSSMuxShortDialBudgetAllowsSlowBackupWithOneUpgradeSlot(t *testing.T) {
+	testWSSMuxSlowRoute(t, true, 340*time.Millisecond, 1, 0)
+}
+
+func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
+	testWSSMuxSlowRoute(t, true, 340*time.Millisecond, 0, 180*time.Millisecond)
+}
+
+func testWSSMuxSlowRoute(t *testing.T, useBackup bool, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
 	t.Helper()
 	const token = "slow-primary-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
@@ -256,8 +264,21 @@ func testWSSMuxSlowRoute(t *testing.T, useBackup bool, delay time.Duration) {
 		Token:     token, Mode: config.WSSMUX, DialTimeOut: time.Second,
 	}}
 	client.logger = logrus.New()
+	client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
+	busy := cap(client.upgradeSlots) - freeSlots
+	for range busy {
+		client.upgradeSlots <- struct{}{}
+	}
+	if releaseAfter > 0 {
+		timer := time.AfterFunc(releaseAfter, func() { <-client.upgradeSlots })
+		defer timer.Stop()
+		busy--
+	}
 	mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
 	conn, err := client.dialTunnel(t.Context(), &mux)
+	if got := len(client.upgradeSlots); got != busy {
+		t.Errorf("upgrade slots in use after the round = %d, want %d", got, busy)
+	}
 	if err != nil {
 		t.Fatalf("healthy route should connect within the round: %v", err)
 	}

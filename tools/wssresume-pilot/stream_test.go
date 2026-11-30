@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -92,6 +93,67 @@ func TestPendingOpenDoesNotBlockResume(t *testing.T) {
 	}
 }
 
+func TestExitAdmitsReplacementWhenSessionCapacityIsFull(t *testing.T) {
+	backend, exit := pilotListener(t), pilotListener(t)
+	key := []byte("a-test-only-hmac-key-at-least-32-bytes")
+	id := [16]byte{1}
+	sessions := make(map[[16]byte]*stream, maxStreams)
+	for i := 1; i < maxStreams; i++ {
+		sessions[[16]byte{2, byte(i >> 8), byte(i)}] = nil
+	}
+	var backendDials atomic.Int32
+	r := &relay{key: key, sessions: sessions, dialBackend: func() (*net.TCPConn, error) {
+		backendDials.Add(1)
+		return connect(backend.Addr().(*net.TCPAddr), 500*time.Millisecond)
+	}}
+	go pilotAccept(backend, func(c *net.TCPConn) {
+		defer c.Close()
+		_, _ = io.Copy(c, c)
+	})
+	released := make(chan struct{}, 2)
+	// One handshake slot makes a leaked slot observable while the first
+	// carrier is still connected and the session table is at its limit.
+	go servePilot(exit, 1, func(c *net.TCPConn, release func()) {
+		r.accept(c, func() {
+			release()
+			released <- struct{}{}
+		})
+	})
+	attach := func(flags byte, nonce byte) *net.TCPConn {
+		t.Helper()
+		c, err := connect(exit.Addr().(*net.TCPAddr), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(time.Second))
+		req := handshake{id: id, flags: flags, nonce: [16]byte{nonce}}
+		if err := req.write(c, key, 'Q'); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := readHandshake(c, key, 'R')
+		if err != nil || reply.id != id || reply.nonce != req.nonce {
+			t.Fatalf("attach returned %+v, %v", reply, err)
+		}
+		select {
+		case <-released:
+		case <-time.After(time.Second):
+			t.Fatal("attached carrier retained the handshake slot")
+		}
+		return c
+	}
+	original := attach(openFlag, 1)
+	_ = attach(0, 2)
+	if got := backendDials.Load(); got != 1 {
+		t.Fatalf("backend dial count = %d, want 1", got)
+	}
+	var b [1]byte
+	_ = original.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := original.Read(b[:]); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("original carrier was not closed by its replacement: %v", err)
+	}
+}
+
 func TestResumedStreamKeepsTheSameUserAndBackendSockets(t *testing.T) {
 	backend := pilotListener(t)
 	exit := pilotListener(t)
@@ -107,7 +169,7 @@ func TestResumedStreamKeepsTheSameUserAndBackendSockets(t *testing.T) {
 	key := []byte("a-test-only-hmac-key-at-least-32-bytes")
 	relay := &relay{key: key, sessions: make(map[[16]byte]*stream),
 		dialBackend: func() (*net.TCPConn, error) { return connect(backend.Addr().(*net.TCPAddr), 500*time.Millisecond) }}
-	go pilotAccept(exit, relay.accept)
+	go servePilot(exit, maxStreams, relay.accept)
 	var attached atomic.Int32
 	carriers := make(chan *net.TCPConn, 3)
 	go pilotAccept(proxy, func(c *net.TCPConn) {
@@ -207,7 +269,7 @@ func TestResumeExpiredCarrierReleasesBackend(t *testing.T) {
 	key := []byte("a-test-only-hmac-key-at-least-32-bytes")
 	r := &relay{key: key, sessions: make(map[[16]byte]*stream),
 		dialBackend: func() (*net.TCPConn, error) { return connect(backend.Addr().(*net.TCPAddr), 500*time.Millisecond) }}
-	go pilotAccept(exit, r.accept)
+	go servePilot(exit, maxStreams, r.accept)
 
 	carrier, err := connect(exit.Addr().(*net.TCPAddr), time.Second)
 	if err != nil {

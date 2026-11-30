@@ -200,7 +200,7 @@ func (r *relay) session(req handshake) (*stream, error) {
 	return s, nil
 }
 
-func (r *relay) accept(c *net.TCPConn) {
+func (r *relay) accept(c *net.TCPConn, releaseHandshake func()) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 	req, err := readHandshake(c, r.key, 'Q')
@@ -235,6 +235,7 @@ func (r *relay) accept(c *net.TCPConn) {
 	s.attach.Unlock()
 	if err == nil {
 		_ = c.SetDeadline(time.Time{})
+		releaseHandshake()
 		s.transfer(link, req.offset, req.flags&eofFlag != 0, localOffset, localEOF)
 	} else {
 		close(link.done)
@@ -285,13 +286,20 @@ func run(mode, bind, next, keyFile string, trace bool) error {
 		return err
 	}
 	defer ln.Close()
+	if mode == "edge" {
+		return servePilot(ln, maxStreams, func(c *net.TCPConn, _ func()) { edge(c, target, key, trace) })
+	}
 	r := &relay{
 		key: key, sessions: make(map[[16]byte]*stream),
 		dialBackend: func() (*net.TCPConn, error) { return connect(target, 500*time.Millisecond) },
 	}
-	inFlight := make(chan struct{}, maxStreams)
-	// Both roles listen on loopback. Only the authenticated tunnel reaches
-	// the exit, and the configured backend is fixed for this listener.
+	// On the exit, the map bounds live sessions. The listener limit applies
+	// separately to handshakes so replacements can reach a full session map.
+	return servePilot(ln, maxStreams, r.accept)
+}
+
+func servePilot(ln *net.TCPListener, limit int, handle func(*net.TCPConn, func())) error {
+	inFlight := make(chan struct{}, limit)
 	for {
 		c, err := ln.AcceptTCP()
 		if err != nil {
@@ -300,12 +308,9 @@ func run(mode, bind, next, keyFile string, trace bool) error {
 		select {
 		case inFlight <- struct{}{}:
 			go func() {
-				defer func() { <-inFlight }()
-				if mode == "edge" {
-					edge(c, target, key, trace)
-				} else {
-					r.accept(c)
-				}
+				release := sync.OnceFunc(func() { <-inFlight })
+				defer release()
+				handle(c, release)
 			}()
 		default:
 			_ = c.Close()

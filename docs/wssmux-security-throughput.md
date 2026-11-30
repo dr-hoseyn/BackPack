@@ -205,8 +205,10 @@ With two or more configured addresses, a WSS Mux data-dial round shares the
 configured `dial_timeout`. It tries up to three routes with an initial quick
 budget of up to 800 ms, adjusted for observed handshake times, then gives one
 route that timed out any remaining budget. A short round can start a backup
-while the preferred dial is still pending. The first successful upgrade wins
-and the other attempt is canceled.
+while the preferred dial is still pending when both upgrade slots are
+available. With one available slot, the attempts share the remaining time
+sequentially. The first successful upgrade wins and any competing attempt
+is canceled.
 The control address stays in place. At most 16 WSS Mux upgrades are in flight
 at a time, including requests from pool repair and the control channel.
 
@@ -298,7 +300,9 @@ roles accept -listen, -target, and -key-file. Use a separate shared key file
 with at least 32 bytes. The authenticated replay connection has a bounded
 resume window of seven seconds after carrier loss, a 2 MiB replay window per
 stream direction and a shared 128 MiB budget for live replay blocks per sidecar
-process. Each role admits up to 2,048 sessions. These bounds exclude kernel
+process. Each role admits up to 2,048 sessions. The exit limits pending
+carrier handshakes separately so that a full session table can still accept
+replacements for live streams. These bounds exclude kernel
 socket buffers and other process allocations. Restarting a sidecar ends its
 in-memory sessions. Existing unwrapped WSSMux ports continue using the standard
 stream protocol.
