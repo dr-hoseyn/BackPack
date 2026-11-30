@@ -434,9 +434,9 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 				if release, ok := c.reserveUpgradePair(); ok {
 					headStart := firstBudget
 					if remaining > 1 {
-						// Start the backup slot earlier when it has to serve
-						// multiple routes in sequence.
-						headStart = quickAttempt(first, remaining+2)
+						// Keep a head start for the preferred route, but
+						// leave most of the round to the two serial backups.
+						headStart = firstBudget / time.Duration(remaining+1)
 					}
 					conn, used := raceWSMuxDataRoutes(ctx, first, candidates[:remaining], extended, headStart,
 						func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions) (*websocket.Conn, error) {
