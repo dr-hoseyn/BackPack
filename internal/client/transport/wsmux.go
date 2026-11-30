@@ -289,7 +289,8 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		return conn, err
 	}
 	first := cfg.Endpoints.Next()
-	if cfg.Endpoints.Len() < 2 {
+	endpointCount := cfg.Endpoints.Len()
+	if endpointCount < 2 {
 		started := time.Now()
 		if cfg.Mode == config.WSSMUX && c.dataRoutes.atCapacity(first, started) {
 			return nil, network.ErrWSMuxCapacity
@@ -304,6 +305,9 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	if cfg.Mode == config.WSSMUX {
 		// Explore alternatives quickly, then give a slow but viable route
 		// its remaining budget if this round found no ready backup.
+		if timeout <= 0 {
+			timeout = 45 * time.Second
+		}
 		round, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		ctx = round
@@ -316,13 +320,13 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	var err error
 	attempts := 0
 	var slowRoute string
-	quickAttempt := func(addr string) time.Duration {
-		budget := c.dataRoutes.quickBudget(addr, timeout, cfg.DialTimeOut)
-		if deadline, ok := ctx.Deadline(); ok && cfg.Mode == config.WSSMUX {
-			remaining := min(cfg.Endpoints.Len(), maxAttempts) - attempts
-			return min(budget, time.Until(deadline)/time.Duration(max(1, remaining)))
+	quickAttempt := func(addr string, remaining int) time.Duration {
+		if cfg.Mode == config.WSSMUX {
+			budget := c.dataRoutes.quickBudget(addr, timeout, cfg.DialTimeOut)
+			deadline, _ := ctx.Deadline()
+			return min(budget, time.Until(deadline)/time.Duration(remaining))
 		}
-		return budget
+		return timeout
 	}
 	try := func(addr string, timeout time.Duration) *websocket.Conn {
 		if timeout <= 0 && cfg.Mode == config.WSSMUX {
@@ -346,53 +350,74 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		return conn
 	}
 	if c.dataRoutes.available(first, time.Now()) {
-		if conn := try(first, quickAttempt(first)); conn != nil {
+		if conn := try(first, quickAttempt(first, min(endpointCount, maxAttempts))); conn != nil {
 			return conn, nil
 		}
 	}
 	order := cfg.Endpoints.InPreferenceOrder()
 	offset := 0
-	if len(order) > maxAttempts && !cfg.Endpoints.Spread() && !cfg.Endpoints.DataHealthSteering() {
+	if len(order) > maxAttempts && !cfg.Endpoints.Spread() &&
+		(cfg.Mode == config.WSSMUX || !cfg.Endpoints.DataHealthSteering()) {
 		// A short attempt budget must not permanently hide later backups
 		// when the preferred route and the first alternatives fail slowly.
 		order = slices.DeleteFunc(order, func(addr string) bool { return addr == first })
 		offset = int((c.dataRoutes.fallbackCursor.Add(1) - 1) % uint64(len(order)))
 	}
-	for i := range order {
+	var candidates [maxAttempts]string
+	remaining := 0
+	for i := 0; i < len(order) && remaining < maxAttempts-attempts; i++ {
 		addr := order[(i+offset)%len(order)]
-		if attempts >= maxAttempts {
-			break
+		if addr != first && c.dataRoutes.available(addr, time.Now()) {
+			candidates[remaining] = addr
+			remaining++
 		}
+	}
+	for i, addr := range candidates[:remaining] {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if addr == first || !c.dataRoutes.available(addr, time.Now()) {
-			continue
-		}
-		if conn := try(addr, quickAttempt(addr)); conn != nil {
+		if conn := try(addr, quickAttempt(addr, remaining-i)); conn != nil {
 			return conn, nil
 		}
 	}
 	// If every route is cooling down, probe one instead of waiting for the
 	// entire cooldown to end. Next() still rotates that probe across routes.
 	if attempts == 0 {
-		if c.dataRoutes.atCapacity(first, time.Now()) {
-			return nil, network.ErrWSMuxCapacity
-		}
 		if cfg.Mode == config.WSSMUX {
+			// An explicit capacity rejection only suppresses its own route.
+			// A different route may already recover from an ordinary failure.
+			now := time.Now()
+			if c.dataRoutes.atCapacity(first, now) {
+				first = ""
+				for _, addr := range order {
+					if !c.dataRoutes.atCapacity(addr, now) {
+						first = addr
+						break
+					}
+				}
+				if first == "" {
+					return nil, network.ErrWSMuxCapacity
+				}
+			}
 			if !c.dataRoutes.probing.CompareAndSwap(false, true) {
 				return nil, errWSMuxCooldown
 			}
 			defer c.dataRoutes.probing.Store(false)
 		}
-		conn := try(first, quickAttempt(first))
+		conn := try(first, quickAttempt(first, 1))
 		if conn != nil {
 			return conn, nil
 		}
 	}
-	if cfg.Mode == config.WSSMUX && cfg.DialTimeOut > timeout && ctx.Err() == nil && slowRoute != "" {
-		conn := try(slowRoute, cfg.DialTimeOut)
-		return conn, err
+	if cfg.Mode == config.WSSMUX && ctx.Err() == nil && slowRoute != "" {
+		deadline, _ := ctx.Deadline()
+		if budget := time.Until(deadline); budget > 0 {
+			conn := try(slowRoute, budget)
+			return conn, err
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	return nil, err
 }

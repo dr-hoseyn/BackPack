@@ -308,6 +308,20 @@ func testOrdinaryDataFallback(t *testing.T, stall bool) {
 		t.Fatalf("original control connection reply = %q, %v", reply, err)
 	}
 
+	t.Run("full primary leaves recovery probe available on backup", func(t *testing.T) {
+		client.dataRoutes.recordResult(primaryAddr, time.Now(), network.ErrWSMuxCapacity)
+		client.dataRoutes.record(backupAddr, time.Now(), false)
+		mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
+		data, err := client.dialTunnel(t.Context(), &mux)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer data.Close()
+		if got := data.RemoteAddr().String(); got != backupAddr {
+			t.Fatalf("connected to %s, want backup %s", got, backupAddr)
+		}
+	})
+
 	t.Run("later backup remains reachable when cooldowns expire", func(t *testing.T) {
 		refuse := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "route unavailable", http.StatusServiceUnavailable)
