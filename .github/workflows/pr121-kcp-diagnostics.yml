@@ -23,15 +23,13 @@ jobs:
         run: |
           set -euo pipefail
           base=31747d69c6585cd10be88de2edab41cc9209ecfa
-          candidate=4648c8e50bc73628021602ff44f15b5941a98978
+          prior=4648c8e50bc73628021602ff44f15b5941a98978
+          candidate=13b5bb1c3a793bfac755e4e843563c46214da688
           git fetch --no-tags origin refs/heads/codex/wssmux-admission-quality
           git worktree add --detach "$RUNNER_TEMP/main" "$base"
           git worktree add --detach "$RUNNER_TEMP/pr" "$candidate"
-          git worktree add --detach "$RUNNER_TEMP/shared-base" "$candidate"
-          for file in mux_local_queue.go muxsession.go wsmux.go; do
-            git show "$base:internal/server/transport/$file" > "$RUNNER_TEMP/shared-base/internal/server/transport/$file"
-          done
-          for variant in main pr shared-base; do
+          git worktree add --detach "$RUNNER_TEMP/prior" "$prior"
+          for variant in main pr prior; do
             (cd "$RUNNER_TEMP/$variant" && go test -c -o "$RUNNER_TEMP/$variant.test" ./internal/e2e)
           done
       - name: Alternate verified KCP downloads on the same runner
@@ -42,7 +40,7 @@ jobs:
           sudo sysctl -w net.core.rmem_max=268435456 net.core.wmem_max=268435456
           mkdir -p "$RUNNER_TEMP/kcp"
           sample=0
-          for variant in main pr shared-base pr shared-base main shared-base main pr; do
+          for variant in main pr prior pr prior main prior main pr; do
             sample=$((sample + 1))
             echo "variant=$variant sample=$sample"
             "$RUNNER_TEMP/$variant.test" -test.run '^TestBulkProfileDownloadCapacity$/^kcp$' -test.v -test.timeout 1m |
@@ -51,8 +49,37 @@ jobs:
           python3 - "$RUNNER_TEMP/kcp" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import pathlib, re, statistics, sys
           directory = pathlib.Path(sys.argv[1])
-          for variant in ("main", "pr", "shared-base"):
+          for variant in ("main", "pr", "prior"):
               speeds = [float(re.search(r"goodput_mbps=([0-9.]+)", file.read_text())[1])
                         for file in sorted(directory.glob(f"{variant}-*.txt"))]
               print(f"{variant} samples={speeds} median={statistics.median(speeds):.1f} Mbit/s")
+          PY
+      - name: Compare WSSMux CPU, RSS, goodput and new-user latency
+        env:
+          GOMAXPROCS: '4'
+          BP_RESOURCE_BENCHMARK: '1'
+          BP_WSSMUX_BOUNDED: '1'
+          BP_RESOURCE_IDLE_CONNECTIONS: '1000'
+          BP_RESOURCE_TARGET_MBPS: '600'
+        run: |
+          set -euo pipefail
+          ulimit -n 16384
+          mkdir -p "$RUNNER_TEMP/wss"
+          sample=0
+          for variant in main pr pr main main pr; do
+            sample=$((sample + 1))
+            echo "variant=$variant sample=$sample"
+            "$RUNNER_TEMP/$variant.test" -test.run '^TestWSMuxResourceProfile$' -test.v -test.timeout 2m |
+              tee "$RUNNER_TEMP/wss/$variant-$sample.txt"
+          done
+          python3 - "$RUNNER_TEMP/wss" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, re, statistics, sys
+          keys = ("echo_mbps", "probe_p99_ms", "cpu_seconds_per_gib", "rss_bytes",
+                  "sampled_peak_rss_bytes")
+          directory = pathlib.Path(sys.argv[1])
+          for variant in ("main", "pr"):
+              samples = [path.read_text() for path in sorted(directory.glob(f"{variant}-*.txt"))]
+              medians = {key: statistics.median(float(re.search(rf"\b{key}=([\d.]+)", s)[1])
+                                                for s in samples) for key in keys}
+              print(f"{variant} {json.dumps(medians)}")
           PY
