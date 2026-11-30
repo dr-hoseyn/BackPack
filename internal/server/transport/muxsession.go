@@ -106,11 +106,10 @@ func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 // transport and outlive any one session — a session that ends must leave them
 // where the next one can see them.
 type muxSession struct {
-	interactive bool
-	ctx         context.Context
-	local       *muxLocalQueue
-	usage       *traffic.Usage
-	reqNewConn  chan struct{}
+	ctx        context.Context
+	local      *muxLocalQueue
+	usage      *traffic.Usage
+	reqNewConn chan struct{}
 
 	// muxCon is how many streams one session may carry at once.
 	muxCon int
@@ -118,6 +117,7 @@ type muxSession struct {
 	// takes; they are read from the config once rather than per stream.
 	proxyProtocol bool
 	sniffer       bool
+	interactive   bool
 	relayFrame    int // WSSMux send frame size; zero for other carriers
 	tracePort     int // optional loopback WSSMux admission trace
 

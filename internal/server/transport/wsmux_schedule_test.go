@@ -285,7 +285,7 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := newBalancedMuxLocalQueue(2)
-			q.interactivePort = 9001
+			q.interactive = &muxInteractiveQueue{port: 9001}
 			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			reserved.interactive = true
 			if !tc.reservedOnly {
@@ -308,7 +308,7 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 
 func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 	q := newBalancedMuxLocalQueue(8)
-	q.interactivePort = 9001
+	q.interactive = &muxInteractiveQueue{port: 9001}
 	push := func(port int) bool {
 		return q.push(LocalTCPConn{conn: wsMuxEntryConn{port: port}}, nil)
 	}
@@ -330,7 +330,7 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 			t.Fatal("interactive queue rejected under its limit")
 		}
 	}
-	q.interactiveRun = 0
+	q.interactive.run = 0
 	for _, want := range []int{9001, 9001, 9001, 9002, 9001} {
 		entry, ok := q.pop()
 		if !ok || localForwardPort(entry.conn) != want {

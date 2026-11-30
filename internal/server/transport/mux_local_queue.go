@@ -10,27 +10,31 @@ import (
 // muxLocalQueue has the same capacity and FIFO order as the local channel,
 // with the additional ability to remove an expired request in place.
 type muxLocalQueue struct {
-	mu                 sync.Mutex
-	entries            list.List
-	interactiveEntries list.List
-	limit              int
-	closed             bool
-	ready              chan struct{}
+	mu      sync.Mutex
+	entries list.List
+	limit   int
+	closed  bool
+	ready   chan struct{}
 	// TCP Forward keeps a small group of carriers active before using spares.
 	waiters map[*muxQueueWaiter]struct{}
 	// WebSocket mux spreads new users over healthy carriers; it must not
 	// inherit TCP Forward's preference for concentrating work on a warm pair.
-	balanced            bool
-	interactivePort     int
-	retrySlowOpen       bool            // only secure WebSocket mux admissions
-	head, tail          *muxQueueWaiter // readiness order for WebSocket carriers
-	selected            *muxQueueWaiter
-	selectedInteractive bool
-	interactiveRun      int
-	lastUse             uint64
-	warm                [num3WarmCarriers]*muxQueueWaiter
-	warmTimer           *time.Timer
-	warmWaited          bool
+	balanced      bool
+	retrySlowOpen bool            // only secure WebSocket mux admissions
+	head, tail    *muxQueueWaiter // readiness order for WebSocket carriers
+	selected      *muxQueueWaiter
+	lastUse       uint64
+	warm          [num3WarmCarriers]*muxQueueWaiter
+	warmTimer     *time.Timer
+	warmWaited    bool
+	interactive   *muxInteractiveQueue
+}
+
+type muxInteractiveQueue struct {
+	port     int
+	entries  list.List
+	selected bool
+	run      int
 }
 
 type muxQueueWaiter struct {
@@ -75,14 +79,17 @@ func newBalancedMuxLocalQueue(limit int) *muxLocalQueue {
 	return q
 }
 
-// depth and nextInteractive require the queue lock.
+// depth requires the queue lock.
 func (q *muxLocalQueue) depth() int {
-	return q.entries.Len() + q.interactiveEntries.Len()
+	if q.interactive != nil {
+		return q.entries.Len() + q.interactive.entries.Len()
+	}
+	return q.entries.Len()
 }
 
-func (q *muxLocalQueue) nextInteractive() bool {
+func (i *muxInteractiveQueue) next(bulk int) bool {
 	// After three interactive admissions give a waiting bulk user a turn.
-	return q.interactiveEntries.Len() > 0 && (q.entries.Len() == 0 || q.interactiveRun < 3)
+	return i.entries.Len() > 0 && (bulk == 0 || i.run < 3)
 }
 
 func (q *muxLocalQueue) hasPending() bool {
@@ -102,15 +109,19 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 		defer p.mu.Unlock()
 	}
 	q.mu.Lock()
-	interactive := q.interactivePort != 0 && local.conn != nil && localForwardPort(local.conn) == q.interactivePort
 	entries := &q.entries
-	if interactive {
-		entries = &q.interactiveEntries
-	}
-	if q.closed || q.depth() >= q.limit ||
-		(q.interactivePort != 0 && q.limit > 1 && !interactive && q.entries.Len() >= q.limit-1) {
+	if q.closed || q.entries.Len() >= q.limit {
 		q.mu.Unlock()
 		return false
+	}
+	if i := q.interactive; i != nil {
+		if local.conn != nil && localForwardPort(local.conn) == i.port {
+			entries = &i.entries
+		}
+		if q.depth() >= q.limit || (entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1) {
+			q.mu.Unlock()
+			return false
+		}
 	}
 	if requireWaiter {
 		// A WSSMux opener is off this list until OpenStream returns.
@@ -159,15 +170,15 @@ func (q *muxLocalQueue) notify() {
 		}
 		if q.balanced {
 			var next *muxQueueWaiter
-			if q.interactivePort != 0 {
-				next = q.chooseInteractiveCarrier(q.nextInteractive())
+			if i := q.interactive; i != nil {
+				i.selected = i.next(q.entries.Len())
+				next = q.chooseInteractiveCarrier(i.selected)
 			}
 			if next == nil {
 				next = q.chooseReadyCarrier()
 			}
 			if next != nil {
 				q.selected = next
-				q.selectedInteractive = q.nextInteractive()
 				next.ready <- struct{}{}
 			}
 			return
@@ -418,12 +429,18 @@ func (q *muxLocalQueue) popFor(waiter *muxQueueWaiter) (LocalTCPConn, bool) {
 func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct{}) (LocalTCPConn, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	interactive := q.nextInteractive()
-	if waiter != nil {
+	entries := &q.entries
+	if i := q.interactive; i != nil {
 		// Keep the class that was used to choose the carrier across wakeup.
-		if q.selected == waiter {
-			interactive = q.selectedInteractive
+		interactive := i.next(q.entries.Len())
+		if waiter != nil && q.selected == waiter {
+			interactive = i.selected
 		}
+		if interactive {
+			entries = &i.entries
+		}
+	}
+	if waiter != nil {
 		q.removeWaiter(waiter)
 	}
 	// Retain the shared-channel guard as well as balanced waiter ownership.
@@ -432,21 +449,21 @@ func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct
 		q.notify()
 		return LocalTCPConn{}, false
 	}
-	entries := &q.entries
-	if interactive {
-		entries = &q.interactiveEntries
-	}
 	entry := entries.Front()
 	if entry == nil {
 		// The selected request may have expired while its carrier woke up.
-		q.notify()
+		if q.interactive != nil {
+			q.notify()
+		}
 		return LocalTCPConn{}, false
 	}
 	local := entries.Remove(entry).(LocalTCPConn)
-	if interactive {
-		q.interactiveRun = min(3, q.interactiveRun+1)
-	} else {
-		q.interactiveRun = 0
+	if i := q.interactive; i != nil {
+		if entries == &i.entries {
+			i.run = min(3, i.run+1)
+		} else {
+			i.run = 0
+		}
 	}
 	if waiter != nil {
 		q.lastUse++

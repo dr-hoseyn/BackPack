@@ -176,7 +176,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 			if err != nil || number < 1 || number > 65535 {
 				s.logger.Warn("ignoring invalid BP_WSSMUX_INTERACTIVE_PORT")
 			} else {
-				queue.interactivePort = number
+				queue.interactive = &muxInteractiveQueue{port: number}
 				interactiveSlots = make(chan struct{}, 1)
 			}
 		}
