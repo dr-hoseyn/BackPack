@@ -104,11 +104,25 @@ func TestResumedStreamKeepsTheSameUserAndBackendSockets(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("missing carrier for outage %d", outage+1)
 		}
-		timer := time.AfterFunc(5*time.Millisecond, func() { _ = carrier.Close() })
+		cut := make(chan struct{})
+		timer := time.AfterFunc(5*time.Millisecond, func() {
+			_ = carrier.Close()
+			close(cut)
+		})
 		if err := check(after); err != nil {
 			timer.Stop()
 			t.Fatal(err)
 		}
+		// On fast loopback the echo can finish before the scheduled cut.
+		<-cut
+	}
+	select {
+	case <-carriers:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing replacement carrier after the second outage")
+	}
+	if err := check([]byte("verify the second replacement carrier")); err != nil {
+		t.Fatal(err)
 	}
 	if err := user.CloseWrite(); err != nil {
 		t.Fatal(err)
