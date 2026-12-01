@@ -237,7 +237,11 @@ func TestWSSMuxShortDialBudgetAllowsSlowBackupWithOneUpgradeSlot(t *testing.T) {
 }
 
 func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
-	testWSSMuxSlowRoute(t, 2, 1, 340*time.Millisecond, 0, 180*time.Millisecond)
+	// Waiting for the slot leaves about 620 ms in the one-second round.
+	// A first attempt given half the original round would leave only 120 ms
+	// for the backup. Splitting the time after the wait leaves about 310 ms,
+	// including a margin for the real TLS upgrade under the race detector.
+	testWSSMuxSlowRoute(t, 2, 1, 180*time.Millisecond, 0, 380*time.Millisecond)
 }
 
 func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
