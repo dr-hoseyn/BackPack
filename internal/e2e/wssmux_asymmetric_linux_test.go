@@ -147,6 +147,11 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	poolSize := 8
 	var probeDuration time.Duration
 	switch scenario {
+	case "queue":
+		// In the first run the same probe quota lasted 25–28 seconds on
+		// main and about 8 seconds on the candidate. Keep the measurement
+		// window comparable before evaluating bulk-goodput regression.
+		probeDuration = 35 * time.Second
 	case "steady32":
 		poolSize, probeDuration = 32, time.Minute
 	case "steady128":
@@ -271,7 +276,11 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	var probeWorkers sync.WaitGroup
 	for worker := range results {
 		probeWorkers.Go(func() {
-			for i := 0; i < minimumProbes/probeWorkersCount || time.Now().Before(probeEnd); i++ {
+			for i := 0; ; i++ {
+				if probeDuration == 0 && i == minimumProbes/probeWorkersCount ||
+					probeDuration != 0 && !time.Now().Before(probeEnd) {
+					break
+				}
 				now := time.Now()
 				p := probe{}
 				conn, err := net.DialTimeout("tcp", tun.Entry, 2*time.Second)
