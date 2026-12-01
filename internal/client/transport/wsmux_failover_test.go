@@ -170,6 +170,10 @@ func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 	}))
 	defer backup.Close()
 
+	const dialBudget = 500 * time.Millisecond
+	// Allow for scheduler delays and cleanup after a dial finishes.
+	const maxElapsed = dialBudget + 40*time.Millisecond
+
 	backupAddr := backup.Listener.Addr().String()
 	primaryAddr := primary.Addr().String()
 	newClient := func() *WsMuxTransport {
@@ -178,7 +182,7 @@ func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 				Endpoints:   network.NewEndpoints(primaryAddr, second.Addr().String(), backupAddr),
 				Token:       token,
 				Mode:        config.WSSMUX,
-				DialTimeOut: 500 * time.Millisecond,
+				DialTimeOut: dialBudget,
 			},
 		}
 		client.logger = logrus.New()
@@ -188,11 +192,16 @@ func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 
 	t.Run("control", func(t *testing.T) {
 		client := newClient()
+		start := time.Now()
 		conn, err := client.dialControl(t.Context())
+		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer conn.Close()
+		if elapsed > maxElapsed {
+			t.Errorf("control dial took %v, want at most %v", elapsed, maxElapsed)
+		}
 		if got := conn.RemoteAddr().String(); got != backupAddr {
 			t.Fatalf("control connected to %s, want %s", got, backupAddr)
 		}
@@ -203,11 +212,16 @@ func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 
 	t.Run("data", func(t *testing.T) {
 		client := newClient()
+		start := time.Now()
 		conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{PoolSize: 2})
+		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer conn.Close()
+		if elapsed > maxElapsed {
+			t.Errorf("data dial took %v, want at most %v", elapsed, maxElapsed)
+		}
 		if got := conn.RemoteAddr().String(); got != backupAddr {
 			t.Fatalf("data connected to %s, want %s", got, backupAddr)
 		}
