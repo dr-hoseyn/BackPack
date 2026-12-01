@@ -1,0 +1,50 @@
+name: WSSMux asymmetric carrier benchmark
+on:
+  push:
+    branches: [codex/wssmux-asymmetric-bench]
+    paths:
+      - '.github/workflows/wssmux-asymmetric-bench.yml'
+      - 'internal/e2e/wssmux_asymmetric_linux_test.go'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [42, 43, 44]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build isolated benchmark
+        run: |
+          go test -c -o "$RUNNER_TEMP/asymmetric" ./internal/e2e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 ethtool
+          sudo modprobe ifb
+      - name: Compare baseline and one impaired carrier
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          set -euo pipefail
+          case "$SEED" in
+            42) scenarios="baseline loss rtt queue" ;;
+            43) scenarios="rtt queue baseline loss" ;;
+            44) scenarios="queue loss rtt baseline" ;;
+          esac
+          for scenario in $scenarios; do
+            sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
+              BP_ASYMMETRIC_SEED="$SEED" BIN="$RUNNER_TEMP/asymmetric" \
+              unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
+              | tee "$RUNNER_TEMP/asymmetric-$scenario.txt"
+            grep 'ASYMMETRIC scenario=' "$RUNNER_TEMP/asymmetric-$scenario.txt" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: asymmetric-${{ matrix.seed }}
+          path: ${{ runner.temp }}/asymmetric-*.txt

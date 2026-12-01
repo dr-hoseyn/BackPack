@@ -1,0 +1,300 @@
+//go:build linux
+
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type asymmetricAdmission struct {
+	source, carrier              int
+	queue, open, announce, reply int64
+}
+
+func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var records []asymmetricAdmission
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		var a asymmetricAdmission
+		n, _ := fmt.Sscanf(scanner.Text(), "WSSMUX_ADMISSION source_port=%d queue_us=%d open_us=%d announce_us=%d reply_us=%d carrier_port=%d", &a.source, &a.queue, &a.open, &a.announce, &a.reply, &a.carrier)
+		if n == 6 {
+			records = append(records, a)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+func asymmetricCommand(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	output, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v: %s", name, strings.Join(args, " "), err, output)
+	}
+	return string(output)
+}
+
+func configureAsymmetricPath(t *testing.T, tunnel, victim int, scenario, seed string) {
+	t.Helper()
+	asymmetricCommand(t, "ip", "link", "set", "lo", "mtu", "1500")
+	asymmetricCommand(t, "ethtool", "-K", "lo", "tso", "off", "gso", "off", "gro", "off")
+	asymmetricCommand(t, "tc", "qdisc", "add", "dev", "lo", "handle", "ffff:", "ingress")
+	for _, path := range []struct {
+		device, priority, delay, rate, loss string
+		port                                int
+	}{
+		{"bpnormal", "20", "20ms", "200mbit", "0%", tunnel},
+		{"bpvictim", "10", "20ms", "200mbit", "0%", victim},
+	} {
+		if path.port == victim {
+			switch scenario {
+			case "baseline":
+			case "loss":
+				path.loss = "1%"
+			case "rtt":
+				path.delay = "100ms"
+			case "queue":
+				path.rate = "1mbit"
+			default:
+				t.Fatalf("unknown scenario %q", scenario)
+			}
+		}
+		asymmetricCommand(t, "ip", "link", "add", path.device, "type", "ifb")
+		asymmetricCommand(t, "ip", "link", "set", path.device, "mtu", "1500", "up")
+		asymmetricCommand(t, "ethtool", "-K", path.device, "tso", "off", "gso", "off", "gro", "off")
+		asymmetricCommand(t, "tc", "qdisc", "add", "dev", path.device, "root", "netem",
+			"delay", path.delay, "loss", path.loss, "rate", path.rate, "limit", "1000", "seed", seed)
+		for _, direction := range []string{"dport", "sport"} {
+			asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
+				"match", "ip", "protocol", "6", "0xff", "match", "ip", direction, strconv.Itoa(path.port), "0xffff",
+				"action", "mirred", "egress", "redirect", "dev", path.device)
+		}
+	}
+}
+
+// Run only in a disposable network namespace. The carrier is identified by the
+// server's admission trace, and the higher-priority filter matches its TCP port.
+func TestWSMuxAsymmetricCarriers(t *testing.T) {
+	scenario := os.Getenv("BP_ASYMMETRIC_SCENARIO")
+	if scenario == "" {
+		t.Skip("requires a disposable network namespace and netem")
+	}
+	if os.Getenv("BP_ASYMMETRIC_NETNS") != "1" {
+		t.Fatal("run the test in the dedicated workflow network namespace")
+	}
+	backend := startEchoBackend(t)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	const token = "asymmetric-wssmux-test-token"
+	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+	client := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
+	server.MuxVersion, client.MuxVersion = 2, 2
+	client.ConnectionPool, client.WSMuxMaxSessions = 8, 8
+	t.Setenv("BP_WSSMUX_TRACE_PORT", strconv.Itoa(entryPort))
+	trace, err := os.CreateTemp(t.TempDir(), "admissions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = trace
+	t.Cleanup(func() { os.Stderr = original; trace.Close() })
+	tun := runPair(t, server, client, entryPort, tunnelPort)
+	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
+		t.Fatal(err)
+	}
+
+	// Establish one persistent bulk stream on each of the eight distinct
+	// carriers so the selected victim is exercised even if probes bypass it.
+	bulk := make(map[int]net.Conn)
+	defer func() {
+		for _, conn := range bulk {
+			conn.Close()
+		}
+	}()
+	for attempt := 0; len(bulk) < 8 && attempt < 120; attempt++ {
+		conn, err := net.DialTimeout("tcp", tun.Entry, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := conn.LocalAddr().(*net.TCPAddr).Port
+		if err := wssmuxRecoveryEcho(conn, []byte("warmup")); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		var carrier int
+		waitWSSMuxRecoveryCondition(t, time.Second, "warmup admission trace", func() bool {
+			for _, a := range readAsymmetricAdmissions(t, trace.Name()) {
+				if a.source == port && a.carrier != 0 {
+					carrier = a.carrier
+					return true
+				}
+			}
+			return false
+		})
+		if _, exists := bulk[carrier]; exists {
+			conn.Close()
+			time.Sleep(20 * time.Millisecond)
+		} else {
+			bulk[carrier] = conn
+		}
+	}
+	if len(bulk) != 8 {
+		t.Fatalf("observed %d distinct data carriers, want 8", len(bulk))
+	}
+	ports := make([]int, 0, len(bulk))
+	for port := range bulk {
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+	seed := os.Getenv("BP_ASYMMETRIC_SEED")
+	seedNumber, err := strconv.Atoi(seed)
+	if err != nil || seedNumber < 0 {
+		t.Fatalf("invalid seed %q", seed)
+	}
+	victim := ports[seedNumber%len(ports)]
+	configureAsymmetricPath(t, tunnelPort, victim, scenario, seed)
+
+	var bulkBytes atomic.Int64
+	bulkErrors := make(chan error, len(bulk))
+	stop := make(chan struct{})
+	var bulkWorkers sync.WaitGroup
+	payload := bytes.Repeat([]byte("bulk0123"), 8192)
+	for _, conn := range bulk {
+		bulkWorkers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := wssmuxRecoveryEcho(conn, payload); err != nil {
+					bulkErrors <- err
+					return
+				}
+				bulkBytes.Add(int64(len(payload)))
+				time.Sleep(25 * time.Millisecond)
+			}
+		})
+	}
+	started := time.Now()
+	time.Sleep(time.Second)
+
+	type probe struct {
+		port  int
+		first time.Duration
+		err   error
+	}
+	const count = 240
+	results := make(chan probe, count)
+	var probeWorkers sync.WaitGroup
+	for range 4 {
+		probeWorkers.Go(func() {
+			for range count / 4 {
+				now := time.Now()
+				p := probe{}
+				conn, err := net.DialTimeout("tcp", tun.Entry, 2*time.Second)
+				if err == nil {
+					p.port = conn.LocalAddr().(*net.TCPAddr).Port
+					_ = conn.SetDeadline(now.Add(2 * time.Second))
+					request := []byte("short-connection")
+					if _, err = conn.Write(request); err == nil {
+						reply := make([]byte, len(request))
+						_, err = io.ReadFull(conn, reply[:1])
+						p.first = time.Since(now)
+						if err == nil {
+							_, err = io.ReadFull(conn, reply[1:])
+						}
+						if err == nil && !bytes.Equal(reply, request) {
+							err = fmt.Errorf("probe echo mismatch")
+						}
+					}
+					conn.Close()
+				}
+				p.err = err
+				results <- p
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+	probeWorkers.Wait()
+	close(results)
+	close(stop)
+	bulkWorkers.Wait()
+	elapsed := time.Since(started)
+	close(bulkErrors)
+	for err := range bulkErrors {
+		t.Logf("BULK_ERROR %v", err)
+	}
+	records := readAsymmetricAdmissions(t, trace.Name())
+	bySource := make(map[int]asymmetricAdmission)
+	for _, a := range records {
+		bySource[a.source] = a
+	}
+	var latencies, queues, opens, replies, victimLatencies []int64
+	perCarrier := make(map[int]int)
+	var failed, timeouts, missing int
+	for p := range results {
+		if p.err != nil {
+			failed++
+			if e, ok := p.err.(net.Error); ok && e.Timeout() {
+				timeouts++
+			}
+			continue
+		}
+		latencies = append(latencies, p.first.Microseconds())
+		a, found := bySource[p.port]
+		if !found {
+			missing++
+			continue
+		}
+		perCarrier[a.carrier]++
+		queues = append(queues, a.queue)
+		opens = append(opens, a.open)
+		replies = append(replies, a.reply)
+		if a.carrier == victim {
+			victimLatencies = append(victimLatencies, p.first.Microseconds())
+		}
+	}
+	percentile := func(values []int64, percent int) int64 {
+		if len(values) == 0 {
+			return -1
+		}
+		slices.Sort(values)
+		return values[(len(values)*percent+99)/100-1]
+	}
+	t.Logf("ASYMMETRIC scenario=%s seed=%s probes=%d failed=%d timeouts=%d missing_trace=%d victim=%d victim_probes=%d p95_us=%d p99_us=%d victim_p99_us=%d queue_p99_us=%d open_p99_us=%d reply_p99_us=%d goodput_mbps=%.3f",
+		scenario, seed, count, failed, timeouts, missing, victim, perCarrier[victim], percentile(latencies, 95), percentile(latencies, 99),
+		percentile(victimLatencies, 99), percentile(queues, 99), percentile(opens, 99), percentile(replies, 99), float64(bulkBytes.Load())*8/elapsed.Seconds()/1e6)
+	t.Logf("CARRIER_COUNTS %v", perCarrier)
+	for _, device := range []string{"bpvictim", "bpnormal"} {
+		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", device))
+	}
+	if missing != 0 || len(latencies) == 0 || bulkBytes.Load() == 0 {
+		t.Fatal("incomplete measurement")
+	}
+	for carrier := range perCarrier {
+		if _, ok := bulk[carrier]; !ok {
+			t.Fatalf("unexpected replacement carrier %d", carrier)
+		}
+	}
+}
