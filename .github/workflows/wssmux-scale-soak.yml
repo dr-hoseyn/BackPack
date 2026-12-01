@@ -24,6 +24,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: wssmux-scale-soak-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   soak:
     runs-on: ubuntu-latest
@@ -39,14 +43,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: Run identical WSSMux traffic on baseline and candidate
+      # The comparative benchmark uses one runner for both revisions so the
+      # samples have the same CPU and network constraints. A PR checks the
+      # candidate for the full duration and load of both profiles.
+      - name: Build comparison baseline
+        if: github.event_name == 'workflow_dispatch'
         env:
-          BASELINE_REF: ${{ inputs.baseline_ref || github.event.pull_request.base.sha }}
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach -- "$RUNNER_TEMP/wssmux-base" "$BASELINE_REF"
+          cp internal/e2e/wssmux_scale_soak_test.go "$RUNNER_TEMP/wssmux-base/internal/e2e/"
+          (cd "$RUNNER_TEMP/wssmux-base" && go test -c -o "$RUNNER_TEMP/wssmux-baseline" ./internal/e2e)
+          git -C "$RUNNER_TEMP/wssmux-base" rev-parse HEAD > baseline-sha.log
+
+      - name: Run sustained WSSMux traffic
+        env:
+          COMPARE_BASELINE: ${{ github.event_name == 'workflow_dispatch' }}
           BP_WSSMUX_SOAK_USERS: ${{ matrix.users }}
           BP_WSSMUX_SOAK_SECONDS: ${{ matrix.seconds }}
           BP_WSSMUX_SCALE_SOAK: '1'
@@ -54,14 +72,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo prlimit --pid "$$" --nofile=262144:262144
-          git worktree add --detach -- "$RUNNER_TEMP/wssmux-base" "$BASELINE_REF"
-          cp internal/e2e/wssmux_scale_soak_test.go "$RUNNER_TEMP/wssmux-base/internal/e2e/"
           go test -c -o "$RUNNER_TEMP/wssmux-candidate" ./internal/e2e
-          (cd "$RUNNER_TEMP/wssmux-base" && go test -c -o "$RUNNER_TEMP/wssmux-baseline" ./internal/e2e)
           git rev-parse HEAD > candidate-sha.log
-          git -C "$RUNNER_TEMP/wssmux-base" rev-parse HEAD > baseline-sha.log
+          kinds=(candidate)
+          if [[ "$COMPARE_BASELINE" == true ]]; then
+            kinds=(baseline candidate)
+          fi
           failed=0
-          for kind in baseline candidate; do
+          for kind in "${kinds[@]}"; do
             if ! "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSSMuxScaleSoak$' -test.v -test.timeout 16m | tee "scale-soak-$kind.log"; then
               failed=1
             fi
