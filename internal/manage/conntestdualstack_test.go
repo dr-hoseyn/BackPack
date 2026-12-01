@@ -245,6 +245,7 @@ func TestBothFamiliesCarryRealTrafficThroughOneLinkInSequence(t *testing.T) {
 	previous, soak, binary := connTestReverse, connTestSoak, connTestBinary
 	connTestReverse = []string{"tcp", "ws", "quic", "udp"}
 	connTestSoak = 2
+	useShortLoopbackSpeedSamples(t)
 	connTestBinary = func() (string, error) { return bin, nil }
 	defer func() { connTestReverse, connTestSoak, connTestBinary = previous, soak, binary }()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
