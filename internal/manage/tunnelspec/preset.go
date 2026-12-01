@@ -127,6 +127,12 @@ func ApplyPreset(s *Spec, preset string) {
 		s.SoRcvBuf, s.SoSndBuf = 32<<20, 32<<20
 		s.MuxFrameSize = 65535
 		s.MuxRecvBuffer, s.MuxStreamBuffer = 32<<20, 32<<20
+		switch config.TransportType(s.Transport) {
+		case config.WSMUX, config.WSSMUX:
+			// Leave room in the shared receive window for other streams
+			// when one stream's consumer stops reading.
+			s.MuxStreamBuffer = 16 << 20
+		}
 	}
 	if config.IsTCPForward(config.TransportType(s.Transport)) {
 		s.ConnectionPool = config.TCPFWDDefaultPool
