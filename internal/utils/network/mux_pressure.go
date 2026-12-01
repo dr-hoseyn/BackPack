@@ -35,6 +35,7 @@ func WSMuxPressure(conn net.Conn, rankRTT bool) (pressure func() int, rtt func()
 type muxRTTEstimate struct {
 	smoothed  time.Duration
 	published atomic.Int64
+	direction int
 }
 
 // Kernel SRTT already smooths packet timings. An EWMA and a small deadband on
@@ -45,13 +46,25 @@ func (e *muxRTTEstimate) observe(sample time.Duration) {
 	if sample == 0 || e.smoothed == 0 {
 		e.smoothed = sample
 		e.published.Store(int64(sample))
+		e.direction = 0
 		return
 	}
 	e.smoothed += (sample - e.smoothed) / 4
-	delta := e.smoothed - e.rtt()
-	if delta >= deadband || delta <= -deadband {
-		e.published.Store(int64(e.smoothed))
+	published := e.rtt()
+	direction := 0
+	switch {
+	case e.smoothed-published >= deadband && sample-published >= deadband:
+		direction = 1
+	case published-e.smoothed >= deadband && published-sample >= deadband:
+		direction = -1
 	}
+	// A spike must be followed by another measurement in the same direction.
+	// The EWMA alone can remain elevated after a single extreme observation.
+	if direction != 0 && direction == e.direction {
+		e.published.Store(int64(e.smoothed))
+		direction = 0
+	}
+	e.direction = direction
 }
 
 func (e *muxRTTEstimate) rtt() time.Duration {

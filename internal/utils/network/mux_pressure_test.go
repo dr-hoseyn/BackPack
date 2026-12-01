@@ -22,6 +22,14 @@ func TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers(t *testing.T) {
 	if got := estimate.rtt(); got != 40*time.Millisecond {
 		t.Fatalf("one modest sample changed RTT ranking: %s", got)
 	}
+	estimate.observe(450 * time.Millisecond)
+	estimate.observe(40 * time.Millisecond)
+	if got := estimate.rtt(); got != 40*time.Millisecond {
+		t.Fatalf("short spike changed the published RTT: %s", got)
+	}
+	// Reinitialize the estimate to exercise the two directions separately.
+	estimate.observe(0)
+	estimate.observe(40 * time.Millisecond)
 	for range 16 {
 		estimate.observe(80 * time.Millisecond)
 	}

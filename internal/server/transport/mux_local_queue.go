@@ -267,7 +267,6 @@ func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
 const (
 	muxRTTMinImprovement = 25 * time.Millisecond
 	muxRTTMinPercent     = 25
-	muxRTTRankStep       = 5 * time.Millisecond
 )
 
 // Keep the normal ranking unless the preferred carrier is substantially slower
@@ -282,7 +281,7 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 	}
 	maxRTT := slowRTT - max(muxRTTMinImprovement, slowRTT*muxRTTMinPercent/100)
 	var best *muxQueueWaiter
-	var bestRank time.Duration
+	var bestRTT time.Duration
 	var bestPressure int
 	var bestBulk bool
 	for waiter := q.head; waiter != nil; waiter = waiter.next {
@@ -296,10 +295,9 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 		if rtt <= 0 || rtt > maxRTT {
 			continue
 		}
-		rank := rtt / muxRTTRankStep
-		// Still compare every cached rank, but a worse rank or a tie with
+		// Still compare every cached RTT, but a worse RTT or a tie with
 		// an already ideal sibling cannot win. Leave its socket alone.
-		if best != nil && (rank > bestRank || (rank == bestRank && bestPressure == 0 && !bestBulk)) {
+		if best != nil && (rtt > bestRTT || (rtt == bestRTT && bestPressure == 0 && !bestBulk)) {
 			continue
 		}
 		nextPressure := 0
@@ -311,10 +309,9 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 			continue
 		}
 		bulk := waiter.bulk != nil && waiter.bulk()
-		rank = rtt / muxRTTRankStep
-		if best == nil || rank < bestRank ||
-			(rank == bestRank && (nextPressure < bestPressure || (nextPressure == bestPressure && bestBulk && !bulk))) {
-			best, bestRank, bestPressure, bestBulk = waiter, rank, nextPressure, bulk
+		if best == nil || rtt < bestRTT ||
+			(rtt == bestRTT && (nextPressure < bestPressure || (nextPressure == bestPressure && bestBulk && !bulk))) {
+			best, bestRTT, bestPressure, bestBulk = waiter, rtt, nextPressure, bulk
 		}
 	}
 	if best != nil {

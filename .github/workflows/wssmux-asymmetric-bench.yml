@@ -34,9 +34,9 @@ jobs:
         run: |
           set -euo pipefail
           case "$SEED" in
-            42) scenarios="baseline near jitter loss rtt80 rtt100 rtt200 multiple queue" ;;
-            43) scenarios="rtt80 rtt100 rtt200 multiple queue baseline near jitter loss" ;;
-            44) scenarios="multiple queue loss jitter rtt200 rtt100 rtt80 near baseline" ;;
+            42) scenarios="baseline near jitter loss loss-high rtt80 rtt100 rtt200 multiple queue steady32 steady128" ;;
+            43) scenarios="steady32 steady128 rtt80 rtt100 rtt200 multiple queue baseline near jitter loss loss-high" ;;
+            44) scenarios="multiple queue loss-high loss jitter steady128 steady32 rtt200 rtt100 rtt80 near baseline" ;;
           esac
           failed=0
           for scenario in $scenarios; do

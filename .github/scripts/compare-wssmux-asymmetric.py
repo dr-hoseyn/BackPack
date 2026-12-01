@@ -5,13 +5,21 @@ from statistics import median
 import argparse
 import sys
 
-SCENARIOS = ("baseline", "near", "jitter", "loss", "rtt80", "rtt100", "rtt200", "multiple", "queue")
-STEER = {"rtt80", "rtt100", "rtt200", "multiple", "queue"}
+SCENARIOS = ("baseline", "near", "jitter", "loss", "loss-high", "rtt80", "rtt100", "rtt200", "multiple", "queue", "steady32", "steady128")
+STEER = {"rtt80", "rtt100", "rtt200", "multiple", "queue", "steady32", "steady128"}
 METRICS = (
     "p50_us", "p95_us", "p99_us", "goodput_mbps", "cpu_s", "cpu_s_per_gib",
     "peak_rss_kib", "failed", "timeouts", "bulk_errors", "tcp_rtt_samples",
-    "tcp_rtt_p50_us", "tcp_rtt_p95_us", "victim_probes", "active_carriers",
+    "tcp_rtt_p50_us", "tcp_rtt_p95_us", "probes", "victim_probes", "active_carriers",
 )
+MIN_PROBES, EXPECTED_FAILURES = 400, 0
+
+# These are review budgets, not predictions. The initial paired run measured
+# up to about 8% bulk-goodput loss on one runner, 16% more CPU per verified GiB,
+# RSS movement under 4%, and much more variable first-reply tails under loss.
+# Keep meaningful headroom above runner noise without accepting wider costs.
+GOODPUT_FLOOR, CPU_CEILING = .90, 1.20
+RSS_CEILING, RSS_SLACK_KIB = 1.10, 3072
 
 
 def read_trials(directory):
@@ -43,13 +51,15 @@ def check(trials):
             print(f"| {scenario} | {metric} | {old[metric]:g} | {new[metric]:g} |")
         for pair in pairs:
             for run in pair:
-                if any(run[m] for m in ("failed", "timeouts", "bulk_errors", "missing_trace")) or run["tcp_rtt_samples"] != run["probes"]:
+                if (run["probes"] < MIN_PROBES or
+                    any(run[m] != EXPECTED_FAILURES for m in ("failed", "timeouts", "bulk_errors", "missing_trace")) or
+                    run["tcp_rtt_samples"] != run["probes"]):
                     errors.append(f"{scenario}: failed exchange or incomplete RTT capture")
-        if median(c["goodput_mbps"] / b["goodput_mbps"] for b, c in pairs) < 0.90:
+        if median(c["goodput_mbps"] / b["goodput_mbps"] for b, c in pairs) < GOODPUT_FLOOR:
             errors.append(f"{scenario}: paired goodput below 90% of main")
-        if median(c["cpu_s_per_gib"] / b["cpu_s_per_gib"] for b, c in pairs) > 1.20:
+        if median(c["cpu_s_per_gib"] / b["cpu_s_per_gib"] for b, c in pairs) > CPU_CEILING:
             errors.append(f"{scenario}: paired CPU per GiB above 120% of main")
-        if median(c["peak_rss_kib"] - b["peak_rss_kib"] * 1.10 for b, c in pairs) > 3072:
+        if median(c["peak_rss_kib"] - b["peak_rss_kib"] * RSS_CEILING for b, c in pairs) > RSS_SLACK_KIB:
             errors.append(f"{scenario}: peak RSS exceeded 110% of main plus 3 MiB")
         for metric in ("p50_us", "p95_us", "p99_us"):
             # Allow hosted-runner jitter with a larger absolute allowance only for the tail.
@@ -59,7 +69,9 @@ def check(trials):
         if scenario in STEER:
             if old["victim_probes"] < 20:
                 errors.append(f"{scenario}: baseline did not exercise the impaired carrier enough")
-            if new["victim_probes"] > old["victim_probes"] * 0.70:
+            baseline_share = median(b["victim_probes"] / b["probes"] for b, _ in pairs)
+            candidate_share = median(c["victim_probes"] / c["probes"] for _, c in pairs)
+            if candidate_share > baseline_share * 0.70:
                 errors.append(f"{scenario}: impaired carrier selection fell by less than 30%")
         elif scenario in {"baseline", "near", "jitter"} and new["active_carriers"] < 8:
             errors.append(f"{scenario}: normal selection did not reach all eight ready carriers")

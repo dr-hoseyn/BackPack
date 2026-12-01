@@ -436,7 +436,8 @@ func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
 		{name: "missing challenger RTT", rtt: [3]int{80, 0, 40}, want: 2},
 		{name: "equal RTT different pressure", rtt: [3]int{40, 40, 40}, pressure: [3]int{1, 0, 2}, want: 1},
 		{name: "faster carrier with higher pressure", rtt: [3]int{100, 40, 20}, pressure: [3]int{0, 0, 1}, want: 1},
-		{name: "readiness breaks equivalent RTT tie", rtt: [3]int{100, 24, 21}, want: 1},
+		{name: "lowest RTT within a small gap", rtt: [3]int{100, 24, 21}, want: 2},
+		{name: "readiness breaks exact RTT tie", rtt: [3]int{100, 24, 24}, want: 1},
 		{name: "skip closed and draining siblings", rtt: [3]int{200, 40, 20}, closed: true, draining: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -468,7 +469,7 @@ func TestWSMuxRTTRankingAvoidsSamplingSiblingsThatCannotWin(t *testing.T) {
 	slower := &muxQueueWaiter{rtt: func() time.Duration { return 200 * time.Millisecond }}
 	fast := &muxQueueWaiter{rtt: func() time.Duration { return 40 * time.Millisecond }}
 	tied := &muxQueueWaiter{
-		rtt: func() time.Duration { return 41 * time.Millisecond },
+		rtt: func() time.Duration { return 40 * time.Millisecond },
 		pressure: func() int {
 			t.Error("inspected the socket of a later equivalent sibling")
 			return 0
