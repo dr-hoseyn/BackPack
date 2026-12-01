@@ -17,11 +17,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type asymmetricAdmission struct {
 	source, carrier              int
 	queue, open, announce, reply int64
+	tcpRTT                       int64
 }
 
 func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
@@ -35,8 +38,14 @@ func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		var a asymmetricAdmission
-		n, _ := fmt.Sscanf(scanner.Text(), "WSSMUX_ADMISSION source_port=%d queue_us=%d open_us=%d announce_us=%d reply_us=%d carrier_port=%d", &a.source, &a.queue, &a.open, &a.announce, &a.reply, &a.carrier)
-		if n == 6 {
+		var stream, notSentStart, notSentEnd, retransStart, retransEnd, rttStart int
+		var tcpAvailable bool
+		n, _ := fmt.Sscanf(scanner.Text(), "WSSMUX_ADMISSION source_port=%d queue_us=%d open_us=%d announce_us=%d reply_us=%d carrier_port=%d stream_id=%d tcp_available=%t notsent_start=%d notsent_end=%d retrans_start=%d retrans_end=%d tcp_rtt_start_us=%d tcp_rtt_end_us=%d",
+			&a.source, &a.queue, &a.open, &a.announce, &a.reply, &a.carrier, &stream, &tcpAvailable, &notSentStart, &notSentEnd, &retransStart, &retransEnd, &rttStart, &a.tcpRTT)
+		if n == 14 {
+			if !tcpAvailable {
+				a.tcpRTT = 0
+			}
 			records = append(records, a)
 		}
 	}
@@ -179,6 +188,11 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	stop := make(chan struct{})
 	var bulkWorkers sync.WaitGroup
 	payload := bytes.Repeat([]byte("bulk0123"), 8192)
+	var before, after unix.Rusage
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &before); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
 	for _, conn := range bulk {
 		bulkWorkers.Go(func() {
 			for {
@@ -196,7 +210,6 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 			}
 		})
 	}
-	started := time.Now()
 	time.Sleep(time.Second)
 
 	type probe struct {
@@ -204,7 +217,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		first time.Duration
 		err   error
 	}
-	const count = 240
+	const count = 600
 	results := make(chan probe, count)
 	var probeWorkers sync.WaitGroup
 	for range 4 {
@@ -241,6 +254,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	close(stop)
 	bulkWorkers.Wait()
 	elapsed := time.Since(started)
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &after); err != nil {
+		t.Fatal(err)
+	}
 	close(bulkErrors)
 	for err := range bulkErrors {
 		t.Logf("BULK_ERROR %v", err)
@@ -250,7 +266,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	for _, a := range records {
 		bySource[a.source] = a
 	}
-	var latencies, queues, opens, replies, victimLatencies []int64
+	var latencies, queues, opens, replies, victimLatencies, tcpRTTs []int64
 	perCarrier := make(map[int]int)
 	var failed, timeouts, missing int
 	for p := range results {
@@ -271,6 +287,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		queues = append(queues, a.queue)
 		opens = append(opens, a.open)
 		replies = append(replies, a.reply)
+		if a.tcpRTT > 0 {
+			tcpRTTs = append(tcpRTTs, a.tcpRTT)
+		}
 		if a.carrier == victim {
 			victimLatencies = append(victimLatencies, p.first.Microseconds())
 		}
@@ -282,14 +301,19 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		slices.Sort(values)
 		return values[(len(values)*percent+99)/100-1]
 	}
-	t.Logf("ASYMMETRIC scenario=%s seed=%s probes=%d failed=%d timeouts=%d missing_trace=%d victim=%d victim_probes=%d p95_us=%d p99_us=%d victim_p99_us=%d queue_p99_us=%d open_p99_us=%d reply_p99_us=%d goodput_mbps=%.3f",
+	userCPU := float64(after.Utime.Nano()-before.Utime.Nano()) / 1e9
+	systemCPU := float64(after.Stime.Nano()-before.Stime.Nano()) / 1e9
+	bulkGiB := float64(bulkBytes.Load()) / (1 << 30)
+	t.Logf("ASYMMETRIC scenario=%s seed=%s probes=%d failed=%d timeouts=%d missing_trace=%d victim=%d victim_probes=%d p95_us=%d p99_us=%d victim_p99_us=%d queue_p99_us=%d open_p99_us=%d reply_p99_us=%d goodput_mbps=%.3f tcp_rtt_p50_us=%d tcp_rtt_p95_us=%d tcp_rtt_samples=%d elapsed_s=%.3f cpu_s=%.4f cpu_pct_one_core=%.3f cpu_s_per_gib=%.3f peak_rss_kib=%d",
 		scenario, seed, count, failed, timeouts, missing, victim, perCarrier[victim], percentile(latencies, 95), percentile(latencies, 99),
-		percentile(victimLatencies, 99), percentile(queues, 99), percentile(opens, 99), percentile(replies, 99), float64(bulkBytes.Load())*8/elapsed.Seconds()/1e6)
+		percentile(victimLatencies, 99), percentile(queues, 99), percentile(opens, 99), percentile(replies, 99), float64(bulkBytes.Load())*8/elapsed.Seconds()/1e6,
+		percentile(tcpRTTs, 50), percentile(tcpRTTs, 95), len(tcpRTTs), elapsed.Seconds(), userCPU+systemCPU,
+		(userCPU+systemCPU)*100/elapsed.Seconds(), (userCPU+systemCPU)/bulkGiB, after.Maxrss)
 	t.Logf("CARRIER_COUNTS %v", perCarrier)
 	for _, device := range []string{"bpvictim", "bpnormal"} {
 		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", device))
 	}
-	if missing != 0 || len(latencies) == 0 || bulkBytes.Load() == 0 {
+	if missing != 0 || len(latencies) == 0 || bulkBytes.Load() == 0 || len(tcpRTTs) == 0 {
 		t.Fatal("incomplete measurement")
 	}
 	for carrier := range perCarrier {

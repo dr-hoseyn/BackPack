@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -23,7 +23,8 @@ jobs:
         run: |
           go test ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1
           go test -c -o "$RUNNER_TEMP/asymmetric" ./internal/e2e
-          git worktree add --detach "$RUNNER_TEMP/baseline" 85b1c543a26d0c806c3c0f87f96571099423be9d
+          git worktree add --detach "$RUNNER_TEMP/baseline" 5d3b977058ccab312314e757e63f15af2f55a219
+          cp internal/e2e/wssmux_asymmetric_linux_test.go "$RUNNER_TEMP/baseline/internal/e2e/"
           (cd "$RUNNER_TEMP/baseline" && go test -c -o "$RUNNER_TEMP/asymmetric-baseline" ./internal/e2e)
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
