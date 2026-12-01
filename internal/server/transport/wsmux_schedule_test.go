@@ -420,3 +420,64 @@ func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 		t.Fatal("the RTT fallback bypassed TCP pressure")
 	}
 }
+
+func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		rtt, pressure    [3]int
+		closed, draining bool
+		want             int
+	}{
+		{name: "fastest later", rtt: [3]int{200, 80, 20}, want: 2},
+		{name: "below old gate", rtt: [3]int{80, 40, 100}, want: 1},
+		{name: "insignificant absolute difference", rtt: [3]int{40, 20, 200}},
+		{name: "insignificant relative difference", rtt: [3]int{200, 160, 200}},
+		{name: "missing preferred RTT", rtt: [3]int{0, 40, 20}},
+		{name: "missing challenger RTT", rtt: [3]int{80, 0, 40}, want: 2},
+		{name: "equal RTT different pressure", rtt: [3]int{40, 40, 40}, pressure: [3]int{1, 0, 2}, want: 1},
+		{name: "faster carrier with higher pressure", rtt: [3]int{100, 40, 20}, pressure: [3]int{0, 0, 1}, want: 1},
+		{name: "readiness breaks equivalent RTT tie", rtt: [3]int{100, 24, 21}, want: 1},
+		{name: "skip closed and draining siblings", rtt: [3]int{200, 40, 20}, closed: true, draining: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var carriers [3]muxQueueWaiter
+			for i := range carriers {
+				carriers[i].pressure = func() int { return tt.pressure[i] }
+				carriers[i].rtt = func() time.Duration { return time.Duration(tt.rtt[i]) * time.Millisecond }
+				if i+1 < len(carriers) {
+					carriers[i].next = &carriers[i+1]
+				}
+			}
+			if tt.closed {
+				done := make(chan struct{})
+				close(done)
+				carriers[1].done = done
+			}
+			if tt.draining {
+				carriers[2].draining = func() bool { return true }
+			}
+			q := muxLocalQueue{head: &carriers[0]}
+			if got := q.chooseReadyCarrier(); got != &carriers[tt.want] {
+				t.Fatalf("selected carrier %p, want %d (%p)", got, tt.want, &carriers[tt.want])
+			}
+		})
+	}
+}
+
+func TestWSMuxRTTRankingAvoidsSamplingSiblingsThatCannotWin(t *testing.T) {
+	slower := &muxQueueWaiter{rtt: func() time.Duration { return 200 * time.Millisecond }}
+	fast := &muxQueueWaiter{rtt: func() time.Duration { return 40 * time.Millisecond }}
+	tied := &muxQueueWaiter{
+		rtt: func() time.Duration { return 41 * time.Millisecond },
+		pressure: func() int {
+			t.Error("inspected the socket of a later equivalent sibling")
+			return 0
+		},
+	}
+	fastest := &muxQueueWaiter{rtt: func() time.Duration { return 20 * time.Millisecond }}
+	slower.next, fast.next, tied.next = fast, tied, fastest
+	q := muxLocalQueue{head: slower}
+	if got := q.chooseReadyCarrier(); got != fastest {
+		t.Fatal("missed a faster carrier after an equivalent sibling")
+	}
+}

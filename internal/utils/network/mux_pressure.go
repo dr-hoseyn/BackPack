@@ -15,29 +15,51 @@ func TCPMuxPressure(conn net.Conn) func() int {
 	return tcpMuxPressureSampler(func() (int, bool) { return tcpMuxSocketPressure(conn) })
 }
 
+const wsMuxSampleInterval = 50 * time.Millisecond
+
 // WSMuxPressure observes a congestion change before another short-connection
 // burst can reuse a stale healthy sample. Only admission requests sample it;
 // this does not poll idle carriers or add work to application copies.
-func WSMuxPressure(conn net.Conn) (pressure func() int, rtt func() time.Duration) {
-	var smoothed atomic.Int64
-	pressure = muxPressureWithRTT(conn, 50*time.Millisecond, func(sample time.Duration) {
-		current := time.Duration(smoothed.Load())
-		switch {
-		case sample == 0, current == 0:
-			smoothed.Store(int64(sample))
-		default:
-			smoothed.Store(int64(current + (sample-current)/4))
-		}
-	})
-	return pressure, func() time.Duration { return time.Duration(smoothed.Load()) }
+func WSMuxPressure(conn net.Conn, rankRTT bool) (pressure func() int, rtt func() time.Duration) {
+	if !rankRTT {
+		return muxPressure(conn, wsMuxSampleInterval), nil
+	}
+	var estimate muxRTTEstimate
+	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), estimate.observe)
+	if sample == nil {
+		return func() int { return 0 }, nil
+	}
+	return muxPressureSampler(sample, wsMuxSampleInterval), estimate.rtt
+}
+
+type muxRTTEstimate struct {
+	smoothed  time.Duration
+	published atomic.Int64
+}
+
+// Kernel SRTT already smooths packet timings. An EWMA and a small deadband on
+// the published estimate keep ordinary fluctuations out of carrier ranking.
+// The pressure sampler serializes observations and clears failed samples.
+func (e *muxRTTEstimate) observe(sample time.Duration) {
+	const deadband = 4 * time.Millisecond
+	if sample == 0 || e.smoothed == 0 {
+		e.smoothed = sample
+		e.published.Store(int64(sample))
+		return
+	}
+	e.smoothed += (sample - e.smoothed) / 4
+	delta := e.smoothed - e.rtt()
+	if delta >= deadband || delta <= -deadband {
+		e.published.Store(int64(e.smoothed))
+	}
+}
+
+func (e *muxRTTEstimate) rtt() time.Duration {
+	return time.Duration(e.published.Load())
 }
 
 func muxPressure(conn net.Conn, interval time.Duration) func() int {
-	return muxPressureWithRTT(conn, interval, nil)
-}
-
-func muxPressureWithRTT(conn net.Conn, interval time.Duration, observeRTT func(time.Duration)) func() int {
-	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), observeRTT)
+	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), nil)
 	if sample == nil {
 		return func() int { return 0 }
 	}

@@ -21,7 +21,6 @@ jobs:
           go-version-file: go.mod
       - name: Build isolated benchmark
         run: |
-          go test ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1
           go test -c -o "$RUNNER_TEMP/asymmetric" ./internal/e2e
           git worktree add --detach "$RUNNER_TEMP/baseline" 5d3b977058ccab312314e757e63f15af2f55a219
           cp internal/e2e/wssmux_asymmetric_linux_test.go "$RUNNER_TEMP/baseline/internal/e2e/"
@@ -29,16 +28,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
-      - name: Compare baseline and one impaired carrier
+      - name: Compare matched workloads
         env:
           SEED: ${{ matrix.seed }}
         run: |
           set -euo pipefail
           case "$SEED" in
-            42) scenarios="baseline loss rtt queue" ;;
-            43) scenarios="rtt queue baseline loss" ;;
-            44) scenarios="queue loss rtt baseline" ;;
+            42) scenarios="baseline near jitter loss rtt80 rtt100 rtt200 multiple queue" ;;
+            43) scenarios="rtt80 rtt100 rtt200 multiple queue baseline near jitter loss" ;;
+            44) scenarios="multiple queue loss jitter rtt200 rtt100 rtt80 near baseline" ;;
           esac
+          failed=0
           for scenario in $scenarios; do
             order="baseline candidate"
             if (( SEED % 2 )); then order="candidate baseline"; fi
@@ -49,13 +49,64 @@ jobs:
               sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
                 BP_ASYMMETRIC_SEED="$SEED" BIN="$bin" \
                 unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
-                | tee "$file"
+                | tee "$file" || failed=1
               printf '%s ' "$revision" >> "$GITHUB_STEP_SUMMARY"
-              grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY"
+              grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY" || failed=1
             done
           done
+          exit "$failed"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: asymmetric-${{ matrix.seed }}
           path: ${{ runner.temp }}/asymmetric-*.txt
+  regression:
+    runs-on: ubuntu-latest
+    needs: benchmark
+    if: always()
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: asymmetric-*
+          path: paired
+      - name: Check paired latency, carrier choice, speed and resources
+        run: |
+          set -o pipefail
+          python3 .github/scripts/compare-wssmux-asymmetric.py paired | tee -a "$GITHUB_STEP_SUMMARY"
+  scheduler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run transport regressions
+        run: |
+          go test ./internal/utils/network ./internal/server/transport ./internal/client/transport -count=1 -timeout=5m
+          go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1 -timeout=4m
+          go test ./internal/e2e -run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -count=3 -timeout=2m
+      - name: Measure lock hold, TCP_INFO calls and CPU with real sockets
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/scheduler-main" 5d3b977058ccab312314e757e63f15af2f55a219
+          fixture=internal/server/transport/wsmux_rtt_benchmark_linux_test.go
+          sed '/waiter[.]rtt = rtt/d' "$fixture" > "$RUNNER_TEMP/scheduler-main/$fixture"
+          for pair in 1 2 3; do
+            order="main candidate"
+            if (( pair % 2 == 0 )); then order="candidate main"; fi
+            for revision in $order; do
+              tree="$GITHUB_WORKSPACE"
+              if [[ "$revision" == main ]]; then tree="$RUNNER_TEMP/scheduler-main"; fi
+              (cd "$tree" && go test ./internal/server/transport -run '^$' -bench '^BenchmarkWSMuxRTTLock$' -benchmem -benchtime=300ms -cpu=1) \
+                | tee "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: scheduler-benchmarks
+          path: ${{ runner.temp }}/scheduler-*.txt

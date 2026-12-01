@@ -8,6 +8,48 @@ import (
 	"time"
 )
 
+func TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers(t *testing.T) {
+	var estimate muxRTTEstimate
+	estimate.observe(40 * time.Millisecond)
+	for range 32 {
+		estimate.observe(43 * time.Millisecond)
+		estimate.observe(37 * time.Millisecond)
+	}
+	if got := estimate.rtt(); got != 40*time.Millisecond {
+		t.Fatalf("minor jitter changed RTT ranking: %s", got)
+	}
+	estimate.observe(48 * time.Millisecond)
+	if got := estimate.rtt(); got != 40*time.Millisecond {
+		t.Fatalf("one modest sample changed RTT ranking: %s", got)
+	}
+	for range 16 {
+		estimate.observe(80 * time.Millisecond)
+	}
+	if got := estimate.rtt(); got < 76*time.Millisecond {
+		t.Fatalf("persistent RTT increase did not propagate: %s", got)
+	}
+	for range 16 {
+		estimate.observe(40 * time.Millisecond)
+	}
+	if got := estimate.rtt(); got > 44*time.Millisecond {
+		t.Fatalf("RTT estimate did not recover: %s", got)
+	}
+	estimate.observe(0)
+	if got := estimate.rtt(); got != 0 {
+		t.Fatalf("unavailable TCP_INFO retained old RTT: %s", got)
+	}
+}
+
+func TestWSMuxPressureWithUnavailableTCPInfo(t *testing.T) {
+	local, peer := net.Pipe()
+	defer local.Close()
+	defer peer.Close()
+	pressure, rtt := WSMuxPressure(local, true)
+	if got := pressure(); got != 0 || rtt != nil {
+		t.Fatalf("socket without TCP_INFO reported pressure %d or exposed an RTT reader", got)
+	}
+}
+
 func TestWSMuxPressureFindsTheSocketUnderTLSAndDeadlineWrappers(t *testing.T) {
 	local, peer := net.Pipe()
 	defer local.Close()

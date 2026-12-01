@@ -264,6 +264,12 @@ func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
 	return q.preferLowerRTT(next, bestPressure)
 }
 
+const (
+	muxRTTMinImprovement = 25 * time.Millisecond
+	muxRTTMinPercent     = 25
+	muxRTTRankStep       = 5 * time.Millisecond
+)
+
 // Keep the normal ranking unless the preferred carrier is substantially slower
 // than another ready carrier with no additional send pressure.
 func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) *muxQueueWaiter {
@@ -271,11 +277,12 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 		return preferred
 	}
 	slowRTT := preferred.rtt()
-	if slowRTT < 100*time.Millisecond {
+	if slowRTT <= muxRTTMinImprovement {
 		return preferred
 	}
-	maxRTT := slowRTT - max(50*time.Millisecond, slowRTT/4)
+	maxRTT := slowRTT - max(muxRTTMinImprovement, slowRTT*muxRTTMinPercent/100)
 	var best *muxQueueWaiter
+	var bestRank time.Duration
 	var bestPressure int
 	var bestBulk bool
 	for waiter := q.head; waiter != nil; waiter = waiter.next {
@@ -283,19 +290,31 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 			(waiter.draining != nil && waiter.draining()) {
 			continue
 		}
+		// Read the cached RTT first. Normal admissions already sample ready
+		// carriers and an unknown or slower RTT cannot justify a syscall here.
+		rtt := waiter.rtt()
+		if rtt <= 0 || rtt > maxRTT {
+			continue
+		}
+		rank := rtt / muxRTTRankStep
+		// Still compare every cached rank, but a worse rank or a tie with
+		// an already ideal sibling cannot win. Leave its socket alone.
+		if best != nil && (rank > bestRank || (rank == bestRank && bestPressure == 0 && !bestBulk)) {
+			continue
+		}
 		nextPressure := 0
 		if waiter.pressure != nil {
 			nextPressure = waiter.pressure()
+			rtt = waiter.rtt() // the pressure read may have refreshed RTT
 		}
-		if rtt := waiter.rtt(); rtt == 0 || rtt > maxRTT || nextPressure > pressure {
+		if rtt <= 0 || rtt > maxRTT || nextPressure > pressure {
 			continue
 		}
 		bulk := waiter.bulk != nil && waiter.bulk()
-		if nextPressure == 0 && !bulk {
-			return waiter
-		}
-		if best == nil || nextPressure < bestPressure || (nextPressure == bestPressure && bestBulk && !bulk) {
-			best, bestPressure, bestBulk = waiter, nextPressure, bulk
+		rank = rtt / muxRTTRankStep
+		if best == nil || rank < bestRank ||
+			(rank == bestRank && (nextPressure < bestPressure || (nextPressure == bestPressure && bestBulk && !bulk))) {
+			best, bestRank, bestPressure, bestBulk = waiter, rank, nextPressure, bulk
 		}
 	}
 	if best != nil {
