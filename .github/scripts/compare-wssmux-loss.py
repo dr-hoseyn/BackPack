@@ -53,9 +53,38 @@ report = {
     "goodput_change_vs_buffered_percent": 100 * (candidate["echo_mbps"] / base["echo_mbps"] - 1),
     "probe_p99_change_vs_baseline_percent": 100 * (candidate["probe_p99_ms"] / base["probe_p99_ms"] - 1),
 }
-if not sampling_gate:
+if sampling_gate:
+    report["paired_changes_percent"] = [
+        {
+            "seed": seed,
+            "goodput": 100 * (after["echo_mbps"] / before["echo_mbps"] - 1),
+            "probe_p99": 100 * (after["probe_p99_ms"] / before["probe_p99_ms"] - 1),
+        }
+        for seed, (before, after) in enumerate(
+            zip(reports["baseline"]["samples"], reports["candidate"]["samples"], strict=True),
+            start=42,
+        )
+    ]
+else:
     previous = reports["previous"]["median"]
     report["goodput_change_vs_previous_percent"] = 100 * (candidate["echo_mbps"] / previous["echo_mbps"] - 1)
-print(json.dumps(report, indent=2))
+report_json = json.dumps(report, indent=2)
+print(report_json)
+if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+    with pathlib.Path(summary_path).open("a", encoding="utf-8") as summary:
+        if sampling_gate:
+            summary.write(
+                f"## WSSMux sampler comparison\n\n"
+                f"Baseline `{reports['baseline']['sha']}` vs candidate `{reports['candidate']['sha']}`\n\n"
+                f"{report['scope']}\n\n"
+                f"Median change: goodput {report['goodput_change_vs_buffered_percent']:+.1f}%, "
+                f"p99 {report['probe_p99_change_vs_baseline_percent']:+.1f}%. "
+                f"Thresholds: {'PASS' if all(checks.values()) else 'FAIL'}.\n\n"
+                "Positive values indicate higher goodput or higher latency.\n\n"
+            )
+            for pair in report["paired_changes_percent"]:
+                summary.write(f"- Seed {pair['seed']}: goodput {pair['goodput']:+.1f}%, p99 {pair['probe_p99']:+.1f}%\n")
+        else:
+            summary.write(report_json + "\n")
 if not all(checks.values()):
     raise SystemExit("Loss diagnostic target missed; inspect all samples before drawing conclusions")
