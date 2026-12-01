@@ -83,10 +83,45 @@ func readMuxTCPInfo(conn net.Conn) *unix.TCPInfo {
 }
 
 func tcpMuxSocketPressure(conn net.Conn) (int, bool) {
-	if info := readMuxTCPInfo(conn); info != nil {
+	return tcpMuxPressureFromInfo(readMuxTCPInfo(conn))
+}
+
+func tcpMuxPressureFromInfo(info *unix.TCPInfo) (int, bool) {
+	if info != nil {
 		return tcpMuxQueuePressure(info), info.Notsent_bytes != 0 || tcpMuxRetransmissionStalled(info)
 	}
 	return 0, false
+}
+
+// newTCPMuxPressureReader captures the socket and callback once per carrier.
+// muxPressureSampler serializes calls, including access to the sampled TCP info.
+func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
+	socket, ok := conn.(syscall.Conn)
+	if !ok {
+		return nil
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return nil
+	}
+
+	var info *unix.TCPInfo
+	read := func(fd uintptr) {
+		sampled, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		if err == nil {
+			info = sampled
+		}
+	}
+	return func() (int, bool) {
+		err := raw.Control(read)
+		sampled := info
+		info = nil
+		if err != nil {
+			return 0, false
+		}
+		// Release the socket reference before calculating the pressure.
+		return tcpMuxPressureFromInfo(sampled)
+	}
 }
 
 func sampleMuxTCP(conn net.Conn) MuxTCPSnapshot {
