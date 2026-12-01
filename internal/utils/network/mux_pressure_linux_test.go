@@ -5,6 +5,7 @@ package network
 import (
 	"errors"
 	"net"
+	"os"
 	"sync"
 	"syscall"
 	"testing"
@@ -218,7 +219,24 @@ func TestWSMuxPressureReusesTheTCPHandleAndToleratesClose(t *testing.T) {
 	defer peer.Close()
 
 	socket := &countedMuxSocket{TCPConn: conn}
-	pressure := muxPressure(socket, 0)
+	if err := conn.SetWriteBuffer(32 << 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	// The peer never reads, so a large write fills the send queue.
+	if _, err := conn.Write(make([]byte, 4<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected the send queue to fill: %v", err)
+	}
+	sample := newTCPMuxPressureReader(socket)
+	if sample == nil {
+		t.Fatal("missing TCP pressure reader")
+	}
+	if _, queued := sample(); !queued {
+		t.Fatal("TCP_INFO did not report the queued write")
+	}
+	pressure := muxPressureSampler(sample, 0)
 	var samples sync.WaitGroup
 	for range 8 {
 		samples.Go(func() {
@@ -231,6 +249,9 @@ func TestWSMuxPressureReusesTheTCPHandleAndToleratesClose(t *testing.T) {
 	samples.Wait()
 	if got := pressure(); got != 0 {
 		t.Fatalf("closed socket still reports pressure %d", got)
+	}
+	if got, queued := sample(); got != 0 || queued {
+		t.Fatalf("closed socket retained its TCP_INFO sample: pressure %d, queued %t", got, queued)
 	}
 	if socket.handles != 1 {
 		t.Fatalf("created %d raw handles, want one per carrier", socket.handles)

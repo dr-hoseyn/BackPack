@@ -10,6 +10,10 @@ on:
         description: Previous direct-frame relay reference
         default: eb850d3844f612dd62fad4bdc0d1228549affd0b
         type: string
+      sampling_gate:
+        description: Compare only candidate and baseline at 1% loss with sampler regression thresholds
+        default: false
+        type: boolean
       mode:
         description: Negotiated mux mode
         default: pinned2
@@ -28,6 +32,8 @@ jobs:
       GOMAXPROCS: '4'
       BASELINE_REF: ${{ inputs.baseline_ref }}
       PREVIOUS_REF: ${{ inputs.previous_ref }}
+      SAMPLING_GATE: ${{ inputs.sampling_gate }}
+      BP_RESOURCE_NETEM_LOSS_PERCENT: ${{ inputs.sampling_gate && '1' || '0.1' }}
       MUX_MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v7
@@ -41,10 +47,12 @@ jobs:
         run: |
           go test ./internal/utils/handlers -run '^Test(AdaptiveRelay|MuxReceive)' -count=5 -timeout 2m
           go test -race ./internal/utils/handlers -run '^Test(AdaptiveRelay|MuxReceive)' -count=3 -timeout 2m
-      - name: Build three revisions with the identical measurement
+      - name: Build revisions with the identical measurement
         run: |
           set -euo pipefail
-          for kind in baseline previous; do
+          refs=(baseline)
+          if [ "$SAMPLING_GATE" != true ]; then refs+=(previous); fi
+          for kind in "${refs[@]}"; do
             ref="$BASELINE_REF"
             if [ "$kind" = previous ]; then ref="$PREVIOUS_REF"; fi
             git worktree add --detach -- "$RUNNER_TEMP/$kind" "$ref"
@@ -68,9 +76,14 @@ jobs:
               2|5) order="candidate baseline previous" ;;
               3) order="previous candidate baseline" ;;
             esac
+            if [ "$SAMPLING_GATE" = true ]; then
+              order="baseline candidate"
+              if (( sample % 2 == 0 )); then order="candidate baseline"; fi
+            fi
             for kind in $order; do
               sudo env GOMAXPROCS=4 BP_RESOURCE_BENCHMARK=1 BP_RESOURCE_IDLE_CONNECTIONS=16 \
                 BP_RESOURCE_ROUNDS=8 BP_RESOURCE_NETEM=1 BP_RESOURCE_NETEM_SEED="$((41+sample))" \
+                BP_RESOURCE_NETEM_LOSS_PERCENT="$BP_RESOURCE_NETEM_LOSS_PERCENT" \
                 BP_RESOURCE_MUX_AUTO="$auto" BIN="$RUNNER_TEMP/loss-$kind" \
                 unshare --net -- bash -eu -c 'ip link set lo up; ulimit -n 16384; exec "$BIN" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 3m' \
                 | tee "$RUNNER_TEMP/loss-$kind-$sample.txt"
