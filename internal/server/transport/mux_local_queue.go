@@ -27,18 +27,27 @@ type muxLocalQueue struct {
 	warm          [num3WarmCarriers]*muxQueueWaiter
 	warmTimer     *time.Timer
 	warmWaited    bool
+	interactive   *muxInteractiveQueue
+}
+
+type muxInteractiveQueue struct {
+	port     int
+	entries  list.List
+	selected bool
+	run      int
 }
 
 type muxQueueWaiter struct {
-	ready      chan struct{}
-	slots      chan struct{}
-	done       <-chan struct{}
-	lastUse    uint64
-	warm       bool
-	pressure   func() int
-	bulk       func() bool
-	draining   func() bool
-	prev, next *muxQueueWaiter // linked only while waiting on a balanced queue
+	ready       chan struct{}
+	slots       chan struct{}
+	done        <-chan struct{}
+	lastUse     uint64
+	warm        bool
+	interactive bool
+	pressure    func() int
+	bulk        func() bool
+	draining    func() bool
+	prev, next  *muxQueueWaiter // linked only while waiting on a balanced queue
 }
 
 func (w *muxQueueWaiter) isClosed() bool { return muxCarrierClosed(w.done) }
@@ -70,10 +79,23 @@ func newBalancedMuxLocalQueue(limit int) *muxLocalQueue {
 	return q
 }
 
+// depth requires the queue lock.
+func (q *muxLocalQueue) depth() int {
+	if q.interactive != nil {
+		return q.entries.Len() + q.interactive.entries.Len()
+	}
+	return q.entries.Len()
+}
+
+func (i *muxInteractiveQueue) next(bulk int) bool {
+	// After three interactive admissions give a waiting bulk user a turn.
+	return i.entries.Len() > 0 && (bulk == 0 || i.run < 3)
+}
+
 func (q *muxLocalQueue) hasPending() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.entries.Len() != 0
+	return q.depth() != 0
 }
 
 func (q *muxLocalQueue) push(local LocalTCPConn, queued func()) bool {
@@ -87,9 +109,19 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 		defer p.mu.Unlock()
 	}
 	q.mu.Lock()
+	entries := &q.entries
 	if q.closed || q.entries.Len() >= q.limit {
 		q.mu.Unlock()
 		return false
+	}
+	if i := q.interactive; i != nil {
+		if local.conn != nil && localForwardPort(local.conn) == i.port {
+			entries = &i.entries
+		}
+		if q.depth() >= q.limit || (entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1) {
+			q.mu.Unlock()
+			return false
+		}
 	}
 	if requireWaiter {
 		// A WSSMux opener is off this list until OpenStream returns.
@@ -102,7 +134,7 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 			return false
 		}
 	}
-	entry := q.entries.PushBack(local)
+	entry := entries.PushBack(local)
 	q.notify()
 	q.mu.Unlock()
 
@@ -112,8 +144,8 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	if p != nil {
 		p.remove = func() {
 			q.mu.Lock()
-			q.entries.Remove(entry)
-			if q.waiters != nil && q.entries.Len() == 0 {
+			entries.Remove(entry)
+			if q.waiters != nil && q.depth() == 0 {
 				q.clearWarmWait()
 			}
 			q.mu.Unlock()
@@ -133,11 +165,19 @@ func (q *muxLocalQueue) notify() {
 		if q.selected != nil && q.selected.isClosed() {
 			q.removeWaiter(q.selected)
 		}
-		if q.selected != nil || q.closed || q.entries.Len() == 0 {
+		if q.selected != nil || q.closed || q.depth() == 0 {
 			return
 		}
 		if q.balanced {
-			if next := q.chooseReadyCarrier(); next != nil {
+			var next *muxQueueWaiter
+			if i := q.interactive; i != nil {
+				i.selected = i.next(q.entries.Len())
+				next = q.chooseInteractiveCarrier(i.selected)
+			}
+			if next == nil {
+				next = q.chooseReadyCarrier()
+			}
+			if next != nil {
 				q.selected = next
 				next.ready <- struct{}{}
 			}
@@ -221,6 +261,22 @@ func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
 		return draining
 	}
 	return next
+}
+
+// chooseInteractiveCarrier is used only for a configured interactive port.
+// A busy class falls back to the normal congestion-aware scheduler.
+func (q *muxLocalQueue) chooseInteractiveCarrier(interactive bool) *muxQueueWaiter {
+	for waiter := q.head; waiter != nil; waiter = waiter.next {
+		if waiter.interactive != interactive || waiter.isClosed() ||
+			(waiter.draining != nil && waiter.draining()) {
+			continue
+		}
+		if (waiter.pressure == nil || waiter.pressure() == 0) &&
+			(waiter.bulk == nil || !waiter.bulk()) {
+			return waiter
+		}
+	}
+	return nil
 }
 
 func (q *muxLocalQueue) warmCarrier(waiter *muxQueueWaiter) {
@@ -373,6 +429,17 @@ func (q *muxLocalQueue) popFor(waiter *muxQueueWaiter) (LocalTCPConn, bool) {
 func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct{}) (LocalTCPConn, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	entries := &q.entries
+	if i := q.interactive; i != nil {
+		// Keep the class that was used to choose the carrier across wakeup.
+		interactive := i.next(q.entries.Len())
+		if waiter != nil && q.selected == waiter {
+			interactive = i.selected
+		}
+		if interactive {
+			entries = &i.entries
+		}
+	}
 	if waiter != nil {
 		q.removeWaiter(waiter)
 	}
@@ -382,16 +449,27 @@ func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct
 		q.notify()
 		return LocalTCPConn{}, false
 	}
-	entry := q.entries.Front()
+	entry := entries.Front()
 	if entry == nil {
+		// The selected request may have expired while its carrier woke up.
+		if q.interactive != nil {
+			q.notify()
+		}
 		return LocalTCPConn{}, false
 	}
-	local := q.entries.Remove(entry).(LocalTCPConn)
+	local := entries.Remove(entry).(LocalTCPConn)
+	if i := q.interactive; i != nil {
+		if entries == &i.entries {
+			i.run = min(3, i.run+1)
+		} else {
+			i.run = 0
+		}
+	}
 	if waiter != nil {
 		q.lastUse++
 		waiter.lastUse = q.lastUse
 	}
-	if q.entries.Len() != 0 {
+	if q.depth() != 0 {
 		q.notify()
 	} else if q.waiters != nil {
 		q.clearWarmWait()

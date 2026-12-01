@@ -317,7 +317,10 @@ func TestAConnectionTestOverLoopbackPassesEveryReverseTransport(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	// Full mode runs a minute of parallel stability probes, then measures
+	// both directions sequentially for every healthy transport. Leave room
+	// for all speed tests and verdict delivery on a race-enabled CI runner.
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
 	defer cancel()
 	var kharej []ConnTestResult
 	var kharejErr error
