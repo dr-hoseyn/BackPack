@@ -170,9 +170,9 @@ func TestPresetDoesNotTouchTheClamp(t *testing.T) {
 // WS Mux and WSS Mux share one physical session between unrelated users. A
 // stream window equal to the session window lets one stalled stream hold the
 // whole session's receive credit, so the bulk profile must leave room for the
-// others while still covering the single-stream bandwidth-delay target.
+// others while still fitting the documented bandwidth-delay product.
 func TestThroughputLeavesSessionCreditForOtherStreamsOnWSMux(t *testing.T) {
-	const requiredBytes = 500_000_000 / 8 / 5 // 500 Mbit/s at 200 ms
+	const requiredBytes = 600_000_000 / 8 * 200 / 1000 // 600 Mbit/s at 200 ms RTT
 	for _, transport := range []string{"wsmux", "wssmux"} {
 		s := Spec{Transport: transport}
 		ApplyPreset(&s, PresetThroughput)
@@ -181,7 +181,10 @@ func TestThroughputLeavesSessionCreditForOtherStreamsOnWSMux(t *testing.T) {
 				transport, s.MuxStreamBuffer, s.MuxRecvBuffer)
 		}
 		if s.MuxStreamBuffer < requiredBytes {
-			t.Errorf("%s: stream window %d no longer covers the bulk target", transport, s.MuxStreamBuffer)
+			t.Errorf("%s: stream window %d is smaller than the bandwidth-delay product %d", transport, s.MuxStreamBuffer, requiredBytes)
+		}
+		if s.MuxVersion != 2 {
+			t.Errorf("%s: mux version = %d, want 2 for per-stream flow control", transport, s.MuxVersion)
 		}
 		if s.ConnectionPool != 64 || s.MuxCon != 512 || s.MuxRecvBuffer != 32<<20 {
 			t.Errorf("%s: pool/slots/session window changed: %d/%d/%d", transport, s.ConnectionPool, s.MuxCon, s.MuxRecvBuffer)

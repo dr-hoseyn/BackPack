@@ -18,16 +18,18 @@ and additional reservations for stopped services or fixed UDP services.
 | Balance | 4 / 32 | 256 KiB / 4 MiB | Small VPS instances |
 | Turbo | 16 / 256 | 8 MiB / 16 MiB | General use |
 | Aggressive | 32 / 512 | 16 MiB / 32 MiB | Bursty interactive traffic |
-| Throughput | 64 / 512 | 32 MiB / 32 MiB | Sustained bulk traffic; needs RAM |
+| Throughput | 64 / 512 | 32 MiB / 32 MiB (16 MiB / 32 MiB on WS/WSS Mux) | Sustained bulk traffic; needs RAM |
 
 On **WS Mux and WSS Mux**, Throughput uses a 16 MiB stream window under the
 same 32 MiB session window. These transports place many users' streams on one
 physical session, and smux stops reading a session once its buffered data
 reaches the session window. With equal windows, one stream whose consumer has
 stalled can hold the whole session's receive credit and freeze every other user
-sharing that carrier. 16 MiB still covers 600 Mbit/s at 200 ms for a single
-stream. Existing configurations keep their values; reapply the preset on both
-peers, or set `mux_streambuffer = 16777216` on both.
+sharing that carrier. A 600 Mbit/s transfer at 200 ms RTT has a bandwidth-delay
+product of about 15 MB, which fits within 16 MiB. Actual single-stream goodput
+also depends on how quickly the receiver returns window credit and on the
+network path. To update an existing Throughput configuration on both peers,
+reapply the preset or set `mux_streambuffer = 16777216` to preserve other tuning.
 
 Throughput is available for all supported reverse transports: TCP, Stealth,
 TCP Mux, WS/WSS, WS/WSS Mux, KCP, XDI, PCK, UDP and QUIC. Managed HTTPS modes
