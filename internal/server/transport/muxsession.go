@@ -25,6 +25,7 @@ type pooledMuxSession struct {
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int
+	rtt          func() time.Duration
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn
@@ -127,6 +128,7 @@ type muxSession struct {
 	sessions     *int32
 	count        func(*int32, int32)
 	pressure     func() int
+	rtt          func() time.Duration
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn
@@ -188,7 +190,7 @@ func (m muxSession) run(session *smux.Session) {
 	}()
 	var waiter *muxQueueWaiter
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), pressure: m.pressure, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
 		defer m.local.leave(waiter)
 	}
 

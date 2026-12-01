@@ -2,9 +2,6 @@ name: WSSMux asymmetric carrier benchmark
 on:
   push:
     branches: [codex/wssmux-asymmetric-bench]
-    paths:
-      - '.github/workflows/wssmux-asymmetric-bench.yml'
-      - 'internal/e2e/wssmux_asymmetric_linux_test.go'
 permissions:
   contents: read
 jobs:
@@ -17,12 +14,17 @@ jobs:
         seed: [42, 43, 44]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build isolated benchmark
         run: |
+          go test ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1
           go test -c -o "$RUNNER_TEMP/asymmetric" ./internal/e2e
+          git worktree add --detach "$RUNNER_TEMP/baseline" 85b1c543a26d0c806c3c0f87f96571099423be9d
+          (cd "$RUNNER_TEMP/baseline" && go test -c -o "$RUNNER_TEMP/asymmetric-baseline" ./internal/e2e)
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
@@ -37,11 +39,19 @@ jobs:
             44) scenarios="queue loss rtt baseline" ;;
           esac
           for scenario in $scenarios; do
-            sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
-              BP_ASYMMETRIC_SEED="$SEED" BIN="$RUNNER_TEMP/asymmetric" \
-              unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
-              | tee "$RUNNER_TEMP/asymmetric-$scenario.txt"
-            grep 'ASYMMETRIC scenario=' "$RUNNER_TEMP/asymmetric-$scenario.txt" >> "$GITHUB_STEP_SUMMARY"
+            order="baseline candidate"
+            if (( SEED % 2 )); then order="candidate baseline"; fi
+            for revision in $order; do
+              bin="$RUNNER_TEMP/asymmetric"
+              if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; fi
+              file="$RUNNER_TEMP/asymmetric-$scenario-$revision.txt"
+              sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
+                BP_ASYMMETRIC_SEED="$SEED" BIN="$bin" \
+                unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
+                | tee "$file"
+              printf '%s ' "$revision" >> "$GITHUB_STEP_SUMMARY"
+              grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY"
+            done
           done
       - uses: actions/upload-artifact@v7
         if: always()

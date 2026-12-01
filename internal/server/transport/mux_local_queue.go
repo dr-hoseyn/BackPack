@@ -45,6 +45,7 @@ type muxQueueWaiter struct {
 	warm        bool
 	interactive bool
 	pressure    func() int
+	rtt         func() time.Duration
 	bulk        func() bool
 	draining    func() bool
 	prev, next  *muxQueueWaiter // linked only while waiting on a balanced queue
@@ -251,7 +252,7 @@ func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
 		}
 		bulk := waiter.bulk != nil && waiter.bulk()
 		if pressure == 0 && !bulk {
-			return waiter
+			return q.preferLowerRTT(waiter, pressure)
 		}
 		if next == nil || pressure < bestPressure || (pressure == bestPressure && bestBulk && !bulk) {
 			next, bestPressure, bestBulk = waiter, pressure, bulk
@@ -260,7 +261,47 @@ func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
 	if next == nil {
 		return draining
 	}
-	return next
+	return q.preferLowerRTT(next, bestPressure)
+}
+
+// Keep the normal ranking unless the preferred carrier is substantially slower
+// than another ready carrier with no additional send pressure.
+func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) *muxQueueWaiter {
+	if preferred.rtt == nil {
+		return preferred
+	}
+	slowRTT := preferred.rtt()
+	if slowRTT < 100*time.Millisecond {
+		return preferred
+	}
+	maxRTT := slowRTT - max(50*time.Millisecond, slowRTT/4)
+	var best *muxQueueWaiter
+	var bestPressure int
+	var bestBulk bool
+	for waiter := q.head; waiter != nil; waiter = waiter.next {
+		if waiter == preferred || waiter.rtt == nil || waiter.isClosed() ||
+			(waiter.draining != nil && waiter.draining()) {
+			continue
+		}
+		nextPressure := 0
+		if waiter.pressure != nil {
+			nextPressure = waiter.pressure()
+		}
+		if rtt := waiter.rtt(); rtt == 0 || rtt > maxRTT || nextPressure > pressure {
+			continue
+		}
+		bulk := waiter.bulk != nil && waiter.bulk()
+		if nextPressure == 0 && !bulk {
+			return waiter
+		}
+		if best == nil || nextPressure < bestPressure || (nextPressure == bestPressure && bestBulk && !bulk) {
+			best, bestPressure, bestBulk = waiter, nextPressure, bulk
+		}
+	}
+	if best != nil {
+		return best
+	}
+	return preferred
 }
 
 // chooseInteractiveCarrier is used only for a configured interactive port.

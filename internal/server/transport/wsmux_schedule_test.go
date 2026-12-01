@@ -394,3 +394,29 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 		}
 	}
 }
+
+// The RTT fallback retains normal readiness order unless a faster ready
+// socket has comparable TCP pressure.
+func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
+	slow := &muxQueueWaiter{rtt: func() time.Duration { return 200 * time.Millisecond }}
+	observed := 160 * time.Millisecond
+	pressure := 0
+	fast := &muxQueueWaiter{
+		rtt:      func() time.Duration { return observed },
+		pressure: func() int { return pressure },
+		bulk:     func() bool { return true },
+	}
+	slow.next = fast
+	q := muxLocalQueue{head: slow}
+	if got := q.chooseReadyCarrier(); got != slow {
+		t.Fatal("a small RTT difference displaced the ready carrier")
+	}
+	observed = 40 * time.Millisecond
+	if got := q.chooseReadyCarrier(); got != fast {
+		t.Fatal("a much faster ready carrier was overlooked")
+	}
+	pressure = 1
+	if got := q.chooseReadyCarrier(); got != slow {
+		t.Fatal("the RTT fallback bypassed TCP pressure")
+	}
+}

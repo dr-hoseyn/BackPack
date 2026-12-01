@@ -3,6 +3,7 @@ package network
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,12 +18,26 @@ func TCPMuxPressure(conn net.Conn) func() int {
 // WSMuxPressure observes a congestion change before another short-connection
 // burst can reuse a stale healthy sample. Only admission requests sample it;
 // this does not poll idle carriers or add work to application copies.
-func WSMuxPressure(conn net.Conn) func() int {
-	return muxPressure(conn, 50*time.Millisecond)
+func WSMuxPressure(conn net.Conn) (pressure func() int, rtt func() time.Duration) {
+	var smoothed atomic.Int64
+	pressure = muxPressureWithRTT(conn, 50*time.Millisecond, func(sample time.Duration) {
+		current := time.Duration(smoothed.Load())
+		switch {
+		case sample == 0, current == 0:
+			smoothed.Store(int64(sample))
+		default:
+			smoothed.Store(int64(current + (sample-current)/4))
+		}
+	})
+	return pressure, func() time.Duration { return time.Duration(smoothed.Load()) }
 }
 
 func muxPressure(conn net.Conn, interval time.Duration) func() int {
-	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn))
+	return muxPressureWithRTT(conn, interval, nil)
+}
+
+func muxPressureWithRTT(conn net.Conn, interval time.Duration, observeRTT func(time.Duration)) func() int {
+	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), observeRTT)
 	if sample == nil {
 		return func() int { return 0 }
 	}

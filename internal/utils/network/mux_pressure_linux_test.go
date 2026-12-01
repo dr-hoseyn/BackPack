@@ -229,7 +229,7 @@ func TestWSMuxPressureReusesTheTCPHandleAndToleratesClose(t *testing.T) {
 	if _, err := conn.Write(make([]byte, 4<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("expected the send queue to fill: %v", err)
 	}
-	sample := newTCPMuxPressureReader(socket)
+	sample := newTCPMuxPressureReader(socket, nil)
 	if sample == nil {
 		t.Fatal("missing TCP pressure reader")
 	}

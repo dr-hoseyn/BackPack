@@ -95,7 +95,7 @@ func tcpMuxPressureFromInfo(info *unix.TCPInfo) (int, bool) {
 
 // newTCPMuxPressureReader captures the socket and callback once per carrier.
 // muxPressureSampler serializes calls, including access to the sampled TCP info.
-func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
+func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func() (int, bool) {
 	socket, ok := conn.(syscall.Conn)
 	if !ok {
 		return nil
@@ -117,6 +117,16 @@ func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
 		sampled := info
 		info = nil
 		if err != nil {
+			sampled = nil
+		}
+		if observeRTT != nil {
+			var rtt time.Duration
+			if sampled != nil {
+				rtt = time.Duration(sampled.Rtt) * time.Microsecond
+			}
+			observeRTT(rtt)
+		}
+		if sampled == nil {
 			return 0, false
 		}
 		// Release the socket reference before calculating the pressure.
