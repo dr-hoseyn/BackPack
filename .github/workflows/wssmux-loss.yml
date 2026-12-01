@@ -3,13 +3,17 @@ on:
   workflow_dispatch:
     inputs:
       baseline_ref:
-        description: Buffered relay reference before receive-frame reuse
-        default: b2a6ebf66ed263b2cfb7887fc938378afe5872dc
+        description: Full baseline commit SHA required for sampling_gate, optional ref for relay comparison
+        default: ''
         type: string
       previous_ref:
         description: Previous direct-frame relay reference
         default: eb850d3844f612dd62fad4bdc0d1228549affd0b
         type: string
+      sampling_gate:
+        description: Compare only candidate and baseline at 1% loss with sampler regression thresholds
+        default: false
+        type: boolean
       mode:
         description: Negotiated mux mode
         default: pinned2
@@ -26,13 +30,30 @@ jobs:
     timeout-minutes: 25
     env:
       GOMAXPROCS: '4'
-      BASELINE_REF: ${{ inputs.baseline_ref }}
+      BASELINE_REF: ${{ inputs.baseline_ref || (!inputs.sampling_gate && 'b2a6ebf66ed263b2cfb7887fc938378afe5872dc') || '' }}
       PREVIOUS_REF: ${{ inputs.previous_ref }}
+      SAMPLING_GATE: ${{ inputs.sampling_gate }}
+      BP_RESOURCE_NETEM_LOSS_PERCENT: ${{ inputs.sampling_gate && '1' || '0.1' }}
       MUX_MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Validate sampler baseline
+        if: inputs.sampling_gate
+        run: |
+          if [[ ! "$BASELINE_REF" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::sampling_gate requires baseline_ref to be a full commit SHA"
+            exit 1
+          fi
+          if [[ $(git cat-file -t "$BASELINE_REF" 2>/dev/null) != commit ]]; then
+            echo "::error::baseline_ref must identify a commit in the checkout"
+            exit 1
+          fi
+          if [[ "${BASELINE_REF,,}" == "$(git rev-parse HEAD)" ]]; then
+            echo "::error::baseline_ref must differ from the candidate commit"
+            exit 1
+          fi
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -41,10 +62,12 @@ jobs:
         run: |
           go test ./internal/utils/handlers -run '^Test(AdaptiveRelay|MuxReceive)' -count=5 -timeout 2m
           go test -race ./internal/utils/handlers -run '^Test(AdaptiveRelay|MuxReceive)' -count=3 -timeout 2m
-      - name: Build three revisions with the identical measurement
+      - name: Build revisions with the identical measurement
         run: |
           set -euo pipefail
-          for kind in baseline previous; do
+          refs=(baseline)
+          if [ "$SAMPLING_GATE" != true ]; then refs+=(previous); fi
+          for kind in "${refs[@]}"; do
             ref="$BASELINE_REF"
             if [ "$kind" = previous ]; then ref="$PREVIOUS_REF"; fi
             git worktree add --detach -- "$RUNNER_TEMP/$kind" "$ref"
@@ -68,16 +91,20 @@ jobs:
               2|5) order="candidate baseline previous" ;;
               3) order="previous candidate baseline" ;;
             esac
+            if [ "$SAMPLING_GATE" = true ]; then
+              order="baseline candidate"
+              if (( sample % 2 == 0 )); then order="candidate baseline"; fi
+            fi
             for kind in $order; do
               sudo env GOMAXPROCS=4 BP_RESOURCE_BENCHMARK=1 BP_RESOURCE_IDLE_CONNECTIONS=16 \
                 BP_RESOURCE_ROUNDS=8 BP_RESOURCE_NETEM=1 BP_RESOURCE_NETEM_SEED="$((41+sample))" \
+                BP_RESOURCE_NETEM_LOSS_PERCENT="$BP_RESOURCE_NETEM_LOSS_PERCENT" \
                 BP_RESOURCE_MUX_AUTO="$auto" BIN="$RUNNER_TEMP/loss-$kind" \
                 unshare --net -- bash -eu -c 'ip link set lo up; ulimit -n 16384; exec "$BIN" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 3m' \
                 | tee "$RUNNER_TEMP/loss-$kind-$sample.txt"
             done
           done
           python3 .github/scripts/compare-wssmux-loss.py "$RUNNER_TEMP" | tee "$RUNNER_TEMP/loss-comparison.json"
-          cat "$RUNNER_TEMP/loss-comparison.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

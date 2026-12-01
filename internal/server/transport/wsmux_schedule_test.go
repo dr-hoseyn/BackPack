@@ -2,7 +2,9 @@ package transport
 
 import (
 	"fmt"
+	"net"
 	"testing"
+	"time"
 )
 
 func TestWSMuxReadyOrderMatchesFullCongestionOrdering(t *testing.T) {
@@ -35,6 +37,61 @@ func TestWSMuxReadyOrderMatchesFullCongestionOrdering(t *testing.T) {
 		}
 		if queries != expectedQueries {
 			t.Fatalf("state %d sampled %d carriers, want %d", state, queries, expectedQueries)
+		}
+	}
+}
+
+func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
+	for _, count := range []int{8, 32, 128} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			q := newBalancedMuxLocalQueue(1)
+			epoch := time.Now()
+			for i := range count {
+				waiter := wsMuxWaiter(16, func() int { return i%8 + 1 })
+				// Recent-bulk checks read an atomic timestamp and a
+				// monotonic clock on the actual framed carrier.
+				waiter.bulk = func() bool { return time.Since(epoch) >= 0 }
+				q.wait(waiter)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if q.chooseReadyCarrier() == nil {
+					b.Fatal("no ready carrier")
+				}
+			}
+		})
+	}
+}
+
+func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
+	q := newBalancedMuxLocalQueue(1)
+	const count = 4
+	levels := [...]int{0, 1, 8, 64}
+	type signal struct {
+		pressure int
+		bulk     bool
+	}
+	var signals [count]signal
+	var carriers [count]*muxQueueWaiter
+	for i := range carriers {
+		carriers[i] = wsMuxWaiter(0, func() int { return signals[i].pressure })
+		carriers[i].bulk = func() bool { return signals[i].bulk }
+		q.wait(carriers[i])
+	}
+	for state := range 1 << (3 * count) {
+		for i := range signals {
+			encoded := (state >> (3 * i)) & 7
+			signals[i] = signal{pressure: levels[encoded/2], bulk: encoded%2 != 0}
+		}
+		best := 0
+		for i := 1; i < count; i++ {
+			a, b := signals[i], signals[best]
+			if a.pressure < b.pressure || (a.pressure == b.pressure && b.bulk && !a.bulk) {
+				best = i
+			}
+		}
+		if q.chooseReadyCarrier() != carriers[best] {
+			t.Fatalf("state %d changed congestion, bulk or readiness order", state)
 		}
 	}
 }
@@ -260,4 +317,80 @@ func TestWSSMuxDrainPrefersOtherReadyCarriers(t *testing.T) {
 	takeScheduledWSMux(t, q, sibling, 1)
 	q.push(LocalTCPConn{timeCreated: 2}, nil)
 	takeScheduledWSMux(t, q, drained, 2)
+}
+
+type wsMuxEntryConn struct {
+	net.Conn
+	port int
+}
+
+func (c wsMuxEntryConn) LocalAddr() net.Addr {
+	return &net.TCPAddr{Port: c.port}
+}
+
+func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		port         int
+		reservedOnly bool
+		wantReserved bool
+	}{
+		{"interactive entry", 9001, false, true},
+		{"ordinary entry", 9002, false, false},
+		{"ordinary entry borrows spare", 9002, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(2)
+			q.interactive = &muxInteractiveQueue{port: 9001}
+			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			reserved.interactive = true
+			if !tc.reservedOnly {
+				q.wait(ordinary)
+			}
+			q.wait(reserved)
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: tc.port}}, nil) {
+				t.Fatal("queue rejected test entry")
+			}
+			expected := ordinary
+			if tc.wantReserved {
+				expected = reserved
+			}
+			if q.selected != expected {
+				t.Fatal("queue selected the wrong class of carrier")
+			}
+		})
+	}
+}
+
+func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
+	q := newBalancedMuxLocalQueue(8)
+	q.interactive = &muxInteractiveQueue{port: 9001}
+	push := func(port int) bool {
+		return q.push(LocalTCPConn{conn: wsMuxEntryConn{port: port}}, nil)
+	}
+	for range 7 {
+		if !push(9002) {
+			t.Fatal("bulk queue stopped before reaching its limit")
+		}
+	}
+	if push(9002) || !push(9001) {
+		t.Fatal("bulk must leave space available for one interactive request")
+	}
+	for range 4 {
+		if _, ok := q.pop(); !ok {
+			t.Fatal("queue drained early")
+		}
+	}
+	for range 4 {
+		if !push(9001) {
+			t.Fatal("interactive queue rejected under its limit")
+		}
+	}
+	q.interactive.run = 0
+	for _, want := range []int{9001, 9001, 9001, 9002, 9001} {
+		entry, ok := q.pop()
+		if !ok || localForwardPort(entry.conn) != want {
+			t.Fatalf("admission order differed at port %d", want)
+		}
+	}
 }

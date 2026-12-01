@@ -2,10 +2,12 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,7 +138,7 @@ func TestWSMuxRouteCooldownExpiresAndIgnoresAnOlderFailure(t *testing.T) {
 }
 
 func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
-	// TCP connects but the primary never replies to the TLS ClientHello.
+	// TCP connects on the first two routes, but neither answers the TLS ClientHello.
 	primary, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -169,63 +171,171 @@ func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 	defer backup.Close()
 
 	backupAddr := backup.Listener.Addr().String()
-	endpoints := network.NewEndpoints(primary.Addr().String(), second.Addr().String(), backupAddr)
-	client := &WsMuxTransport{
-		config: &WsMuxConfig{
-			Endpoints:   endpoints,
-			Token:       token,
-			Mode:        config.WSSMUX,
-			DialTimeOut: 500 * time.Millisecond,
-		},
-	}
-	client.logger = logrus.New()
-
-	// Two stalled attempts must leave budget for the healthy third route.
-	// A parent deadline longer than the round keeps the budgets distinct.
-	ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	conn, err := client.dialControl(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	t.Logf("authenticated fallback established in %v", time.Since(start))
-	if got := conn.RemoteAddr().String(); got != backupAddr {
-		t.Fatalf("control connected to %s, want %s", got, backupAddr)
-	}
-	if got := endpoints.Next(); got != backupAddr {
-		t.Fatalf("data pool would dial %s, want %s", got, backupAddr)
+	primaryAddr := primary.Addr().String()
+	newClient := func() *WsMuxTransport {
+		client := &WsMuxTransport{
+			config: &WsMuxConfig{
+				Endpoints:   network.NewEndpoints(primaryAddr, second.Addr().String(), backupAddr),
+				Token:       token,
+				Mode:        config.WSSMUX,
+				DialTimeOut: 500 * time.Millisecond,
+			},
+		}
+		client.logger = logrus.New()
+		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
+		return client
 	}
 
-	t.Run("data", func(t *testing.T) {
-		primaryAddr := primary.Addr().String()
-		endpoints.Prefer(primaryAddr)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		start := time.Now()
-		conn, err := client.dialTunnel(ctx, &network.WSMuxOptions{PoolSize: 2})
+	t.Run("control", func(t *testing.T) {
+		client := newClient()
+		conn, err := client.dialControl(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		t.Logf("authenticated data fallback established in %v", time.Since(start))
+		if got := conn.RemoteAddr().String(); got != backupAddr {
+			t.Fatalf("control connected to %s, want %s", got, backupAddr)
+		}
+		if got := client.config.Endpoints.Next(); got != backupAddr {
+			t.Fatalf("data pool would dial %s, want %s", got, backupAddr)
+		}
+	})
+
+	t.Run("data", func(t *testing.T) {
+		client := newClient()
+		conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{PoolSize: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
 		if got := conn.RemoteAddr().String(); got != backupAddr {
 			t.Fatalf("data connected to %s, want %s", got, backupAddr)
 		}
-		if got := endpoints.Current(); got != primaryAddr {
+		if got := client.config.Endpoints.Current(); got != primaryAddr {
 			t.Fatalf("control preference is %s, want %s", got, primaryAddr)
 		}
 	})
 }
 
 func TestWSSMuxOrdinaryDataFallbackKeepsControlOnPrimary(t *testing.T) {
+	testOrdinaryDataFallback(t, false)
+}
+
+func TestWSSMuxShortDialBudgetReservesTimeForBackup(t *testing.T) {
+	testOrdinaryDataFallback(t, true)
+}
+
+func TestWSSMuxShortDialBudgetAllowsSlowPrimary(t *testing.T) {
+	testWSSMuxSlowRoute(t, 2, 0, 650*time.Millisecond, 2, 0)
+}
+
+func TestWSSMuxShortDialBudgetAllowsSlowBackup(t *testing.T) {
+	testWSSMuxSlowRoute(t, 2, 1, 340*time.Millisecond, 2, 0)
+}
+
+func TestWSSMuxShortDialBudgetWithThreeRoutes(t *testing.T) {
+	t.Run("slow primary", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 0, 705*time.Millisecond, 2, 0)
+	})
+	t.Run("slow first backup", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 1, 340*time.Millisecond, 2, 0)
+	})
+	t.Run("slow last backup", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 2, 290*time.Millisecond, 2, 0)
+	})
+	t.Run("one slot", func(t *testing.T) {
+		testWSSMuxSlowRoute(t, 3, 2, 220*time.Millisecond, 1, 0)
+	})
+}
+
+func TestWSSMuxShortDialBudgetAllowsSlowBackupWithOneUpgradeSlot(t *testing.T) {
+	testWSSMuxSlowRoute(t, 2, 1, 340*time.Millisecond, 1, 0)
+}
+
+func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
+	// Waiting for the slot leaves about 620 ms in the one-second round.
+	// A first attempt given half the original round would leave only 120 ms
+	// for the backup. Splitting the time after the wait leaves about 310 ms,
+	// including a margin for the real TLS upgrade under the race detector.
+	testWSSMuxSlowRoute(t, 2, 1, 180*time.Millisecond, 0, 380*time.Millisecond)
+}
+
+func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
+	t.Helper()
+	const token = "slow-primary-test-token"
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	healthy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		headers.Set(network.WSMuxVersionHeader, "2")
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer healthy.Close()
+	healthyAddr := healthy.Listener.Addr().String()
+	var routes []string
+	for range routeCount - 1 {
+		stalled := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		t.Cleanup(stalled.Close)
+		routes = append(routes, stalled.Listener.Addr().String())
+	}
+	routes = slices.Insert(routes, healthyIndex, healthyAddr)
+	client := &WsMuxTransport{config: &WsMuxConfig{
+		Endpoints: network.NewEndpoints(routes[0], routes[1:]...),
+		Token:     token, Mode: config.WSSMUX, DialTimeOut: time.Second,
+	}}
+	client.logger = logrus.New()
+	client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
+	busy := cap(client.upgradeSlots) - freeSlots
+	for range busy {
+		client.upgradeSlots <- struct{}{}
+	}
+	if releaseAfter > 0 {
+		timer := time.AfterFunc(releaseAfter, func() { <-client.upgradeSlots })
+		defer timer.Stop()
+		busy--
+	}
+	mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
+	conn, err := client.dialTunnel(t.Context(), &mux)
+	if got := len(client.upgradeSlots); got != busy {
+		t.Errorf("upgrade slots in use after the round = %d, want %d", got, busy)
+	}
+	if err != nil {
+		t.Fatalf("healthy route should connect within the round: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != healthyAddr {
+		t.Fatalf("connected to %s, want healthy route %s", got, healthyAddr)
+	}
+}
+
+func testOrdinaryDataFallback(t *testing.T, stall bool) {
+	t.Helper()
 	const token = "ordinary-data-fallback-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
 	var rejectedData atomic.Int32
 	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/channel" {
 			rejectedData.Add(1)
+			if stall {
+				<-r.Context().Done()
+				return
+			}
 			http.Error(w, "data route unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -293,8 +403,21 @@ func TestWSSMuxOrdinaryDataFallbackKeepsControlOnPrimary(t *testing.T) {
 			t.Fatalf("fallback data route = %s, negotiated options = %+v", got, mux)
 		}
 	}
-	if got := rejectedData.Load(); got != 1 {
-		t.Fatalf("primary data route was tried %d times, want 1", got)
+	if !stall {
+		stats := client.dataRoutes.snapshot([]string{primaryAddr})
+		if len(stats) != 1 || stats[0].CapacityRejected != 0 || stats[0].Failures != 1 ||
+			stats[0].LastFailure != "HTTP 503 from endpoint or proxy" {
+			t.Fatalf("generic 503 must be reported separately from admission rejection: %+v", stats)
+		}
+	}
+	wantPrimaryDials := int32(1)
+	if stall {
+		// The backup can win while the primary is still pending. Canceling
+		// that attempt does not put the primary in a failure cooldown.
+		wantPrimaryDials = 2
+	}
+	if got := rejectedData.Load(); got != wantPrimaryDials {
+		t.Fatalf("primary data route was tried %d times, want %d", got, wantPrimaryDials)
 	}
 	if control.RemoteAddr().String() != primaryAddr || endpoints.Current() != primaryAddr {
 		t.Fatal("data fallback moved the control route")
@@ -306,6 +429,20 @@ func TestWSSMuxOrdinaryDataFallbackKeepsControlOnPrimary(t *testing.T) {
 	if _, reply, err := control.ReadMessage(); err != nil || string(reply) != "control still connected" {
 		t.Fatalf("original control connection reply = %q, %v", reply, err)
 	}
+
+	t.Run("full primary leaves recovery probe available on backup", func(t *testing.T) {
+		client.dataRoutes.recordResult(primaryAddr, time.Now(), network.ErrWSMuxCapacity)
+		client.dataRoutes.record(backupAddr, time.Now(), false)
+		mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
+		data, err := client.dialTunnel(t.Context(), &mux)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer data.Close()
+		if got := data.RemoteAddr().String(); got != backupAddr {
+			t.Fatalf("connected to %s, want backup %s", got, backupAddr)
+		}
+	})
 
 	t.Run("later backup remains reachable when cooldowns expire", func(t *testing.T) {
 		refuse := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -346,4 +483,71 @@ func TestWSSMuxOrdinaryDataFallbackKeepsControlOnPrimary(t *testing.T) {
 			t.Fatalf("connected to %s, want last backup %s", got, backupAddr)
 		}
 	})
+}
+
+func TestWSSMuxCapacityDoesNotCountAsRouteFailure(t *testing.T) {
+	var routes wsMuxDataRoutes
+	now := time.Now()
+	routes.recordResult("full", now, network.ErrWSMuxCapacity)
+	routes.recordResult("backup", now.Add(-1500*time.Millisecond), nil)
+	if routes.available("full", now) || !routes.atCapacity("full", now) {
+		t.Fatal("route with no capacity must cool down")
+	}
+	if got := routes.quickBudget("backup", 800*time.Millisecond, 5*time.Second); got < 2*time.Second || got > 3*time.Second {
+		t.Fatalf("known slow route got a %v handshake budget", got)
+	}
+	stats := routes.snapshot([]string{"full"})
+	if len(stats) != 1 || stats[0].CapacityRejected != 1 || stats[0].Failures != 0 {
+		t.Fatalf("capacity response polluted reachability statistics: %+v", stats)
+	}
+}
+
+func TestWSSMuxCoolingPoolAllowsOneRecoveryProbe(t *testing.T) {
+	probing := make(chan struct{}, 2)
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probing <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+	first, second := httptest.NewTLSServer(handler), httptest.NewTLSServer(handler)
+	defer first.Close()
+	defer second.Close()
+	defer close(release)
+	primary, backup := first.Listener.Addr().String(), second.Listener.Addr().String()
+	client := &WsMuxTransport{
+		config: &WsMuxConfig{
+			Endpoints: network.NewEndpoints(primary, backup),
+			Token:     "only-for-tests", Mode: config.WSSMUX, DialTimeOut: 2 * time.Second,
+		},
+	}
+	client.logger = logrus.New()
+	now := time.Now()
+	client.dataRoutes.record(primary, now, false)
+	client.dataRoutes.record(backup, now, false)
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{Version: 2, PoolSize: 2})
+		done <- err
+	}()
+	select {
+	case <-probing:
+	case <-time.After(time.Second):
+		t.Fatal("no recovery probe reached the server")
+	}
+	_, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{Version: 2, PoolSize: 2})
+	if !errors.Is(err, errWSMuxCooldown) {
+		t.Fatalf("parallel recovery probe was not suppressed: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("unavailable route unexpectedly succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("recovery probe exceeded its round budget")
+	}
 }

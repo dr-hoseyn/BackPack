@@ -100,3 +100,15 @@ func TestEveryPresetCarriesTrafficOnMuxTransports(t *testing.T) {
 		}
 	}
 }
+
+func TestThroughputPresetCarriesTrafficOnWSMux(t *testing.T) {
+	payload := randomPayload(t, 512<<10)
+	for _, transport := range []string{"wsmux", "wssmux"} {
+		t.Run(transport, func(t *testing.T) {
+			tun := bulkProfileTunnel(t, transport)
+			if err := tun.roundTrip(payload); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
