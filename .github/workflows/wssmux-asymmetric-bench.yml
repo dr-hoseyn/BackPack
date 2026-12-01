@@ -7,7 +7,7 @@ permissions:
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +24,7 @@ jobs:
           go test -c -o "$RUNNER_TEMP/asymmetric" ./internal/e2e
           git worktree add --detach "$RUNNER_TEMP/baseline" 5d3b977058ccab312314e757e63f15af2f55a219
           cp internal/e2e/wssmux_asymmetric_linux_test.go "$RUNNER_TEMP/baseline/internal/e2e/"
+          cp internal/e2e/wssmux_carrier_recovery_test.go "$RUNNER_TEMP/baseline/internal/e2e/"
           (cd "$RUNNER_TEMP/baseline" && go test -c -o "$RUNNER_TEMP/asymmetric-baseline" ./internal/e2e)
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
@@ -34,9 +35,9 @@ jobs:
         run: |
           set -euo pipefail
           case "$SEED" in
-            42) scenarios="baseline near jitter loss loss-high rtt80 rtt100 rtt200 multiple queue steady32 steady128" ;;
-            43) scenarios="steady32 steady128 rtt80 rtt100 rtt200 multiple queue baseline near jitter loss loss-high" ;;
-            44) scenarios="multiple queue loss-high loss jitter steady128 steady32 rtt200 rtt100 rtt80 near baseline" ;;
+            42) scenarios="baseline near jitter loss loss-high rtt80 rtt100 rtt200 multiple queue steady32 steady64 steady128" ;;
+            43) scenarios="steady32 steady64 steady128 rtt80 rtt100 rtt200 multiple queue baseline near jitter loss loss-high soak64" ;;
+            44) scenarios="multiple queue loss-high loss jitter steady128 steady64 steady32 rtt200 rtt100 rtt80 near baseline" ;;
           esac
           failed=0
           for scenario in $scenarios; do
@@ -46,12 +47,22 @@ jobs:
               bin="$RUNNER_TEMP/asymmetric"
               if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; fi
               file="$RUNNER_TEMP/asymmetric-$scenario-$revision.txt"
+              timeout=2m
+              if [[ "$scenario" == soak64 ]]; then timeout=5m; fi
               sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
-                BP_ASYMMETRIC_SEED="$SEED" BIN="$bin" \
-                unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
+                BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" BIN="$bin" TEST_TIMEOUT="$timeout" \
+                unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout "$TEST_TIMEOUT"' \
                 | tee "$file" || failed=1
               printf '%s ' "$revision" >> "$GITHUB_STEP_SUMMARY"
               grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY" || failed=1
+            done
+          done
+          for size in 8 32 64 128; do
+            for revision in baseline candidate; do
+              bin="$RUNNER_TEMP/asymmetric"
+              if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; fi
+              BP_WSSMUX_RECOVERY_POOL="$size" "$bin" -test.run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -test.v -test.timeout 1m \
+                | tee "$RUNNER_TEMP/reconnect-$size-$revision.txt" || failed=1
             done
           done
           exit "$failed"
@@ -59,7 +70,10 @@ jobs:
         if: always()
         with:
           name: asymmetric-${{ matrix.seed }}
-          path: ${{ runner.temp }}/asymmetric-*.txt
+          path: |
+            ${{ runner.temp }}/asymmetric-*.txt
+            ${{ runner.temp }}/asymmetric-*.trace
+            ${{ runner.temp }}/reconnect-*.txt
   regression:
     runs-on: ubuntu-latest
     needs: benchmark
@@ -70,10 +84,14 @@ jobs:
         with:
           pattern: asymmetric-*
           path: paired
-      - name: Check paired latency, carrier choice, speed and resources
+      - name: Evaluate performance acceptance separately from benchmark execution
+        env:
+          EXECUTION_RESULT: ${{ needs.benchmark.result }}
         run: |
           set -o pipefail
+          echo "Benchmark execution: $EXECUTION_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/compare-wssmux-asymmetric.py paired | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$EXECUTION_RESULT" = success
   scheduler:
     runs-on: ubuntu-latest
     timeout-minutes: 18

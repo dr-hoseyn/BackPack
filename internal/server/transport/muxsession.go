@@ -25,7 +25,7 @@ type pooledMuxSession struct {
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int
-	rtt          func() time.Duration
+	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn
@@ -128,7 +128,7 @@ type muxSession struct {
 	sessions     *int32
 	count        func(*int32, int32)
 	pressure     func() int
-	rtt          func() time.Duration
+	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn

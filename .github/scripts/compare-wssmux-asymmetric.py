@@ -3,13 +3,14 @@
 from pathlib import Path
 from statistics import median
 import argparse
+import math
 import sys
 
-SCENARIOS = ("baseline", "near", "jitter", "loss", "loss-high", "rtt80", "rtt100", "rtt200", "multiple", "queue", "steady32", "steady128")
-STEER = {"rtt80", "rtt100", "rtt200", "multiple", "queue", "steady32", "steady128"}
+SCENARIOS = ("baseline", "near", "jitter", "loss", "loss-high", "rtt80", "rtt100", "rtt200", "multiple", "queue", "steady32", "steady64", "steady128", "soak64")
+STEER = {"rtt80", "rtt100", "rtt200", "multiple", "queue", "steady32", "steady64", "steady128"}
 METRICS = (
     "p50_us", "p95_us", "p99_us", "goodput_mbps", "cpu_s", "cpu_s_per_gib",
-    "peak_rss_kib", "failed", "timeouts", "bulk_errors", "tcp_rtt_samples",
+    "peak_rss_kib", "failed", "timeouts", "bulk_errors", "bulk_workers", "extra_trace", "tcp_rtt_samples",
     "tcp_rtt_p50_us", "tcp_rtt_p95_us", "probes", "victim_probes", "active_carriers",
 )
 MIN_PROBES, EXPECTED_FAILURES = 400, 0
@@ -35,7 +36,13 @@ def read_trials(directory):
         key = fields.pop("scenario"), int(fields.pop("seed")), revision
         if key in trials:
             raise ValueError(f"duplicate result {key}")
-        trials[key] = {field: float(value) for field, value in fields.items()}
+        values = {field: float(value) for field, value in fields.items()}
+        required = set(METRICS) | {"missing_trace"}
+        if not required <= values.keys() or not all(math.isfinite(values[m]) for m in required):
+            raise ValueError(f"{path}: missing or non-finite result fields")
+        if any(values[m] <= 0 for m in ("goodput_mbps", "cpu_s", "cpu_s_per_gib", "peak_rss_kib")):
+            raise ValueError(f"{path}: missing workload or resource measurement")
+        trials[key] = values
     return trials
 
 
@@ -44,7 +51,12 @@ def check(trials):
     print("| Scenario | Metric | Baseline median | Candidate median |")
     print("| --- | --- | ---: | ---: |")
     for scenario in SCENARIOS:
-        pairs = [(trials[scenario, seed, "baseline"], trials[scenario, seed, "candidate"]) for seed in (42, 43, 44)]
+        seeds = (43,) if scenario == "soak64" else (42, 43, 44)
+        expected = {(scenario, seed, rev) for seed in seeds for rev in ("baseline", "candidate")}
+        if missing := expected - trials.keys():
+            errors.append(f"{scenario}: benchmark execution did not produce {sorted(missing)}")
+            continue
+        pairs = [(trials[scenario, seed, "baseline"], trials[scenario, seed, "candidate"]) for seed in seeds]
         old = {metric: median(b[metric] for b, _ in pairs) for metric in METRICS}
         new = {metric: median(c[metric] for _, c in pairs) for metric in METRICS}
         for metric in METRICS:
@@ -52,9 +64,14 @@ def check(trials):
         for pair in pairs:
             for run in pair:
                 if (run["probes"] < MIN_PROBES or
-                    any(run[m] != EXPECTED_FAILURES for m in ("failed", "timeouts", "bulk_errors", "missing_trace")) or
+                    any(run[m] != EXPECTED_FAILURES for m in ("failed", "timeouts", "bulk_errors", "missing_trace", "extra_trace")) or
+                    run["bulk_workers"] != 8 or
                     run["tcp_rtt_samples"] != run["probes"]):
                     errors.append(f"{scenario}: failed exchange or incomplete RTT capture")
+        # A single long pair checks sustained integrity and provides resource
+        # diagnostics. Budget acceptance uses the three-seed cases below.
+        if scenario == "soak64":
+            continue
         if median(c["goodput_mbps"] / b["goodput_mbps"] for b, c in pairs) < GOODPUT_FLOOR:
             errors.append(f"{scenario}: paired goodput below 90% of main")
         if median(c["cpu_s_per_gib"] / b["cpu_s_per_gib"] for b, c in pairs) > CPU_CEILING:

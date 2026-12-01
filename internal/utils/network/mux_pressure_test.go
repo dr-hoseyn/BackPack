@@ -15,16 +15,16 @@ func TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers(t *testing.T) {
 		estimate.observe(43 * time.Millisecond)
 		estimate.observe(37 * time.Millisecond)
 	}
-	if got := estimate.rtt(); got != 40*time.Millisecond {
+	if got := estimate.rtt(time.Now()); got != 40*time.Millisecond {
 		t.Fatalf("minor jitter changed RTT ranking: %s", got)
 	}
 	estimate.observe(48 * time.Millisecond)
-	if got := estimate.rtt(); got != 40*time.Millisecond {
+	if got := estimate.rtt(time.Now()); got != 40*time.Millisecond {
 		t.Fatalf("one modest sample changed RTT ranking: %s", got)
 	}
 	estimate.observe(450 * time.Millisecond)
 	estimate.observe(40 * time.Millisecond)
-	if got := estimate.rtt(); got != 40*time.Millisecond {
+	if got := estimate.rtt(time.Now()); got != 40*time.Millisecond {
 		t.Fatalf("short spike changed the published RTT: %s", got)
 	}
 	// Reinitialize the estimate to exercise the two directions separately.
@@ -33,17 +33,17 @@ func TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers(t *testing.T) {
 	for range 16 {
 		estimate.observe(80 * time.Millisecond)
 	}
-	if got := estimate.rtt(); got < 76*time.Millisecond {
+	if got := estimate.rtt(time.Now()); got < 76*time.Millisecond {
 		t.Fatalf("persistent RTT increase did not propagate: %s", got)
 	}
 	for range 16 {
 		estimate.observe(40 * time.Millisecond)
 	}
-	if got := estimate.rtt(); got > 44*time.Millisecond {
+	if got := estimate.rtt(time.Now()); got > 44*time.Millisecond {
 		t.Fatalf("RTT estimate did not recover: %s", got)
 	}
 	estimate.observe(0)
-	if got := estimate.rtt(); got != 0 {
+	if got := estimate.rtt(time.Now()); got != 0 {
 		t.Fatalf("unavailable TCP_INFO retained old RTT: %s", got)
 	}
 }
@@ -55,6 +55,33 @@ func TestWSMuxPressureWithUnavailableTCPInfo(t *testing.T) {
 	pressure, rtt := WSMuxPressure(local, true)
 	if got := pressure(); got != 0 || rtt != nil {
 		t.Fatalf("socket without TCP_INFO reported pressure %d or exposed an RTT reader", got)
+	}
+}
+
+func TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory(t *testing.T) {
+	var estimate muxRTTEstimate
+	now := time.Now()
+	estimate.observeAt(40*time.Millisecond, now)
+	if got := estimate.rtt(now.Add(wsMuxRTTMaxAge - time.Nanosecond)); got != 40*time.Millisecond {
+		t.Fatalf("fresh estimate: %s", got)
+	}
+	now = now.Add(wsMuxRTTMaxAge)
+	if got := estimate.rtt(now); got >= 0 {
+		t.Fatalf("expired estimate was usable: %s", got)
+	}
+	estimate.observeAt(180*time.Millisecond, now)
+	if got := estimate.rtt(now); got != 180*time.Millisecond {
+		t.Fatalf("fresh sample inherited expired EWMA: %s", got)
+	}
+	for _, invalid := range []time.Duration{0, -time.Millisecond} {
+		estimate.observeAt(invalid, now)
+		if got := estimate.rtt(now); got != 0 {
+			t.Fatalf("invalid sample %s retained RTT %s", invalid, got)
+		}
+		estimate.observeAt(20*time.Millisecond, now)
+		if got := estimate.rtt(now); got != 20*time.Millisecond {
+			t.Fatalf("fresh sample inherited invalid history: %s", got)
+		}
 	}
 }
 

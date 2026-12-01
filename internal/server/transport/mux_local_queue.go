@@ -45,7 +45,7 @@ type muxQueueWaiter struct {
 	warm        bool
 	interactive bool
 	pressure    func() int
-	rtt         func() time.Duration
+	rtt         func(time.Time) time.Duration
 	bulk        func() bool
 	draining    func() bool
 	prev, next  *muxQueueWaiter // linked only while waiting on a balanced queue
@@ -275,7 +275,8 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 	if preferred.rtt == nil {
 		return preferred
 	}
-	slowRTT := preferred.rtt()
+	now := time.Now()
+	slowRTT := preferred.rtt(now)
 	if slowRTT <= muxRTTMinImprovement {
 		return preferred
 	}
@@ -291,7 +292,7 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 		}
 		// Read the cached RTT first. Normal admissions already sample ready
 		// carriers and an unknown or slower RTT cannot justify a syscall here.
-		rtt := waiter.rtt()
+		rtt := waiter.rtt(now)
 		if rtt <= 0 || rtt > maxRTT {
 			continue
 		}
@@ -303,7 +304,7 @@ func (q *muxLocalQueue) preferLowerRTT(preferred *muxQueueWaiter, pressure int) 
 		nextPressure := 0
 		if waiter.pressure != nil {
 			nextPressure = waiter.pressure()
-			rtt = waiter.rtt() // the pressure read may have refreshed RTT
+			rtt = waiter.rtt(now) // the pressure read may have refreshed RTT
 		}
 		if rtt <= 0 || rtt > maxRTT || nextPressure > pressure {
 			continue
