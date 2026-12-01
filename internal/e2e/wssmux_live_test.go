@@ -47,7 +47,7 @@ func TestWSSMuxDedicatedLivePath(t *testing.T) {
 	tunnelPort := port("BP_WSSMUX_LIVE_TUNNEL_PORT", 21991)
 	entryPort := port("BP_WSSMUX_LIVE_ENTRY_PORT", 21993)
 	throughput := os.Getenv("BP_WSSMUX_LIVE_THROUGHPUT") == "1"
-	var profile tunnelspec.Spec
+	profile := tunnelspec.Spec{Transport: "wssmux"}
 	tunnelspec.ApplyPreset(&profile, tunnelspec.PresetThroughput)
 	switch role {
 	case "client":
