@@ -69,6 +69,8 @@ jobs:
             grep -q '^RESULT OK' "$RUNNER_TEMP/masque-h2-$scenario.out"
           done
   management:
+    # CI runs the same package with -race and private fixtures on PRs and main.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_name == 'codex/next-protocols')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

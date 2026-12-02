@@ -236,6 +236,11 @@ func TestAConnectionTestOverLoopbackPassesEveryReverseTransport(t *testing.T) {
 		defer func() { connTestHelperBinary = previous }()
 	}
 	connTestSoak = 8
+	// Loopback verifies the same four streams and payloads in both directions.
+	// The dedicated all-helper workflow also exercises production Full timing.
+	if os.Getenv("BP_CONNTEST_HELPERS") != "1" {
+		useShortLoopbackSpeedSamples(t)
+	}
 	coverCert, coverKey, coverCA, err := ctCertificate(t.TempDir(), "cover", "localhost")
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +322,7 @@ func TestAConnectionTestOverLoopbackPassesEveryReverseTransport(t *testing.T) {
 		}
 	}
 
-	// Full mode runs a minute of parallel stability probes, then measures
+	// Full mode runs parallel stability probes, then measures
 	// both directions sequentially for every healthy transport. Leave room
 	// for all speed tests and verdict delivery on a race-enabled CI runner.
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)

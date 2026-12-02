@@ -9,6 +9,16 @@ import (
 	"time"
 )
 
+// useShortLoopbackSpeedSamples shortens only the Full-mode sampling window
+// for serial loopback fixtures. Dial and verified payload handshakes retain
+// their normal deadlines, and each stream still has to deliver verified data.
+func useShortLoopbackSpeedSamples(t *testing.T) {
+	t.Helper()
+	previous := ctFullSpeedProfile
+	ctFullSpeedProfile = ctQuickSpeedProfile
+	t.Cleanup(func() { ctFullSpeedProfile = previous })
+}
+
 func TestConnectionTestSpeedWaitsForEveryStreamBeforeConverging(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
