@@ -48,11 +48,22 @@ if "func (q *muxLocalQueue) notifyBalanced() {" in source:
         "func (q *muxLocalQueue) notifyBalanced() {",
         "func (q *muxLocalQueue) notifyBalanced() {\n" +
         "if schedulerBenchTiming.Load() { q.mu.work.notify++ }",
-    ).replace(
-        "candidates := q.candidates",
-        "candidates := q.candidates\n" +
-        "if schedulerBenchTiming.Load() { q.mu.work.snapshots++; q.mu.work.copied += uint64(len(candidates)) }",
     )
+    if "candidates := q.readyWaiters" in source:
+        source = source.replace(
+            "candidates := q.readyWaiters",
+            "candidates := q.readyWaiters\nif schedulerBenchTiming.Load() { q.mu.work.snapshots++ }",
+        ).replace(
+            "q.readyWaiters = slices.Clone(q.readyWaiters)",
+            "if schedulerBenchTiming.Load() { q.mu.work.copied += uint64(len(q.readyWaiters)) }\n"
+            "q.readyWaiters = slices.Clone(q.readyWaiters)",
+        )
+    else:
+        source = source.replace(
+            "candidates := q.candidates",
+            "candidates := q.candidates\n"
+            "if schedulerBenchTiming.Load() { q.mu.work.snapshots++; q.mu.work.copied += uint64(len(candidates)) }",
+        )
     anchor = "next != nil && next.unavailable()) {"
     if source.count(anchor) != 1:
         raise SystemExit("expected a single ranking retry guard")

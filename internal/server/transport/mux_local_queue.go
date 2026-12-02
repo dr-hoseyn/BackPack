@@ -27,7 +27,7 @@ type muxLocalQueue struct {
 	readyVersion     uint64
 	readyInvalidated uint64 // removals and drain changes invalidate an in-flight ranking
 	ranking          bool
-	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
+	snapshotShared   bool // the active ranking pass reads the ready slice
 	lastUse          uint64
 	warm             [num3WarmCarriers]*muxQueueWaiter
 	warmTimer        *time.Timer
@@ -242,9 +242,10 @@ func (q *muxLocalQueue) notifyBalanced() {
 		version, invalidated := q.readyVersion, q.readyInvalidated
 		i := q.interactive
 		interactive := i != nil && i.next(q.entries.Len())
-		// Copy the contiguous ready set in one operation under the lock.
-		q.candidates = append(q.candidates[:0], q.readyWaiters...)
-		candidates := q.candidates
+		// Appends preserve the snapshot's elements. A removal must copy
+		// before shifting elements still visible to this ranking pass.
+		candidates := q.readyWaiters
+		q.snapshotShared = true
 		q.mu.Unlock()
 
 		var choice muxCarrierChoice
@@ -255,10 +256,8 @@ func (q *muxLocalQueue) notifyBalanced() {
 			choice = chooseReadyCarrier(candidates)
 		}
 		next := choice.waiter
-		clear(candidates)
-
 		q.mu.Lock()
-		q.candidates = candidates[:0]
+		q.snapshotShared = false
 		if q.closed || q.depth() == 0 {
 			return
 		}
@@ -425,6 +424,10 @@ func (q *muxLocalQueue) removeWaiter(waiter *muxQueueWaiter) {
 		q.readyVersion++
 		q.readyInvalidated++
 		index := slices.Index(q.readyWaiters, waiter)
+		if q.snapshotShared {
+			q.readyWaiters = slices.Clone(q.readyWaiters)
+			q.snapshotShared = false
+		}
 		q.readyWaiters = slices.Delete(q.readyWaiters, index, index+1)
 	}
 	delete(q.waiters, waiter)
