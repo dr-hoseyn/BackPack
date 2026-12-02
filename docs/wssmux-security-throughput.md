@@ -206,14 +206,15 @@ port gets up to three consecutive admissions while an ordinary request is
 waiting. The scheduler first looks for a ready, quiet carrier in the chosen
 class and falls back to the shared pressure and readiness order.
 
-The shared scheduler prefers lower TCP send pressure, then less recent bulk
+The shared scheduler prefers lower TCP send pressure, then no recent bulk
 activity, then the earliest ready carrier. A WSS Mux carrier can displace that
 choice when its usable RTT is at least 25 ms and 25% lower and its send pressure
 is no higher. Equal challenger RTTs are resolved by pressure, bulk activity and
 readiness. Missing or expired RTT estimates leave the normal ordering in place.
 On Linux, on-demand TCP_INFO observations are spaced at least 50 ms apart per
-carrier. The scheduler uses smoothed estimates, requires two observations to
-confirm a change beyond the deadband, and expires estimates after five seconds.
+carrier. After the first sample, the scheduler smooths estimates and requires
+two observations to confirm a change beyond the deadband. Estimates expire
+after five seconds.
 
 A selection copies ready carrier pointers in order under the queue mutex.
 One caller ranks that snapshot outside the mutex, including any TCP_INFO calls,
@@ -235,13 +236,88 @@ GC activity. The measurement mutex runs in the benchmark builds only.
 The workflow also compares the pre-RTT baseline, the previous PR revision and
 the updated Scheduler against equal and asymmetric emulated WAN paths. It
 runs three matched seeds with rotation of revision order, eight persistent
-bulk workers and eight short-probe workers. It reports first-reply p50, p95
+bulk workers paced at 30 Mbit/s each, and eight short-probe workers. It reports first-reply p50, p95
 and p99, verified bulk goodput and process CPU seconds per GiB of verified
 one-direction payload. The per-path shaper is set to 500 Mbit/s and both
 endpoints use the bounded throughput profile's larger mux windows. Goodput
 is measured independently. Both endpoints and the test harness share one Linux
 runner, so CPU includes all three. The fixture emulates path delay and shaping
 locally. Hosted-runner results depend on CPU capacity and host scheduling.
+
+### Scheduler benchmark results
+
+The Linux benchmark compared the previous PR revision (`8fc72b8d`) with
+`223727c9`. Each of the 32 size, RTT and GOMAXPROCS combinations has three
+matched runs. The following percentages summarize the median matched
+change for each combination.
+[Raw scheduler results](https://github.com/dr-hoseyn/BackPack/actions/runs/46843871265)
+
+- Lock-hold p99 fell in all 32 cases, by 27% to 68%, with a median reduction
+  of 50%. Mutex-wait p99 fell by a median of 13%, with changes of -93% to 0%.
+- Admission wait p99 changed by -0.4% to +51%, with a median increase of 12%.
+  With 128 carriers, mixed RTT and GOMAXPROCS 4, the per-revision medians were
+  40.3 to 50.9 µs for admission wait p99 and 4.24 to 2.97 µs for lock-hold p99.
+- Median CPU time per admission increased 13%, with cases ranging from
+  -0.3% to +36%. TCP_INFO calls per second changed by -6% to +5%. Calls per
+  1,000 admissions increased by a median of 15% as admission throughput fell.
+- Both revisions made two allocations per admission and used 96 to 98 bytes
+  per admission. GC cycles per second changed by -25% to +0.1%, with a
+  median reduction of 13%. Median GC pause time per admission changed by
+  -0.3%, with individual cases ranging from -24% to +34%.
+
+A repeat on another hosted runner recorded a 40% median reduction in
+lock-hold p99 and a 74% increase in one case with 32 carriers, mixed RTT and
+GOMAXPROCS 8. Its median CPU cost per admission rose 15%, and admission wait
+p99 rose 13%.
+[Repeat scheduler results](https://github.com/dr-hoseyn/BackPack/actions/runs/46841422394)
+
+The lock data measures individual critical sections sampled at mutex
+boundaries. Each decision can acquire the queue mutex more than once.
+The workload is a saturated in-process queue benchmark with real loopback TCP
+sockets. Its CPU and latency figures exclude stream opens and relaying.
+
+### WAN benchmark results
+
+A is the pre-RTT baseline (`5d3b9770`), B is the previous PR scheduler
+(`8fc72b8d`), and C is the scheduler with ranking outside the queue mutex.
+Every reported p50, p95 and p99 describes completed probes. Timeout counts
+are reported separately.
+
+The regional profile used a 10 ms target RTT on normal paths and 50 ms
+on the impaired path. The equal profile configured all paths at 10 ms.
+Across three matched seeds, all 18 trials sustained 232.6 to 239.9 Mbit/s
+and all eight bulk workers completed and passed their terminal echoes.
+
+- Equal RTT. A, B and C each sustained 239.9 Mbit/s. Median first-reply
+  p50/p95/p99 in milliseconds was 10.82/12.59/13.62 for A,
+  10.82/12.60/14.61 for B and 10.82/12.60/13.19 for C. Median CPU seconds
+  per GiB was 39.73, 40.27 and 39.85. None of the 67,686 probes timed out.
+- Asymmetric RTT. Median goodput was 232.88, 232.68 and 233.09 Mbit/s.
+  Median first-reply p50/p95/p99 in milliseconds was 10.69/50.69/78.96
+  for A, 11.02/12.74/15.47 for B and 10.93/12.76/17.45 for C. Median CPU
+  seconds per GiB was 38.03, 39.63 and 39.53. A timed out on 94 of 13,516
+  probes, B on 22 of 20,972 and C on 11 of 21,372. The asymmetric trials
+  failed the workflow's zero-timeout check.
+[Regional WAN results](https://github.com/dr-hoseyn/BackPack/actions/runs/46843871265)
+
+With unpaced bidirectional bulk and the larger mux windows, the three
+equal-RTT trial sets delivered 313 to 319 Mbit/s of verified payload in
+one direction throughout the workload. Across the three seeds, median
+first-reply p50/p95/p99 in milliseconds was 713/1,156/1,492 for A,
+883/1,174/1,404 for B, and 735/1,201/1,838 for C. Median CPU seconds per
+GiB was 33.51, 33.37 and 33.12 respectively. A, B and C recorded 119 of
+995, 118 of 933 and 117 of 834 probe timeouts respectively. All eight bulk
+workers completed in each trial. The run was stopped before the
+asymmetric matrix was complete.
+[Unpaced bulk results](https://github.com/dr-hoseyn/BackPack/actions/runs/46840082695)
+
+At 40/120 ms target RTT with paced download, all three trial sets completed
+measurement. Median first-reply p50/p95/p99 was 121/121/1,060 ms for A,
+44/48/298 ms for B and 44/48/355 ms for C. Median verified goodput was
+169, 182 and 169 Mbit/s. Median CPU seconds per GiB was 26.77, 28.80 and
+28.41. All three revisions recorded probe timeouts and bulk-worker errors,
+so these trials failed the workload integrity criteria.
+[Higher-RTT paced results](https://github.com/dr-hoseyn/BackPack/actions/runs/46842973477)
 
 ## Recovery, live diagnostics and planned drain
 
