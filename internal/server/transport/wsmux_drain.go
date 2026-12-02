@@ -43,25 +43,28 @@ func (d *wsMuxDrain) watch(ctx context.Context, path string, log *logrus.Logger,
 			return
 		case <-tick.C:
 			peers, ok := readWSMuxDrain(path, log)
-			if ok {
-				q.applyDrain(func() bool { return d.update(peers) })
+			if !ok {
+				continue
 			}
+			// The watcher is the only writer after initialization.
+			// Compare operator data before taking the admission lock.
+			previous := d.peers.Load()
+			if (previous == nil && peers == nil) || (previous != nil && peers != nil && maps.Equal(*previous, peers)) {
+				continue
+			}
+			q.applyDrain(func() { d.store(peers) })
 		}
 	}
 }
 
 // A nil map means the marker is absent. Apply the result under the same queue
 // lock as pop so the change has a defined order relative to assignments.
-func (d *wsMuxDrain) update(peers map[netip.AddrPort]struct{}) bool {
-	previous := d.peers.Load()
+func (d *wsMuxDrain) store(peers map[netip.AddrPort]struct{}) {
 	if peers == nil {
-		return d.peers.Swap(nil) != nil
-	}
-	if previous != nil && maps.Equal(*previous, peers) {
-		return false
+		d.peers.Store(nil)
+		return
 	}
 	d.peers.Store(&peers)
-	return true
 }
 
 func readWSMuxDrain(path string, log *logrus.Logger) (map[netip.AddrPort]struct{}, bool) {

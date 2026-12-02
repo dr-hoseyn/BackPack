@@ -147,15 +147,29 @@ func (p *queuedMuxPairing) claim() bool {
 // full. Dropping one client is the cost; the alternative is dropping all of
 // them until somebody restarts the service.
 func requeueLocal(queue *muxLocalQueue, conn LocalTCPConn, lim *limiter, logger *logrus.Logger) bool {
+	var trace *muxAdmissionTrace
+	if conn.pairing != nil {
+		trace = conn.pairing.trace
+	}
 	if expired(conn) {
+		if trace != nil {
+			trace.stage("expired", time.Now(), queue.traceCounts())
+		}
 		drop(conn, lim, logger)
 		return false
 	}
-	if conn.pairing != nil && conn.pairing.trace != nil {
-		conn.pairing.trace.stage("requeued", time.Now(), queue.traceCounts())
+	var retryAt time.Time
+	if trace != nil {
+		retryAt = time.Now()
 	}
 	if queue.push(conn, nil) {
+		if trace != nil {
+			trace.stage("requeued", retryAt, queue.traceCounts())
+		}
 		return true
+	}
+	if trace != nil {
+		trace.stage("rejected", time.Now(), queue.traceCounts())
 	}
 	if conn.conn != nil {
 		logger.Debugf("the local queue cannot accept a retry from %s", conn.conn.RemoteAddr())

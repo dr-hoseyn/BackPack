@@ -187,7 +187,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
 			drain = &wsMuxDrain{}
 			if peers, ok := readWSMuxDrain(path, s.logger); ok {
-				drain.update(peers)
+				drain.store(peers)
 			}
 			go drain.watch(ctx, path, s.logger, queue)
 		}

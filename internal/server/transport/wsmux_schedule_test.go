@@ -603,7 +603,7 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 			case "cancel owner":
 				close(ownerDone)
 			case "drain selected":
-				q.applyDrain(func() bool { draining.Store(true); return true })
+				q.applyDrain(func() { draining.Store(true) })
 			}
 			close(release)
 			<-pushed
@@ -624,7 +624,7 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 			}
 			q.push(LocalTCPConn{timeCreated: 2}, nil)
 			if change == "drain selected" {
-				q.applyDrain(func() bool { draining.Store(false); return true })
+				q.applyDrain(func() { draining.Store(false) })
 				takeScheduledWSMux(t, q, first, 2)
 			} else {
 				q.wait(third)

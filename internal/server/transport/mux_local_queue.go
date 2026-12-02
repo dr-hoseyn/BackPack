@@ -300,14 +300,13 @@ func (w *muxQueueWaiter) samplePressure(now time.Time) (int, bool) {
 	return 0, false
 }
 
-func (q *muxLocalQueue) applyDrain(update func() bool) {
+func (q *muxLocalQueue) applyDrain(update func()) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if update() {
-		q.readyVersion++
-		q.readyInvalidated++
-		q.notify()
-	}
+	update()
+	q.readyVersion++
+	q.readyInvalidated++
+	q.notify()
 }
 
 func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {

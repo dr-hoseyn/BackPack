@@ -275,6 +275,9 @@ func (m muxSession) run(session *smux.Session) {
 			}
 			if expired(incomingConn) {
 				if incomingConn.pairing.claim() {
+					if trace != nil {
+						trace.stage("expired", time.Now(), selection.carriers)
+					}
 					m.dropLocal(incomingConn)
 				}
 				<-counter
@@ -328,7 +331,21 @@ func (m muxSession) run(session *smux.Session) {
 				m.failed(&incomingConn, err)
 				return
 			}
+			// The owner can be replaced while the SYN is being written.
+			// Retry until the target is announced, while the user is still
+			// owned locally and no application data has entered the stream.
+			if m.ctx.Err() != nil || session.IsClosed() {
+				if trace != nil {
+					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
+				}
+				retired = true
+				m.failed(&incomingConn, io.ErrClosedPipe)
+				return
+			}
 			if expired(incomingConn) {
+				if trace != nil {
+					trace.stage("expired", time.Now(), selection.carriers)
+				}
 				m.dropLocal(incomingConn)
 				<-counter
 				stream.Close()
