@@ -237,8 +237,9 @@ the updated Scheduler against equal and asymmetric emulated WAN paths. It
 runs three matched seeds with rotation of revision order, eight persistent
 bulk workers and eight short-probe workers. It reports first-reply p50, p95
 and p99, verified bulk goodput and process CPU seconds per GiB of verified
-one-direction payload. The per-path shaper is set to 500 Mbit/s. Goodput is
-measured independently. Both endpoints and the test harness share one Linux
+one-direction payload. The per-path shaper is set to 500 Mbit/s and both
+endpoints use the bounded throughput profile's larger mux windows. Goodput
+is measured independently. Both endpoints and the test harness share one Linux
 runner, so CPU includes all three. The fixture emulates path delay and shaping
 locally. Hosted-runner results depend on CPU capacity and host scheduling.
 

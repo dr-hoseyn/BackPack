@@ -158,6 +158,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	wan := scenario == "wan-equal" || scenario == "wan-asymmetric"
 	switch scenario {
 	case "wan-equal", "wan-asymmetric":
+		configureBoundedWSMux(server, client)
 		probeDuration, probeWorkersCount = 30*time.Second, 8
 	case "queue":
 		// In the first run the same probe quota lasted 25–28 seconds on
@@ -489,7 +490,11 @@ func runAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte, tota
 				written <- err
 				return
 			}
-			if _, err := conn.Write(payload); err != nil {
+			n, err := conn.Write(payload)
+			if err == nil && n != len(payload) {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
 				written <- err
 				return
 			}
