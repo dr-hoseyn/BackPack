@@ -146,16 +146,23 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	if os.Getenv("BP_ASYMMETRIC_NETNS") != "1" {
 		t.Fatal("run the test in the dedicated workflow network namespace")
 	}
-	backend := startEchoBackend(t)
+	wan := scenario == "wan-equal" || scenario == "wan-asymmetric"
+	stop := make(chan struct{})
+	payload := bytes.Repeat([]byte("bulk0123"), 8192)
+	var backendAddr string
+	if wan {
+		backendAddr = startAsymmetricBulkBackend(t, stop, payload)
+	} else {
+		backendAddr = startEchoBackend(t).addr
+	}
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "asymmetric-wssmux-test-token"
-	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+	server := baseServerConfig("wssmux", tunnelPort, entryPort, backendAddr, token)
 	client := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
 	server.MuxVersion, client.MuxVersion = 2, 2
 	poolSize := 8
 	var probeDuration time.Duration
 	probeWorkersCount := 4
-	wan := scenario == "wan-equal" || scenario == "wan-asymmetric"
 	switch scenario {
 	case "wan-equal", "wan-asymmetric":
 		configureBoundedWSMux(server, client)
@@ -260,9 +267,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	bulkResults := make(chan bulkResult, len(bulk))
 	bulkPorts := make([]int, 0, 8)
-	stop := make(chan struct{})
 	var bulkWorkers sync.WaitGroup
-	payload := bytes.Repeat([]byte("bulk0123"), 8192)
 	var before, after unix.Rusage
 	if err := unix.Getrusage(unix.RUSAGE_SELF, &before); err != nil {
 		t.Fatal(err)
@@ -282,7 +287,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 			result := bulkResult{port: port}
 			defer func() { bulkResults <- result }()
 			if wan {
-				result.exchanges, result.err = runAsymmetricBulk(conn, stop, payload, &bulkBytes)
+				result.exchanges, result.err = readAsymmetricBulk(conn, payload, &bulkBytes)
 				return
 			}
 			for {
@@ -464,70 +469,99 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 }
 
-// Keep a bounded window in flight over each WAN-like path. Reading and
-// writing independently avoids stop-and-wait throughput limits.
-func runAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte, total *atomic.Int64) (int, error) {
-	outstanding := make(chan struct{}, 64)
-	credits := make(chan struct{}, cap(outstanding))
-	written := make(chan error, 1)
+// The echo endpoint recognizes a zero mode byte after warmup and then sends a
+// paced download. The probe payloads and terminal echoes are printable text.
+func startAsymmetricBulkBackend(t *testing.T, stop <-chan struct{}, payload []byte) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
 	go func() {
-		defer close(outstanding)
-		// Cap each worker at 30 Mbit/s of verified payload. Seven healthy
-		// paths share one IFB and carry TCP traffic in both directions.
-		// The aggregate offered load leaves room for probes and TCP headers.
-		ticker := time.NewTicker(time.Duration(len(payload)*8) * time.Second / 30_000_000)
-		defer ticker.Stop()
 		for {
-			select {
-			case <-stop:
-				written <- nil
-				return
-			case <-ticker.C:
-			}
-			select {
-			case <-stop:
-				written <- nil
-				return
-			case credits <- struct{}{}:
-			}
-			outstanding <- struct{}{}
-			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				written <- err
-				return
-			}
-			n, err := conn.Write(payload)
-			if err == nil && n != len(payload) {
-				err = io.ErrShortWrite
-			}
+			conn, err := listener.Accept()
 			if err != nil {
-				written <- err
 				return
 			}
+			go func() {
+				defer conn.Close()
+				serveAsymmetricBulk(conn, stop, payload)
+			}()
 		}
 	}()
-	reply := make([]byte, len(payload))
-	var exchanges int
-	for range outstanding {
-		err := conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if err == nil {
-			_, err = io.ReadFull(conn, reply)
+	return listener.Addr().String()
+}
+
+func serveAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte) {
+	buf := make([]byte, 4096)
+	for {
+		n, err := conn.Read(buf)
+		if n == 1 && buf[0] == 0 {
+			if err := sendAsymmetricBulk(conn, stop, payload); err != nil {
+				return
+			}
+			continue
 		}
-		if err == nil && !bytes.Equal(reply, payload) {
-			err = fmt.Errorf("bulk echo mismatch")
+		if n != 0 {
+			if _, writeErr := conn.Write(buf[:n]); writeErr != nil {
+				return
+			}
 		}
 		if err != nil {
-			conn.Close()
-			// Return credits while waiting for the writer to observe closure.
-			<-credits
-			for range outstanding {
-				<-credits
+			return
+		}
+	}
+}
+
+func sendAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte) error {
+	const bitsPerSecond = 30_000_000
+	ticker := time.NewTicker(time.Duration(len(payload)*8) * time.Second / bitsPerSecond)
+	defer ticker.Stop()
+	for {
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		select {
+		case <-stop:
+			// A zero byte ends the download at a block boundary.
+			if _, err := conn.Write([]byte{0}); err != nil {
+				return err
 			}
-			<-written
+			return conn.SetWriteDeadline(time.Time{})
+		case <-ticker.C:
+			if n, err := conn.Write(payload); err != nil {
+				return err
+			} else if n != len(payload) {
+				return io.ErrShortWrite
+			}
+		}
+	}
+}
+
+func readAsymmetricBulk(conn net.Conn, payload []byte, total *atomic.Int64) (int, error) {
+	if _, err := conn.Write([]byte{0}); err != nil {
+		return 0, err
+	}
+	reply := make([]byte, len(payload))
+	var exchanges int
+	for {
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			return exchanges, err
+		}
+		if _, err := io.ReadFull(conn, reply[:1]); err != nil {
+			return exchanges, err
+		}
+		if reply[0] == 0 {
+			return exchanges, conn.SetReadDeadline(time.Time{})
+		}
+		if _, err := io.ReadFull(conn, reply[1:]); err != nil {
+			return exchanges, err
+		}
+		if !bytes.Equal(reply, payload) {
+			return exchanges, fmt.Errorf("bulk payload mismatch")
 		}
 		exchanges++
 		total.Add(int64(len(payload)))
-		<-credits
 	}
-	return exchanges, <-written
 }
