@@ -172,11 +172,10 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 	t.Helper()
 	type pathConfig struct {
 		device, priority, delay, rate, loss string
-		peers                               []int
+		ports                               []int
 		jitter                              string
 	}
-	// Peer port zero matches every connection to the tunnel listener.
-	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", peers: []int{0}}
+	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", ports: []int{tunnel}}
 	wan := scenario == "wan-equal" || scenario == "wan-asymmetric" || scenario == "wan-asymmetric-steady"
 	if wan {
 		normal.delay, normal.rate = "5ms", "500mbit"
@@ -192,14 +191,14 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 	}
 	for i, victim := range victims {
 		path := normal
-		path.device, path.priority, path.peers = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), []int{victim}
+		path.device, path.priority, path.ports = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), []int{victim}
 		switch scenario {
 		case "baseline":
 		case "stress":
 			if i != 0 {
 				continue
 			}
-			path.delay, path.peers = "60ms", victims
+			path.delay, path.ports = "60ms", victims
 		case "loss":
 			path.loss = "1%"
 		case "loss-high":
@@ -240,16 +239,11 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 		}
 		args = append(args, "loss", path.loss, "rate", path.rate, "limit", limit, "seed", seed)
 		asymmetricCommand(t, "tc", args...)
-		for _, peer := range path.peers {
-			for _, direction := range [][2]string{{"sport", "dport"}, {"dport", "sport"}} {
-				filter := []string{"filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
-					"match", "ip", "protocol", "6", "0xff", "match", "ip", direction[0], strconv.Itoa(tunnel), "0xffff"}
-				if peer != 0 {
-					// Loopback application sockets may reuse the same
-					// ephemeral port as a carrier on a different tuple.
-					filter = append(filter, "match", "ip", direction[1], strconv.Itoa(peer), "0xffff")
-				}
-				asymmetricCommand(t, "tc", append(filter, "action", "mirred", "egress", "redirect", "dev", path.device)...)
+		for _, port := range path.ports {
+			for _, direction := range []string{"dport", "sport"} {
+				asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
+					"match", "ip", "protocol", "6", "0xff", "match", "ip", direction, strconv.Itoa(port), "0xffff",
+					"action", "mirred", "egress", "redirect", "dev", path.device)
 			}
 		}
 	}
