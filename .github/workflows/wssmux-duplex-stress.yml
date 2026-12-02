@@ -1,16 +1,34 @@
 name: WSSMux admission and duplex stress
 on:
   workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Git ref for the paired scheduler benchmark (defaults to main)
+        type: string
+        default: ''
   pull_request:
     paths:
       - '.github/workflows/wssmux-duplex-stress.yml'
       - '.github/scripts/instrument-wssmux-scheduler.py'
       - 'internal/e2e/wssmux_*_linux_test.go'
+      - 'internal/e2e/wssmux_carrier_recovery_test.go'
+      - 'internal/client/transport/wsmux*.go'
+      - 'internal/server/transport/forward.go'
       - 'internal/server/transport/mux_local_queue.go'
       - 'internal/server/transport/muxsession.go'
+      - 'internal/server/transport/pairing.go'
       - 'internal/server/transport/wsmux*.go'
+      - 'internal/utils/network/mux_pressure*.go'
+      - 'go.mod'
+      - 'go.sum'
+
 permissions:
   contents: read
+
+concurrency:
+  group: wssmux-duplex-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   scheduler:
     runs-on: ubuntu-latest
@@ -24,18 +42,23 @@ jobs:
           go-version-file: go.mod
       - name: Run transport regressions
         run: |
+          set -euo pipefail
           go test ./internal/utils/network ./internal/server/transport ./internal/client/transport -count=1 -timeout=5m
           go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1 -timeout=4m
           go test ./internal/e2e -run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -count=3 -timeout=2m
       - name: Measure concurrent admission on real TCP sockets
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || 'refs/remotes/origin/main' }}
+          BASE_REF: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || 'refs/remotes/origin/main' }}
         run: |
           set -euo pipefail
+          baseline_sha=$(git rev-parse --verify --end-of-options "${BASE_REF}^{commit}")
+          candidate_sha=$(git rev-parse HEAD)
+          printf 'Baseline %s\n\nCandidate %s\n' "$baseline_sha" "$candidate_sha" \
+            | tee "$RUNNER_TEMP/scheduler-revisions.txt" >> "$GITHUB_STEP_SUMMARY"
           fixture=internal/server/transport/wsmux_scheduler_benchmark_linux_test.go
           for revision in baseline candidate; do
-            ref=HEAD
-            if [[ "$revision" == baseline ]]; then ref="$BASE_REF"; fi
+            ref="$candidate_sha"
+            if [[ "$revision" == baseline ]]; then ref="$baseline_sha"; fi
             tree="$RUNNER_TEMP/scheduler-$revision"
             git worktree add --detach "$tree" "$ref"
             cp "$fixture" "$tree/$fixture"
@@ -48,7 +71,8 @@ jobs:
             for revision in $order; do
               "$RUNNER_TEMP/scheduler-$revision.test" -test.run '^$' -test.bench '^BenchmarkWSMuxAdmission$' \
                 -test.benchmem -test.benchtime=500ms -test.cpu=1,2,4,8 \
-                | tee "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
+                2>&1 | tee "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
+              grep -q '^BenchmarkWSMuxAdmission/' "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
             done
           done
       - uses: actions/upload-artifact@v7
@@ -64,11 +88,24 @@ jobs:
       matrix:
         maxprocs: [1, 2, 4, 8]
         loss: ['0%', '0.1%']
+    env:
+      MAXPROCS: ${{ matrix.maxprocs }}
+      LOSS: ${{ matrix.loss }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Record revision and runner configuration
+        run: |
+          set -euo pipefail
+          {
+            printf 'Revision %s\n\nGOMAXPROCS %s, packet loss %s\n\n' "$(git rev-parse HEAD)" "$MAXPROCS" "$LOSS"
+            printf '```text\n'
+            go version
+            uname -srmo
+            printf '```\n'
+          } | tee "$RUNNER_TEMP/stress-config.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Build stress fixture with lock timing
         id: stress-build
         run: |
@@ -78,47 +115,56 @@ jobs:
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
       - name: Verify the fixture under duplex load before the sustained run
-        env:
-          MAXPROCS: ${{ matrix.maxprocs }}
-          LOSS: ${{ matrix.loss }}
         run: |
-          set -o pipefail
-          "$RUNNER_TEMP/wssmux-stress" -test.run '^TestWSSMuxStressBackendUpgradesWarmConnection$' -test.v
+          set -euo pipefail
+          "$RUNNER_TEMP/wssmux-stress" -test.run '^TestWSSMuxStressBackendUpgradesWarmConnection$' -test.v \
+            2>&1 | tee "$RUNNER_TEMP/stress-backend-upgrade.txt"
+          grep -q '^--- PASS: TestWSSMuxStressBackendUpgradesWarmConnection ' "$RUNNER_TEMP/stress-backend-upgrade.txt"
           sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
             BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="$LOSS" \
             BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-smoke.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
-            | tee "$RUNNER_TEMP/stress-smoke.txt"
+            2>&1 | tee "$RUNNER_TEMP/stress-smoke.txt"
+          grep -q 'WSSMUX_STRESS carriers=' "$RUNNER_TEMP/stress-smoke.txt"
       - name: Record a late-MTU control with identical duplex traffic
         if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
-        env:
-          MAXPROCS: ${{ matrix.maxprocs }}
-          LOSS: ${{ matrix.loss }}
         run: |
           set +e
           sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
             BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="$LOSS" BP_WSSMUX_STRESS_LATE_MTU=1 \
             BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-late-mtu.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
-            | tee "$RUNNER_TEMP/stress-late-mtu.txt"
-          printf 'Late-MTU control exit: %s\n' "${PIPESTATUS[0]}" >> "$GITHUB_STEP_SUMMARY"
+            2>&1 | tee "$RUNNER_TEMP/stress-late-mtu.txt"
+          status=("${PIPESTATUS[@]}")
+          printf '\nLate-MTU diagnostic exit %s\n' "${status[0]}" >> "$GITHUB_STEP_SUMMARY"
+          exit "${status[1]}"
       - name: Run 30 minutes of duplex bulk and admission churn
         if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
-        env:
-          MAXPROCS: ${{ matrix.maxprocs }}
-          LOSS: ${{ matrix.loss }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
             BP_WSSMUX_STRESS_LOSS="$LOSS" BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress.trace" \
             BIN="$RUNNER_TEMP/wssmux-stress" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 35m' \
-            | tee "$RUNNER_TEMP/stress.txt"
+            2>&1 | tee "$RUNNER_TEMP/stress.txt"
+          grep -q 'WSSMUX_STRESS carriers=' "$RUNNER_TEMP/stress.txt"
+      - name: Summarize sustained measurements
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/stress.txt" ]]; then
+            {
+              printf '\n## Sustained duplex workload\n\n```text\n'
+              grep -E 'WSSMUX_STRESS |STRESS_(PHASE|BULK|STALL|TIMEOUTS) |^--- (PASS|FAIL):|^FAIL' "$RUNNER_TEMP/stress.txt" || true
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: wssmux-stress-procs-${{ matrix.maxprocs }}-loss-${{ matrix.loss }}
           path: |
+            ${{ runner.temp }}/stress-config.txt
+            ${{ runner.temp }}/stress-backend-upgrade.txt
             ${{ runner.temp }}/stress.txt
             ${{ runner.temp }}/stress.trace
             ${{ runner.temp }}/stress-smoke.*
