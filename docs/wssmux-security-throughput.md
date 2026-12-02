@@ -222,6 +222,17 @@ payload throughput and verified goodput by direction. CPU includes the
 two endpoints and the test harness. The fixture enables diagnostic tracing
 and lock sampling in these builds.
 
+### Experimental WSSMux RTT preference
+
+Set `BP_WSSMUX_RTT_PREFERENCE=1` on a Linux WSSMux server to try RTT-aware
+admission. The default uses the congestion and readiness scheduler described
+above. The experiment prefers a ready sibling when its cached RTT is at least
+25 ms and 25% below the normal choice and its TCP send pressure is no higher.
+
+The asymmetric workflow compares main, the admission changes and RTT-enabled
+admission under identical traffic. It verifies payload integrity, reports
+paired p99, CPU/GiB and goodput, and checks healthy and asymmetric budgets.
+
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the

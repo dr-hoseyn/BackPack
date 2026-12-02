@@ -3,6 +3,7 @@ package network
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,15 +15,98 @@ func TCPMuxPressure(conn net.Conn) func() int {
 	return tcpMuxPressureSampler(func() (int, bool) { return tcpMuxSocketPressure(conn) })
 }
 
+const (
+	wsMuxSampleInterval = 50 * time.Millisecond
+	// Allow an idle slot in a 128-carrier pool more than a full turn at the
+	// normal admission rate, but stop reusing an estimate indefinitely.
+	wsMuxRTTMaxAge = 5 * time.Second
+)
+
+var wsMuxRTTEpoch = time.Now()
+
 // WSMuxPressure observes a congestion change before another short-connection
 // burst can reuse a stale healthy sample. Only admission requests sample it;
 // this does not poll idle carriers or add work to application copies.
 func WSMuxPressure(conn net.Conn) func() int {
-	return muxPressure(conn, 50*time.Millisecond)
+	return muxPressure(conn, wsMuxSampleInterval)
+}
+
+// WSMuxPressureAt shares a scheduler pass's timestamp and reports whether a
+// new TCP observation could have changed the RTT estimate.
+func WSMuxPressureAt(conn net.Conn) (func(time.Time) (int, bool), func(time.Time) time.Duration) {
+	var estimate muxRTTEstimate
+
+	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), estimate.observe)
+	if sample == nil {
+		return func(time.Time) (int, bool) { return 0, false }, nil
+	}
+	return muxPressureSamplerAt(sample, wsMuxSampleInterval), estimate.rtt
+}
+
+type muxRTTEstimate struct {
+	smoothed  time.Duration
+	published atomic.Int64
+	observed  atomic.Int64
+	direction int
+}
+
+// Kernel SRTT already smooths packet timings. An EWMA and a small deadband on
+// the published estimate keep ordinary fluctuations out of carrier ranking.
+// The pressure sampler serializes observations and clears failed samples.
+func (e *muxRTTEstimate) observe(sample time.Duration) {
+	e.observeAt(sample, time.Now())
+}
+
+func (e *muxRTTEstimate) observeAt(sample time.Duration, now time.Time) {
+	const deadband = 4 * time.Millisecond
+	if sample <= 0 {
+		e.smoothed, e.direction = 0, 0
+		e.published.Store(0)
+		e.observed.Store(0)
+		return
+	}
+	stamp := int64(now.Sub(wsMuxRTTEpoch)) + 1
+	previous := e.observed.Load()
+	if previous == 0 || stamp-previous >= int64(wsMuxRTTMaxAge) {
+		e.smoothed = sample
+		e.published.Store(int64(sample))
+		e.direction = 0
+		e.observed.Store(stamp)
+		return
+	}
+	e.smoothed += (sample - e.smoothed) / 4
+	published := time.Duration(e.published.Load())
+	direction := 0
+	switch {
+	case e.smoothed-published >= deadband && sample-published >= deadband:
+		direction = 1
+	case published-e.smoothed >= deadband && published-sample >= deadband:
+		direction = -1
+	}
+	// A spike must be followed by another measurement in the same direction.
+	// The EWMA alone can remain elevated after a single extreme observation.
+	if direction != 0 && direction == e.direction {
+		e.published.Store(int64(e.smoothed))
+		direction = 0
+	}
+	e.direction = direction
+	e.observed.Store(stamp)
+}
+
+// A negative result distinguishes an expired estimate from an unavailable one.
+func (e *muxRTTEstimate) rtt(now time.Time) time.Duration {
+	stamp := e.observed.Load()
+	if stamp == 0 {
+		return 0
+	}
+	if int64(now.Sub(wsMuxRTTEpoch))+1-stamp >= int64(wsMuxRTTMaxAge) {
+		return -1
+	}
+	return time.Duration(e.published.Load())
 }
 
 func muxPressure(conn net.Conn, interval time.Duration) func() int {
-	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn))
+	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), nil)
 	if sample == nil {
 		return func() int { return 0 }
 	}
@@ -53,15 +137,23 @@ func tcpMuxPressureSampler(sample func() (int, bool)) func() int {
 }
 
 func muxPressureSampler(sample func() (int, bool), interval time.Duration) func() int {
+	read := muxPressureSamplerAt(sample, interval)
+	return func() int {
+		pressure, _ := read(time.Now())
+		return pressure
+	}
+}
+
+func muxPressureSamplerAt(sample func() (int, bool), interval time.Duration) func(time.Time) (int, bool) {
 	var mu sync.Mutex
 	var sampled time.Time
 	var penalty int
 	var backlogged bool
-	return func() int {
+	return func(now time.Time) (int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		now := time.Now()
-		if sampled.IsZero() || now.Sub(sampled) >= interval {
+		refreshed := sampled.IsZero() || now.Sub(sampled) >= interval
+		if refreshed {
 			sampled = now
 			next, queued := sample()
 			// The last rate sample may come from an idle heartbeat. Confirm
@@ -71,6 +163,6 @@ func muxPressureSampler(sample func() (int, bool), interval time.Duration) func(
 			}
 			penalty, backlogged = next, queued
 		}
-		return penalty
+		return penalty, refreshed
 	}
 }

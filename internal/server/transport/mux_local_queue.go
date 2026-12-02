@@ -21,6 +21,7 @@ type muxLocalQueue struct {
 	// WebSocket mux spreads new users over healthy carriers; it must not
 	// inherit TCP Forward's preference for concentrating work on a warm pair.
 	balanced         bool
+	rankRTT          bool
 	retrySlowOpen    bool              // only secure WebSocket mux admissions
 	readyWaiters     []*muxQueueWaiter // readiness order for WebSocket carriers
 	selected         *muxQueueWaiter
@@ -54,6 +55,8 @@ type muxQueueWaiter struct {
 	warm        bool
 	interactive bool
 	pressure    func() int
+	pressureAt  func(time.Time) (int, bool)
+	rtt         func(time.Time) time.Duration
 	bulk        func() bool
 	draining    func() bool
 }
@@ -246,12 +249,19 @@ func (q *muxLocalQueue) notifyBalanced() {
 		candidates := q.candidates
 		q.mu.Unlock()
 
+		var now time.Time
+		if q.rankRTT {
+			now = time.Now()
+		}
 		var choice muxCarrierChoice
 		if i != nil {
-			choice = rankInteractiveCarrier(candidates, interactive)
+			choice = rankInteractiveCarrier(candidates, interactive, now)
 		}
 		if choice.waiter == nil {
-			choice = chooseReadyCarrier(candidates)
+			choice = chooseReadyCarrier(candidates, now)
+			if q.rankRTT {
+				choice = preferLowerRTT(candidates, choice, now)
+			}
 		}
 		next := choice.waiter
 		clear(candidates)
@@ -285,6 +295,17 @@ func (q *muxLocalQueue) notifyBalanced() {
 type muxCarrierChoice struct {
 	waiter   *muxQueueWaiter
 	pressure int
+	rtt      time.Duration
+}
+
+func (w *muxQueueWaiter) samplePressure(now time.Time) (int, bool) {
+	if w.pressureAt != nil {
+		return w.pressureAt(now)
+	}
+	if w.pressure != nil {
+		return w.pressure(), true
+	}
+	return 0, false
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {
@@ -296,19 +317,21 @@ func (q *muxLocalQueue) applyDrain(update func()) {
 	q.notify()
 }
 
+func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
+	now := time.Now()
+	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, now), now)
+}
+
 // Preserve readiness order among healthy carriers. Prefer a carrier without
 // recent bulk traffic when TCP pressure ties.
-func chooseReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
+func chooseReadyCarrier(candidates []*muxQueueWaiter, now time.Time) muxCarrierChoice {
 	var best muxCarrierChoice
 	var bestBulk bool
 	for _, waiter := range candidates {
 		if waiter.unavailable() {
 			continue
 		}
-		pressure := 0
-		if waiter.pressure != nil {
-			pressure = waiter.pressure()
-		}
+		pressure, _ := waiter.samplePressure(now)
 		bulk := waiter.bulk != nil && waiter.bulk()
 		if pressure == 0 && !bulk {
 			return muxCarrierChoice{waiter: waiter, pressure: pressure}
@@ -320,18 +343,72 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
 	return best
 }
 
+const (
+	muxRTTMinImprovement = 25 * time.Millisecond
+	muxRTTMinPercent     = 25
+)
+
+// Keep the normal ranking unless a sibling is substantially faster with no
+// additional send pressure.
+func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
+	if preferred.waiter == nil || preferred.waiter.rtt == nil {
+		return preferred
+	}
+	preferred.rtt = preferred.waiter.rtt(now)
+	if preferred.rtt <= muxRTTMinImprovement {
+		return preferred
+	}
+	maxRTT := preferred.rtt - max(muxRTTMinImprovement, preferred.rtt*muxRTTMinPercent/100)
+	var best muxCarrierChoice
+	var bestBulk bool
+	for _, waiter := range candidates {
+		if waiter == preferred.waiter || waiter.rtt == nil {
+			continue
+		}
+		rtt := waiter.rtt(now)
+		if rtt <= 0 || rtt > maxRTT {
+			continue
+		}
+		if best.waiter != nil && (rtt > best.rtt || (rtt == best.rtt && best.pressure == 0 && !bestBulk)) {
+			continue
+		}
+		// Reading a cached RTT does not touch the socket. Check lifecycle
+		// here, where the candidate can actually displace the current best.
+		if waiter.unavailable() {
+			continue
+		}
+		pressure, refreshed := waiter.samplePressure(now)
+		if refreshed {
+			rtt = waiter.rtt(now)
+		}
+		if rtt <= 0 || rtt > maxRTT || pressure > preferred.pressure {
+			continue
+		}
+		bulk := waiter.bulk != nil && waiter.bulk()
+		if best.waiter == nil || rtt < best.rtt ||
+			(rtt == best.rtt && (pressure < best.pressure || (pressure == best.pressure && bestBulk && !bulk))) {
+			best, bestBulk = muxCarrierChoice{waiter: waiter, pressure: pressure, rtt: rtt}, bulk
+		}
+	}
+	if best.waiter != nil {
+		return best
+	}
+	return preferred
+}
+
 // A busy class falls back to the normal congestion-aware scheduler.
-func rankInteractiveCarrier(candidates []*muxQueueWaiter, interactive bool) muxCarrierChoice {
+func rankInteractiveCarrier(candidates []*muxQueueWaiter, interactive bool, now time.Time) muxCarrierChoice {
 	for _, waiter := range candidates {
 		if waiter.interactive != interactive || waiter.unavailable() {
 			continue
 		}
-		pressure := 0
-		if waiter.pressure != nil {
-			pressure = waiter.pressure()
-		}
+		pressure, _ := waiter.samplePressure(now)
 		if pressure == 0 && (waiter.bulk == nil || !waiter.bulk()) {
-			return muxCarrierChoice{waiter: waiter}
+			choice := muxCarrierChoice{waiter: waiter}
+			if waiter.rtt != nil {
+				choice.rtt = waiter.rtt(now)
+			}
+			return choice
 		}
 	}
 	return muxCarrierChoice{}
@@ -524,7 +601,7 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	local := entries.Remove(entry).(LocalTCPConn)
 	if selection != nil && local.pairing != nil && local.pairing.trace != nil && waiter != nil {
 		*selection = muxTraceSelection{
-			at: time.Now(), pressure: choice.pressure,
+			at: time.Now(), rtt: choice.rtt, pressure: choice.pressure,
 			carriers: q.traceCarrierCounts(waiter),
 		}
 	}

@@ -167,6 +167,7 @@ func (s *WsMuxTransport) startAfterRestart(ctx context.Context) {
 // newGen builds one generation's channels and usage monitor.
 func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	queue := newBalancedMuxLocalQueue(s.config.ChannelSize)
+	queue.rankRTT = s.config.Mode == config.WSSMUX && os.Getenv("BP_WSSMUX_RTT_PREFERENCE") == "1"
 	queue.tracePort = s.tracePort
 	if queue.tracePort != 0 {
 		queue.traceCarriers = make(map[*muxQueueWaiter]struct{})
@@ -416,11 +417,20 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					draining = g.drain.forPeer(conn.RemoteAddr().String())
 					s.logger.Debugf("WSSMux data carrier peer %s", conn.RemoteAddr())
 				}
+				var pressure func() int
+				var pressureAt func(time.Time) (int, bool)
+				var rtt func(time.Time) time.Duration
+				if g.localChannel.rankRTT {
+					pressureAt, rtt = network.WSMuxPressureAt(conn.NetConn())
+				} else {
+					pressure = network.WSMuxPressure(conn.NetConn())
+				}
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
-
-						pressure:     network.WSMuxPressure(conn.NetConn()),
+						pressure:     pressure,
+						pressureAt:   pressureAt,
+						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
 						traceCarrier: traceCarrier,
@@ -496,6 +506,8 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
+			loop.pressureAt = session.pressureAt
+			loop.rtt = session.rtt
 			loop.bulk = session.bulk
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier
