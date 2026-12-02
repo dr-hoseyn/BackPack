@@ -42,7 +42,7 @@ type wsMuxGen struct {
 	reqNewConnChan    chan struct{}
 	usageMonitor      *traffic.Usage
 	// seat holds the client this generation serves, and serving starts what
-	// outlives any one client — once, whichever claim comes first. See
+	// outlives any one client â€” once, whichever claim comes first. See
 	// clientSeat.
 	seat    clientSeat
 	serving sync.Once
@@ -132,7 +132,7 @@ func NewWSMuxServer(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.
 }
 
 // Start brings up the first run. Every later one comes from Restart, which
-// builds its own generation and hands it straight to start — so the fields read
+// builds its own generation and hands it straight to start â€” so the fields read
 // here are written once, by the constructor, before any other goroutine exists.
 func (s *WsMuxTransport) Start() {
 	s.start(s.newGen(s.run.context()))
@@ -167,6 +167,10 @@ func (s *WsMuxTransport) startAfterRestart(ctx context.Context) {
 // newGen builds one generation's channels and usage monitor.
 func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	queue := newBalancedMuxLocalQueue(s.config.ChannelSize)
+	queue.tracePort = s.tracePort
+	if queue.tracePort != 0 {
+		queue.traceCarriers = make(map[*muxQueueWaiter]struct{})
+	}
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
 	var drain *wsMuxDrain
 	var interactiveSlots chan struct{}
@@ -182,8 +186,10 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		}
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
 			drain = &wsMuxDrain{}
-			drain.reload(path, s.logger)
-			go drain.watch(ctx, path, s.logger)
+			if peers, ok := readWSMuxDrain(path, s.logger); ok {
+				drain.store(peers)
+			}
+			go drain.watch(ctx, path, s.logger, queue)
 		}
 	}
 	var slots chan struct{}
@@ -289,8 +295,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 			s.logger.Tracef("received http request from %s", r.RemoteAddr)
 
 			// Only a genuine tunnel connection (websocket upgrade, tunnel path,
-			// valid credential) is served as a tunnel. Everything else — a
-			// browser, a scanner, a probe with the wrong token — gets the decoy
+			// valid credential) is served as a tunnel. Everything else â€” a
+			// browser, a scanner, a probe with the wrong token â€” gets the decoy
 			// website, so on 443 this looks like an ordinary HTTPS site rather
 			// than a tunnel that answers with 401.
 			if !isTunnelRequest(r, s.config.Token, s.config.SimpleAuth) {
@@ -413,6 +419,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
+
 						pressure:     network.WSMuxPressure(conn.NetConn()),
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
@@ -535,7 +542,7 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 		ACMEEmail:    s.config.ACMEEmail,
 		ACMECacheDir: s.config.ACMECacheDir,
 		// Only used when no certificate was configured at all, and cosmetic
-		// even then — but a generated certificate that names the address it is
+		// even then â€” but a generated certificate that names the address it is
 		// served from reads as a certificate rather than as a mistake.
 		SelfSignedHost: certHost(s.config.BindAddr),
 	}
@@ -544,7 +551,7 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 // session binds this transport's channels, counters and settings to the shared
 // loop. It is the whole of what is transport-specific about running a session.
 // Its context is the seated client's, so the session ends with the client that
-// opened it rather than with the generation — which now outlives its clients.
+// opened it rather than with the generation â€” which now outlives its clients.
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
 	if s.config.Mode == config.WSSMUX {

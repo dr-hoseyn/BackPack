@@ -199,6 +199,29 @@ throughput is not an optimization. For delay/loss tests, use the existing
 `BP_RESOURCE_NETEM` fixture only in a disposable network namespace: it changes
 the namespace's loopback MTU, offloads and qdiscs.
 
+### WSSMux admission under contention
+
+The balanced queue takes an ordered snapshot of ready carrier pointers under
+the mutex. It ranks the snapshot outside the mutex and revalidates the
+selection before handing the request to its carrier. Admission retains the
+TCP-pressure, recent-bulk and readiness ordering.
+
+The duplex stress workflow benchmarks concurrent admissions against the PR
+base. It reports queue and mutex wait p99, lock-hold p99, CPU, and TCP_INFO
+calls across 8, 32, 64 and 128 carriers.
+
+The independent duplex stress test keeps 128 WSSMux carriers open for
+30 minutes per case. It keeps eight verified bulk streams active in both
+directions, presents 40/120 ms target RTT concurrently, and runs four
+consecutive churn phases with 8, 16, 32 and 64 workers. The workflow pairs
+GOMAXPROCS 1, 2, 4 and 8 with 0% and 0.1% packet loss. It cuts one non-bulk
+carrier while traffic is active and records replacement carriers. Each
+case reports process CPU, CPU per GiB of verified payload, admission and
+sampled queue-lock percentiles, peak RSS/heap/goroutines/FDs, GC pauses,
+payload throughput and verified goodput by direction. CPU includes the
+two endpoints and the test harness. The fixture enables diagnostic tracing
+and lock sampling in these builds.
+
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the
@@ -234,10 +257,10 @@ To drain selected incoming carriers during planned maintenance, set
 path of a local operator-controlled file. List the established data-carrier
 peer addresses, including their source ports, one per line, as observed by the
 server. The WSS Mux debug log lists these peers when this setting is enabled.
-Write replacements atomically. The scheduler picks an unmarked available
-carrier first, preserves existing streams, and can still use a marked carrier
-if it is the only available choice. Clear the file to resume normal scheduling.
-This setting is optional and changes only stream admission.
+Write replacements atomically. The scheduler excludes marked carriers from new
+admissions and preserves existing streams. If every ready carrier is marked,
+requests wait for an eligible carrier or until the pairing deadline. Clear the
+file to resume normal scheduling.
 
 The opt-in `TestWSSMuxDedicatedLivePath` fixture supports
 `BP_WSSMUX_LIVE_COMPARE=1`. It verifies 40 fresh TCP echoes while a single

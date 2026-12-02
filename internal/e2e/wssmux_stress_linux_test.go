@@ -1,0 +1,589 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"runtime/pprof"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Set by the temporary Linux instrumentation build used in CI.
+var wssMuxStressLockTiming = func() func() int64 { return func() int64 { return -1 } }
+
+func TestWSSMuxBidirectionalStress(t *testing.T) {
+	if os.Getenv("BP_WSSMUX_STRESS") != "1" {
+		t.Skip("requires a disposable network namespace and netem")
+	}
+	if os.Getenv("BP_ASYMMETRIC_NETNS") != "1" {
+		t.Fatal("run the test in the dedicated workflow network namespace")
+	}
+	loss := os.Getenv("BP_WSSMUX_STRESS_LOSS")
+	if loss != "0%" && loss != "0.1%" {
+		t.Fatalf("invalid loss %q", loss)
+	}
+	duration := 30 * time.Minute
+	if value := os.Getenv("BP_WSSMUX_STRESS_DURATION"); value != "" {
+		var err error
+		duration, err = time.ParseDuration(value)
+		if err != nil || duration < 20*time.Second {
+			t.Fatalf("invalid duration %q", value)
+		}
+	}
+	const poolSize = 128
+	stop := make(chan struct{})
+	var stopping sync.Once
+	stopBulk := func() { stopping.Do(func() { close(stop) }) }
+	defer stopBulk()
+	var traffic [8]stressTraffic
+	for i := range traffic {
+		traffic[i].backendResult = make(chan error, 1)
+	}
+	backend := startStressBackend(t, stop, &traffic)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	const token = "wssmux-duplex-stress-fixture"
+	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend, token)
+	client := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
+	configureBoundedWSMux(server, client)
+	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
+	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
+	legacyLink := os.Getenv("BP_WSSMUX_STRESS_LATE_MTU") == "1"
+	if !legacyLink {
+		configureAsymmetricLink(t)
+	}
+	tun := runPair(t, server, client, entryPort, tunnelPort)
+	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	users := warmWANPool(t, tun, trace, poolSize)
+	var ports []int
+	for port := range users {
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+	victims := ports[poolSize/2:]
+	if legacyLink {
+		configureAsymmetricLink(t)
+	}
+	configureAsymmetricPath(t, tunnelPort, victims, "stress", "42")
+
+	var bulk sync.WaitGroup
+	var bulkPorts [len(traffic)]int
+	var bulkResults [len(traffic)]error
+	for i := range traffic {
+		port := ports[i*poolSize/len(traffic)]
+		bulkPorts[i] = port
+		conn := users[port]
+		bulk.Go(func() {
+			if err := startStressClient(conn, byte(i)); err != nil {
+				bulkResults[i] = fmt.Errorf("start: %w", err)
+				return
+			}
+			bulkResults[i] = runStressDuplex(conn, stop, 1, &traffic[i].down)
+		})
+	}
+	waitWSSMuxRecoveryCondition(t, 12*time.Second, "verified traffic in both directions on every bulk carrier", func() bool {
+		for i := range traffic {
+			if traffic[i].up.verified.Load() == 0 || traffic[i].down.verified.Load() == 0 {
+				return false
+			}
+		}
+		return true
+	})
+	var initialReceived, initialUp, initialDown int64
+	for i := range traffic {
+		initialReceived += traffic[i].up.received.Load() + traffic[i].down.received.Load()
+		initialUp += traffic[i].up.verified.Load()
+		initialDown += traffic[i].down.verified.Load()
+	}
+
+	var before unix.Rusage
+	var initialMem runtime.MemStats
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &before); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&initialMem)
+	sample := func() (int, int, uint64) {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Error(err)
+		}
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		return runtime.NumGoroutine(), len(fds), mem.HeapAlloc
+	}
+	peakG, peakFD, peakHeap := sample()
+	readLockP99 := wssMuxStressLockTiming()
+	start := time.Now()
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		watchStressBulk(t, traffic[:], bulkPorts[:], tunnelPort, entryPort, backend, stop)
+	}()
+	defer func() {
+		stopBulk()
+		<-watchDone
+	}()
+	cutPort := ports[1]
+	var failures []wanProbe
+	var count int
+	for phase, concurrency := range []int{8, 16, 32, 64} {
+		phaseEnd := start.Add(time.Duration(phase+1) * duration / 4)
+		done := make(chan struct{})
+		var churn sync.WaitGroup
+		results := make([][]wanProbe, concurrency)
+		counts := make([]int, concurrency)
+		for worker := range results {
+			churn.Go(func() {
+				for time.Now().Before(phaseEnd) {
+					request := fmt.Appendf(nil, "stress-%d-%d-%d", phase, worker, counts[worker])
+					p := runWANProbe(tun.Entry, request)
+					counts[worker]++
+					if p.err != nil {
+						results[worker] = append(results[worker], p)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			})
+		}
+		go func() { churn.Wait(); close(done) }()
+		if phase == 2 {
+			// Remove an idle long-lived carrier during churn. Bulk stays on
+			// its original eight carriers and must keep making progress.
+			asymmetricCommand(t, "ss", "-K", "sport", "=", strconv.Itoa(tunnelPort), "dport", "=", strconv.Itoa(cutPort))
+			if err := wssmuxRecoveryEcho(users[cutPort], []byte("cut-check")); err == nil {
+				t.Error("stream on the deliberately cut carrier survived")
+			}
+		}
+		tick := time.NewTicker(5 * time.Second)
+	phaseLoop:
+		for {
+			select {
+			case <-tick.C:
+				g, fd, heap := sample()
+				peakG, peakFD, peakHeap = max(peakG, g), max(peakFD, fd), max(peakHeap, heap)
+			case <-done:
+				break phaseLoop
+			}
+		}
+		tick.Stop()
+		phaseCount, phaseFailures := 0, 0
+		for i, result := range results {
+			failures = append(failures, result...)
+			phaseCount += counts[i]
+			phaseFailures += len(result)
+		}
+		count += phaseCount
+		t.Logf("STRESS_PHASE admissions=%d probes=%d failures=%d", concurrency, phaseCount, phaseFailures)
+		if phaseCount == 0 {
+			t.Errorf("no churn at concurrency %d", concurrency)
+		}
+	}
+	elapsed := time.Since(start)
+	var after unix.Rusage
+	var finalMem runtime.MemStats
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &after); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&finalMem)
+	lockP99 := readLockP99()
+	var up, down, received int64
+	for i := range traffic {
+		u, d := traffic[i].up.verified.Load(), traffic[i].down.verified.Load()
+		up, down = up+u, down+d
+		received += traffic[i].up.received.Load() + traffic[i].down.received.Load()
+	}
+	up, down, received = up-initialUp, down-initialDown, received-initialReceived
+	stopBulk()
+	<-watchDone
+	bulk.Wait()
+	joinStressBulk(t, traffic[:], bulkPorts[:], bulkResults[:])
+	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
+	goodput := up + down
+	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
+	if reconnects == 0 {
+		t.Error("no replacement carrier after the deliberate cut")
+	}
+	if len(samples) == 0 {
+		t.Error("no admission timing samples")
+	}
+	slices.Sort(samples)
+	t.Logf("WSSMUX_STRESS carriers=%d maxprocs=%d loss=%s duration_s=%.3f probes=%d failures=%d timeouts=%d reconnects=%d cpu_s=%.3f cpu_s_per_gib=%.3f admission_p50_us=%d admission_p95_us=%d admission_p99_us=%d lock_p99_ns=%d peak_goroutines=%d peak_fd=%d peak_heap_bytes=%d peak_rss_kib=%d gc_cycles=%d gc_pause_ns=%d throughput_mbps=%.3f goodput_mbps=%.3f upstream_goodput_mbps=%.3f downstream_goodput_mbps=%.3f",
+		poolSize, runtime.GOMAXPROCS(0), loss, elapsed.Seconds(), count, len(failures), reasons, reconnects, cpu, cpu/(float64(goodput)/(1<<30)),
+		stressPercentile(samples, 50), stressPercentile(samples, 95), stressPercentile(samples, 99), lockP99, peakG, peakFD, peakHeap, after.Maxrss,
+		finalMem.NumGC-initialMem.NumGC, finalMem.PauseTotalNs-initialMem.PauseTotalNs,
+		stressMbps(received, elapsed), stressMbps(goodput, elapsed), stressMbps(up, elapsed), stressMbps(down, elapsed))
+	for _, device := range []string{"bpnormal", "bpvictim0"} {
+		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", device))
+	}
+}
+
+type stressDirection struct {
+	received atomic.Int64
+	verified atomic.Int64
+	last     atomic.Int64
+	maxGap   atomic.Int64
+}
+
+type stressTraffic struct {
+	up, down      stressDirection
+	backendResult chan error
+}
+
+func joinStressBulk(t *testing.T, traffic []stressTraffic, ports []int, results []error) {
+	t.Helper()
+	done, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	for i, err := range results {
+		if err != nil {
+			t.Errorf("bulk worker %d carrier %d public endpoint: %v", i, ports[i], err)
+		}
+		select {
+		case err := <-traffic[i].backendResult:
+			if err != nil {
+				t.Errorf("bulk worker %d carrier %d backend endpoint: %v", i, ports[i], err)
+			}
+		case <-done.Done():
+			t.Errorf("bulk worker %d carrier %d did not finish its backend terminal exchange", i, ports[i])
+		}
+	}
+}
+
+var stressClock = time.Now()
+
+const stressProgressLimit = 5 * time.Second
+
+func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel, entry int, backend string, stop <-chan struct{}) {
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	var captured bool
+	var failed [8][2]bool
+	check := func() {
+		now := time.Since(stressClock)
+		for i := range traffic {
+			for j, direction := range []*stressDirection{&traffic[i].up, &traffic[i].down} {
+				gap := max(time.Duration(direction.maxGap.Load()), now-time.Duration(direction.last.Load()))
+				if gap >= 2*time.Second && !captured {
+					captured = true
+					t.Logf("STRESS_STALL worker=%d carrier=%d direction=%d gap=%s", i, ports[i], j, gap)
+					_, backendPort, _ := net.SplitHostPort(backend)
+					filter := fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%s or dport = :%s or sport = :%d or dport = :%d )",
+						ports[i], ports[i], backendPort, backendPort, entry, entry)
+					output, err := exec.Command("ss", "-tinm", filter).CombinedOutput()
+					fmt.Fprintf(os.Stderr, "STRESS_SOCKET tunnel=%d carrier=%d error=%v\n%s\n", tunnel, ports[i], err, output)
+					_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+				}
+				if gap >= stressProgressLimit && !failed[i][j] {
+					failed[i][j] = true
+					t.Errorf("bulk worker %d carrier %d direction %d stalled for %s", i, ports[i], j, gap)
+				}
+			}
+		}
+	}
+	for {
+		select {
+		case <-tick.C:
+			check()
+		case <-stop:
+			check()
+			for i := range traffic {
+				t.Logf("STRESS_BULK worker=%d carrier=%d up_bytes=%d down_bytes=%d up_max_gap_ms=%d down_max_gap_ms=%d",
+					i, ports[i], traffic[i].up.verified.Load(), traffic[i].down.verified.Load(),
+					time.Duration(traffic[i].up.maxGap.Load()).Milliseconds(), time.Duration(traffic[i].down.maxGap.Load()).Milliseconds())
+			}
+			return
+		}
+	}
+}
+
+func startStressBackend(t *testing.T, stop <-chan struct{}, traffic *[8]stressTraffic) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				// Closing on error wakes the public end and reports the failure there.
+				_ = serveStressConnection(conn, stop, traffic)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+const stressBulkReady = 0xff
+
+func startStressClient(conn net.Conn, worker byte) error {
+	if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := conn.Write([]byte{0, worker}); err != nil {
+		return err
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply[0] != stressBulkReady {
+		return fmt.Errorf("bulk mode was not acknowledged: received %x", reply[0])
+	}
+	return nil
+}
+
+func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stressTraffic) error {
+	var command [1]byte
+	if _, err := io.ReadFull(conn, command[:]); err != nil {
+		return err
+	}
+	if command[0] == wanWarmupPayload[0] {
+		// Carrier identification uses one echo on the connection retained
+		// for the eventual duplex test.
+		warmup := make([]byte, len(wanWarmupPayload))
+		warmup[0] = command[0]
+		if _, err := io.ReadFull(conn, warmup[1:]); err != nil {
+			return err
+		}
+		if string(warmup) != wanWarmupPayload {
+			return fmt.Errorf("invalid warmup payload")
+		}
+		if _, err := conn.Write(warmup); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(conn, command[:]); err != nil {
+			return err
+		}
+	}
+	if command[0] != 0 {
+		if _, err := conn.Write(command[:]); err != nil {
+			return err
+		}
+		_, err := io.Copy(conn, conn)
+		return err
+	}
+	if _, err := io.ReadFull(conn, command[:]); err != nil {
+		return err
+	}
+	if int(command[0]) >= len(traffic) {
+		return fmt.Errorf("invalid bulk worker %d", command[0])
+	}
+	if _, err := conn.Write([]byte{stressBulkReady}); err != nil {
+		return err
+	}
+	worker := &traffic[command[0]]
+	err := runStressDuplex(conn, stop, 2, &worker.up)
+	if worker.backendResult != nil {
+		worker.backendResult <- err
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "WSSMUX_STRESS_BACKEND worker=%d error=%q\n", command[0], err)
+	}
+	return err
+}
+
+func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
+	client, backend := net.Pipe()
+	defer client.Close()
+	defer backend.Close()
+	var traffic [8]stressTraffic
+	stop := make(chan struct{})
+	var stopping sync.Once
+	stopBulk := func() { stopping.Do(func() { close(stop) }) }
+	defer stopBulk()
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- serveStressConnection(backend, stop, &traffic) }()
+	if err := wssmuxRecoveryEcho(client, []byte(wanWarmupPayload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := startStressClient(client, 0); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- runStressDuplex(client, stop, 1, &traffic[0].down) }()
+	waitWSSMuxRecoveryCondition(t, time.Second, "duplex block verification", func() bool {
+		return traffic[0].up.verified.Load() != 0 && traffic[0].down.verified.Load() != 0
+	})
+	stopBulk()
+	if err := errors.Join(<-result, <-serverDone); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, received *stressDirection) error {
+	const block = 16 << 10
+	const bitsPerSecond = 30_000_000
+	result := make(chan error, 1)
+	write := func() error {
+		payload := bytes.Repeat([]byte{marker}, block)
+		ticker := time.NewTicker(block * 8 * time.Second / bitsPerSecond)
+		defer ticker.Stop()
+		for i := uint64(0); ; i++ {
+			if err := conn.SetWriteDeadline(time.Now().Add(8 * time.Second)); err != nil {
+				return err
+			}
+			select {
+			case <-stop:
+				var terminal [9]byte
+				binary.LittleEndian.PutUint64(terminal[1:], i)
+				_, err := conn.Write(terminal[:])
+				return err
+			case <-ticker.C:
+				binary.LittleEndian.PutUint64(payload[1:], i)
+				n, err := conn.Write(payload)
+				if err != nil {
+					return fmt.Errorf("write bulk block %d: %w", i, err)
+				}
+				if n != len(payload) {
+					return io.ErrShortWrite
+				}
+			}
+		}
+	}
+	go func() {
+		err := write()
+		if err != nil {
+			_ = conn.Close()
+		}
+		result <- err
+	}()
+	data := make([]byte, block)
+	want := bytes.Repeat([]byte{3 - marker}, block)
+	var readErr error
+	for i := uint64(0); ; i++ {
+		if readErr = conn.SetReadDeadline(time.Now().Add(8 * time.Second)); readErr != nil {
+			break
+		}
+		if _, readErr = io.ReadFull(conn, data[:1]); readErr != nil {
+			readErr = fmt.Errorf("read bulk header %d: %w", i, readErr)
+			break
+		}
+		if data[0] == 0 {
+			select {
+			case <-stop:
+				if _, readErr = io.ReadFull(conn, data[1:9]); readErr == nil && binary.LittleEndian.Uint64(data[1:9]) != i {
+					readErr = fmt.Errorf("bulk terminal sequence does not match %d received blocks", i)
+				}
+			default:
+				readErr = fmt.Errorf("bulk stream ended during the workload at block %d", i)
+			}
+			break
+		}
+		n, err := io.ReadFull(conn, data[1:])
+		received.received.Add(int64(1 + n))
+		if err != nil {
+			readErr = fmt.Errorf("read bulk payload %d: %w", i, err)
+			break
+		}
+		binary.LittleEndian.PutUint64(want[1:], i)
+		if !bytes.Equal(data, want) {
+			readErr = fmt.Errorf("payload mismatch at block %d", i)
+			break
+		}
+		received.verified.Add(block)
+		now := int64(time.Since(stressClock))
+		if previous := received.last.Swap(now); previous != 0 {
+			received.maxGap.Store(max(received.maxGap.Load(), now-previous))
+		}
+	}
+	if readErr != nil {
+		_ = conn.Close()
+	}
+	return errors.Join(readErr, <-result)
+}
+
+func stressMbps(bytes int64, duration time.Duration) float64 {
+	return float64(bytes) * 8 / duration.Seconds() / 1e6
+}
+
+func stressPercentile(sorted []int64, percent int) int64 {
+	if len(sorted) == 0 {
+		return -1
+	}
+	return sorted[(len(sorted)*percent+99)/100-1]
+}
+
+func readStressTrace(t *testing.T, path string, start time.Time, initial map[int]net.Conn, failures []wanProbe) ([]int64, int, int) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	events := make(map[int][]wanStage)
+	for _, failure := range failures {
+		events[failure.port] = nil
+	}
+	seen := make(map[int]bool)
+	var samples []int64
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "WSSMUX_STRESS_BACKEND ") {
+			t.Log(line)
+			continue
+		}
+		if peer, ok := strings.CutPrefix(line, "WSSMUX_CARRIER peer="); ok {
+			_, raw, err := net.SplitHostPort(peer)
+			port, _ := strconv.Atoi(raw)
+			if err == nil && port > 0 && initial[port] == nil {
+				seen[port] = true
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, "WSSMUX_STAGE ") {
+			continue
+		}
+		e := parseWANStage(t, line)
+		if e.accepted < start.UnixMicro() {
+			continue
+		}
+		if e.name == "selected" {
+			samples = append(samples, e.at-e.accepted)
+		}
+		if _, wanted := events[e.source]; wanted {
+			events[e.source] = append(events[e.source], e)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	timeoutCount := 0
+	byCarrier := make(map[int]int)
+	byReason := make(map[string]int)
+	for _, p := range failures {
+		stage := matchWANStage(p, events[p.port])
+		var timeout net.Error
+		if errors.As(p.err, &timeout) && timeout.Timeout() {
+			timeoutCount++
+			byCarrier[stage.carrier]++
+			byReason[wanTimeoutReason(p, stage, false)]++
+		} else if !errors.Is(p.err, io.EOF) {
+			t.Logf("stress probe error source=%d carrier=%d: %v", p.port, stage.carrier, p.err)
+		}
+	}
+	t.Logf("STRESS_TIMEOUTS reasons=%v carriers=%v", byReason, byCarrier)
+	return samples, len(seen), timeoutCount
+}

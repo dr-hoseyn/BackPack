@@ -1,0 +1,125 @@
+name: WSSMux admission and duplex stress
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/wssmux-duplex-stress.yml'
+      - '.github/scripts/instrument-wssmux-scheduler.py'
+      - 'internal/e2e/wssmux_*_linux_test.go'
+      - 'internal/server/transport/mux_local_queue.go'
+      - 'internal/server/transport/muxsession.go'
+      - 'internal/server/transport/wsmux*.go'
+permissions:
+  contents: read
+jobs:
+  scheduler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run transport regressions
+        run: |
+          go test ./internal/utils/network ./internal/server/transport ./internal/client/transport -count=1 -timeout=5m
+          go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1 -timeout=4m
+          go test ./internal/e2e -run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -count=3 -timeout=2m
+      - name: Measure concurrent admission on real TCP sockets
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || 'refs/remotes/origin/main' }}
+        run: |
+          set -euo pipefail
+          fixture=internal/server/transport/wsmux_scheduler_benchmark_linux_test.go
+          for revision in baseline candidate; do
+            ref=HEAD
+            if [[ "$revision" == baseline ]]; then ref="$BASE_REF"; fi
+            tree="$RUNNER_TEMP/scheduler-$revision"
+            git worktree add --detach "$tree" "$ref"
+            cp "$fixture" "$tree/$fixture"
+            python3 .github/scripts/instrument-wssmux-scheduler.py "$tree"
+            (cd "$tree" && go test -c -o "$RUNNER_TEMP/scheduler-$revision.test" ./internal/server/transport)
+          done
+          for pair in 1 2 3; do
+            order="baseline candidate"
+            if (( pair % 2 == 0 )); then order="candidate baseline"; fi
+            for revision in $order; do
+              "$RUNNER_TEMP/scheduler-$revision.test" -test.run '^$' -test.bench '^BenchmarkWSMuxAdmission$' \
+                -test.benchmem -test.benchtime=500ms -test.cpu=1,2,4,8 \
+                | tee "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: scheduler-benchmarks
+          path: ${{ runner.temp }}/scheduler-*.txt
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      matrix:
+        maxprocs: [1, 2, 4, 8]
+        loss: ['0%', '0.1%']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build stress fixture with lock timing
+        id: stress-build
+        run: |
+          python3 .github/scripts/instrument-wssmux-scheduler.py . --stress
+          go test -c -o "$RUNNER_TEMP/wssmux-stress" ./internal/e2e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 ethtool
+          sudo modprobe ifb
+      - name: Verify the fixture under duplex load before the sustained run
+        env:
+          MAXPROCS: ${{ matrix.maxprocs }}
+          LOSS: ${{ matrix.loss }}
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/wssmux-stress" -test.run '^TestWSSMuxStressBackendUpgradesWarmConnection$' -test.v
+          sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+            BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="$LOSS" \
+            BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-smoke.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
+            | tee "$RUNNER_TEMP/stress-smoke.txt"
+      - name: Record a late-MTU control with identical duplex traffic
+        if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
+        env:
+          MAXPROCS: ${{ matrix.maxprocs }}
+          LOSS: ${{ matrix.loss }}
+        run: |
+          set +e
+          sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+            BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="$LOSS" BP_WSSMUX_STRESS_LATE_MTU=1 \
+            BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-late-mtu.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
+            | tee "$RUNNER_TEMP/stress-late-mtu.txt"
+          printf 'Late-MTU control exit: %s\n' "${PIPESTATUS[0]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run 30 minutes of duplex bulk and admission churn
+        if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
+        env:
+          MAXPROCS: ${{ matrix.maxprocs }}
+          LOSS: ${{ matrix.loss }}
+        run: |
+          set -o pipefail
+          sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+            BP_WSSMUX_STRESS_LOSS="$LOSS" BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress.trace" \
+            BIN="$RUNNER_TEMP/wssmux-stress" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 35m' \
+            | tee "$RUNNER_TEMP/stress.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-stress-procs-${{ matrix.maxprocs }}-loss-${{ matrix.loss }}
+          path: |
+            ${{ runner.temp }}/stress.txt
+            ${{ runner.temp }}/stress.trace
+            ${{ runner.temp }}/stress-smoke.*
+            ${{ runner.temp }}/stress-late-mtu.*

@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"strings"
@@ -33,7 +34,7 @@ func (d *wsMuxDrain) forPeer(remote string) func() bool {
 	}
 }
 
-func (d *wsMuxDrain) watch(ctx context.Context, path string, log *logrus.Logger) {
+func (d *wsMuxDrain) watch(ctx context.Context, path string, log *logrus.Logger, q *muxLocalQueue) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -41,43 +42,62 @@ func (d *wsMuxDrain) watch(ctx context.Context, path string, log *logrus.Logger)
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			d.reload(path, log)
+			peers, ok := readWSMuxDrain(path, log)
+			if !ok {
+				continue
+			}
+			// The watcher is the only writer after initialization.
+			// Compare operator data before taking the admission lock.
+			previous := d.peers.Load()
+			if (previous == nil && peers == nil) || (previous != nil && peers != nil && maps.Equal(*previous, peers)) {
+				continue
+			}
+			q.applyDrain(func() { d.store(peers) })
 		}
 	}
 }
 
-func (d *wsMuxDrain) reload(path string, log *logrus.Logger) {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+// A nil map means the marker is absent. Apply the result under the same queue
+// lock as pop so the change has a defined order relative to assignments.
+func (d *wsMuxDrain) store(peers map[netip.AddrPort]struct{}) {
+	if peers == nil {
 		d.peers.Store(nil)
 		return
 	}
+	d.peers.Store(&peers)
+}
+
+func readWSMuxDrain(path string, log *logrus.Logger) (map[netip.AddrPort]struct{}, bool) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return nil, true
+	}
 	if err != nil {
 		log.Debugf("read WSSMux drain peers: %v", err)
-		return
+		return nil, false
 	}
 	if !info.Mode().IsRegular() {
-		return
+		return nil, false
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return
+		return nil, false
 	}
 	defer file.Close()
 	const maxSize = 16 << 10
 	body, err := io.ReadAll(io.LimitReader(file, maxSize+1))
 	if err != nil || len(body) > maxSize {
 		log.Debug("invalid WSSMux drain peers file")
-		return
+		return nil, false
 	}
 	peers := make(map[netip.AddrPort]struct{})
 	for _, addr := range strings.Fields(string(body)) {
 		peer, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			log.Debugf("invalid WSSMux drain peer: %q", addr)
-			return
+			return nil, false
 		}
 		peers[peer] = struct{}{}
 	}
-	d.peers.Store(&peers)
+	return peers, true
 }
