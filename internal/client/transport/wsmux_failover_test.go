@@ -137,8 +137,8 @@ func TestWSMuxRouteCooldownExpiresAndIgnoresAnOlderFailure(t *testing.T) {
 	}
 }
 
-func TestWSSMuxControlFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
-	// TCP connects but the primary never replies to the TLS ClientHello.
+func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
+	// TCP connects on the first two routes, but neither answers the TLS ClientHello.
 	primary, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestWSSMuxControlFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testi
 	const token = "failover-test-token"
 	upgrader := websocket.Upgrader{}
 	backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/channel" {
+		if r.URL.Path != "/channel" && !strings.HasPrefix(r.URL.Path, "/tunnel/") {
 			http.NotFound(w, r)
 			return
 		}
@@ -170,35 +170,65 @@ func TestWSSMuxControlFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testi
 	}))
 	defer backup.Close()
 
-	backupAddr := backup.Listener.Addr().String()
-	endpoints := network.NewEndpoints(primary.Addr().String(), second.Addr().String(), backupAddr)
-	client := &WsMuxTransport{
-		config: &WsMuxConfig{
-			Endpoints:   endpoints,
-			Token:       token,
-			Mode:        config.WSSMUX,
-			DialTimeOut: 500 * time.Millisecond,
-		},
-	}
-	client.logger = logrus.New()
+	const dialBudget = 500 * time.Millisecond
+	// Allow for scheduler delays and cleanup after a dial finishes.
+	const maxElapsed = dialBudget + 40*time.Millisecond
 
-	// Two stalled attempts must leave budget for the healthy third route.
-	// A parent deadline longer than the round keeps the budgets distinct.
-	ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	conn, err := client.dialControl(ctx)
-	if err != nil {
-		t.Fatal(err)
+	backupAddr := backup.Listener.Addr().String()
+	primaryAddr := primary.Addr().String()
+	newClient := func() *WsMuxTransport {
+		client := &WsMuxTransport{
+			config: &WsMuxConfig{
+				Endpoints:   network.NewEndpoints(primaryAddr, second.Addr().String(), backupAddr),
+				Token:       token,
+				Mode:        config.WSSMUX,
+				DialTimeOut: dialBudget,
+			},
+		}
+		client.logger = logrus.New()
+		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
+		return client
 	}
-	defer conn.Close()
-	t.Logf("authenticated fallback established in %v", time.Since(start))
-	if got := conn.RemoteAddr().String(); got != backupAddr {
-		t.Fatalf("control connected to %s, want %s", got, backupAddr)
-	}
-	if got := endpoints.Next(); got != backupAddr {
-		t.Fatalf("data pool would dial %s, want %s", got, backupAddr)
-	}
+
+	t.Run("control", func(t *testing.T) {
+		client := newClient()
+		start := time.Now()
+		conn, err := client.dialControl(t.Context())
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if elapsed > maxElapsed {
+			t.Errorf("control dial took %v, want at most %v", elapsed, maxElapsed)
+		}
+		if got := conn.RemoteAddr().String(); got != backupAddr {
+			t.Fatalf("control connected to %s, want %s", got, backupAddr)
+		}
+		if got := client.config.Endpoints.Next(); got != backupAddr {
+			t.Fatalf("data pool would dial %s, want %s", got, backupAddr)
+		}
+	})
+
+	t.Run("data", func(t *testing.T) {
+		client := newClient()
+		start := time.Now()
+		conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{PoolSize: 2})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if elapsed > maxElapsed {
+			t.Errorf("data dial took %v, want at most %v", elapsed, maxElapsed)
+		}
+		if got := conn.RemoteAddr().String(); got != backupAddr {
+			t.Fatalf("data connected to %s, want %s", got, backupAddr)
+		}
+		if got := client.config.Endpoints.Current(); got != primaryAddr {
+			t.Fatalf("control preference is %s, want %s", got, primaryAddr)
+		}
+	})
 }
 
 func TestWSSMuxOrdinaryDataFallbackKeepsControlOnPrimary(t *testing.T) {
