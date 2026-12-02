@@ -1,5 +1,6 @@
 name: WSSMux asymmetric carrier benchmark
 on:
+  workflow_dispatch:
   push:
     branches: [codex/wssmux-asymmetric-bench]
 permissions:
@@ -107,19 +108,25 @@ jobs:
           go test ./internal/utils/network ./internal/server/transport ./internal/client/transport -count=1 -timeout=5m
           go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1 -timeout=4m
           go test ./internal/e2e -run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -count=3 -timeout=2m
-      - name: Measure lock hold, TCP_INFO calls and CPU with real sockets
+      - name: Measure concurrent admission on real TCP sockets
         run: |
           set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/scheduler-main" 5d3b977058ccab312314e757e63f15af2f55a219
           fixture=internal/server/transport/wsmux_rtt_benchmark_linux_test.go
-          sed '/waiter[.]rtt = rtt/d' "$fixture" > "$RUNNER_TEMP/scheduler-main/$fixture"
+          for revision in previous candidate; do
+            ref=HEAD
+            if [[ "$revision" == previous ]]; then ref=8fc72b8dfcf7177fd4968efdfe9cf240f3cf2762; fi
+            tree="$RUNNER_TEMP/scheduler-$revision"
+            git worktree add --detach "$tree" "$ref"
+            cp "$fixture" "$tree/$fixture"
+            python3 .github/scripts/instrument-wssmux-scheduler.py "$tree"
+            (cd "$tree" && go test -c -o "$RUNNER_TEMP/scheduler-$revision.test" ./internal/server/transport)
+          done
           for pair in 1 2 3; do
-            order="main candidate"
-            if (( pair % 2 == 0 )); then order="candidate main"; fi
+            order="previous candidate"
+            if (( pair % 2 == 0 )); then order="candidate previous"; fi
             for revision in $order; do
-              tree="$GITHUB_WORKSPACE"
-              if [[ "$revision" == main ]]; then tree="$RUNNER_TEMP/scheduler-main"; fi
-              (cd "$tree" && go test ./internal/server/transport -run '^$' -bench '^BenchmarkWSMuxRTTLock$' -benchmem -benchtime=300ms -cpu=1) \
+              "$RUNNER_TEMP/scheduler-$revision.test" -test.run '^$' -test.bench '^BenchmarkWSMuxAdmission$' \
+                -test.benchmem -test.benchtime=500ms -test.cpu=1,2,4,8 \
                 | tee "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
             done
           done
@@ -128,3 +135,62 @@ jobs:
         with:
           name: scheduler-benchmarks
           path: ${{ runner.temp }}/scheduler-*.txt
+  wan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [42, 43, 44]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build all three revisions with the same WAN fixture
+        run: |
+          set -euo pipefail
+          fixture=internal/e2e/wssmux_asymmetric_linux_test.go
+          go test -c -o "$RUNNER_TEMP/wan-c" ./internal/e2e
+          git worktree add --detach "$RUNNER_TEMP/wan-tree-a" 5d3b977058ccab312314e757e63f15af2f55a219
+          git worktree add --detach "$RUNNER_TEMP/wan-tree-b" 8fc72b8dfcf7177fd4968efdfe9cf240f3cf2762
+          for revision in a b; do
+            tree="$RUNNER_TEMP/wan-tree-$revision"
+            cp "$fixture" internal/e2e/wssmux_carrier_recovery_test.go "$tree/internal/e2e/"
+            (cd "$tree" && go test -c -o "$RUNNER_TEMP/wan-$revision" ./internal/e2e)
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 ethtool
+          sudo modprobe ifb
+      - name: Run matched WAN emulation and sustained bulk
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          set -euo pipefail
+          case "$SEED" in
+            42) order="a b c" ;;
+            43) order="b c a" ;;
+            44) order="c a b" ;;
+          esac
+          failed=0
+          for scenario in wan-equal wan-asymmetric; do
+            for revision in $order; do
+              file="$RUNNER_TEMP/$scenario-$revision.txt"
+              sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
+                BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" BIN="$RUNNER_TEMP/wan-$revision" \
+                unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
+                | tee "$file" || failed=1
+              printf '%s ' "$revision" >> "$GITHUB_STEP_SUMMARY"
+              grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY" || failed=1
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wan-${{ matrix.seed }}
+          path: |
+            ${{ runner.temp }}/wan-*.txt
+            ${{ runner.temp }}/wan-*.trace

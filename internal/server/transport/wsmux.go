@@ -183,7 +183,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
 			drain = &wsMuxDrain{}
 			drain.reload(path, s.logger)
-			go drain.watch(ctx, path, s.logger)
+			go drain.watch(ctx, path, s.logger, queue)
 		}
 	}
 	var slots chan struct{}

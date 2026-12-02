@@ -199,6 +199,49 @@ throughput is not an optimization. For delay/loss tests, use the existing
 `BP_RESOURCE_NETEM` fixture only in a disposable network namespace: it changes
 the namespace's loopback MTU, offloads and qdiscs.
 
+## Carrier selection and cost
+
+WSS Mux retains FIFO within each local request class. A configured interactive
+port gets up to three consecutive admissions while an ordinary request is
+waiting. The scheduler first looks for a ready, quiet carrier in the chosen
+class and falls back to the shared pressure and readiness order.
+
+The shared scheduler prefers lower TCP send pressure, then less recent bulk
+activity, then the earliest ready carrier. A WSS Mux carrier can displace that
+choice when its usable RTT is at least 25 ms and 25% lower and its send pressure
+is no higher. Equal challenger RTTs are resolved by pressure, bulk activity and
+readiness. Missing or expired RTT estimates leave the normal ordering in place.
+On Linux, on-demand TCP_INFO observations are spaced at least 50 ms apart per
+carrier. The scheduler uses smoothed estimates, requires two observations to
+confirm a change beyond the deadband, and expires estimates after five seconds.
+
+A selection copies ready carrier pointers in order under the queue mutex.
+One caller ranks that snapshot outside the mutex, including any TCP_INFO calls,
+while other callers can enqueue and update carrier readiness. The scheduler
+checks the readiness version, request class and selected carrier before waking
+the opener. The opener checks closed and draining state again before taking
+the request. The snapshot takes linear work and space in the ready pool size.
+Its storage is reused, and a readiness change during ranking can require
+another pass. A slow sample still delays the current selection. The scheduler
+steers new streams and leaves active streams on their original carrier.
+
+The asymmetric benchmark workflow records three paired scheduler runs across
+8, 32, 64 and 128 real TCP sockets with eight admission goroutines and
+GOMAXPROCS 1, 2, 4 and 8. The scheduler fixture supplies controlled RTT values
+while using the actual TCP_INFO pressure sampler. Reports include admission
+and mutex wait p99, lock-hold p99, process CPU, TCP_INFO calls, allocation and
+GC activity. The measurement mutex runs in the benchmark builds only.
+
+The workflow also compares the pre-RTT baseline, the previous PR revision and
+the updated Scheduler against equal and asymmetric emulated WAN paths. It
+runs three matched seeds with rotation of revision order, eight persistent
+bulk workers and eight short-probe workers. It reports first-reply p50, p95
+and p99, verified bulk goodput and process CPU seconds per GiB of verified
+one-direction payload. The per-path shaper is set to 500 Mbit/s. Goodput is
+measured independently. Both endpoints and the test harness share one Linux
+runner, so CPU includes all three. The fixture emulates path delay and shaping
+locally. Hosted-runner results depend on CPU capacity and host scheduling.
+
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the
@@ -234,9 +277,10 @@ To drain selected incoming carriers during planned maintenance, set
 path of a local operator-controlled file. List the established data-carrier
 peer addresses, including their source ports, one per line, as observed by the
 server. The WSS Mux debug log lists these peers when this setting is enabled.
-Write replacements atomically. The scheduler picks an unmarked available
-carrier first, preserves existing streams, and can still use a marked carrier
-if it is the only available choice. Clear the file to resume normal scheduling.
+Write replacements atomically. The scheduler excludes marked carriers from new
+admissions and preserves existing streams. If every ready carrier is marked,
+requests remain pending until an eligible carrier becomes ready or their
+pairing deadline expires. Clear the file to resume normal scheduling.
 This setting is optional and changes only stream admission.
 
 The opt-in `TestWSSMuxDedicatedLivePath` fixture supports

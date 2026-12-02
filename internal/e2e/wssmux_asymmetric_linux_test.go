@@ -91,6 +91,11 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 			path.delay = "40ms"
 		case "rtt100":
 			path.delay = "50ms"
+		case "wan-equal", "wan-asymmetric":
+			paths[0].rate, path.rate = "500mbit", "500mbit"
+			if scenario == "wan-asymmetric" {
+				path.delay = "60ms"
+			}
 		case "rtt200", "steady32", "steady64", "steady128", "soak64":
 			path.delay = "100ms"
 		case "jitter":
@@ -112,7 +117,11 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 		if path.jitter != "" {
 			args = append(args, path.jitter)
 		}
-		args = append(args, "loss", path.loss, "rate", path.rate, "limit", "1000", "seed", seed)
+		limit := "1000"
+		if path.rate == "500mbit" {
+			limit = "8192"
+		}
+		args = append(args, "loss", path.loss, "rate", path.rate, "limit", limit, "seed", seed)
 		asymmetricCommand(t, "tc", args...)
 		for _, direction := range []string{"dport", "sport"} {
 			asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
@@ -127,7 +136,6 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	const (
 		minimumProbes         = 400
-		probeWorkersCount     = 4
 		expectedProbeFailures = 0
 		expectedBulkFailures  = 0
 	)
@@ -146,7 +154,11 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	server.MuxVersion, client.MuxVersion = 2, 2
 	poolSize := 8
 	var probeDuration time.Duration
+	probeWorkersCount := 4
+	wan := scenario == "wan-equal" || scenario == "wan-asymmetric"
 	switch scenario {
+	case "wan-equal", "wan-asymmetric":
+		probeDuration, probeWorkersCount = 30*time.Second, 8
 	case "queue":
 		// In the first run the same probe quota lasted 25–28 seconds on
 		// main and about 8 seconds on the candidate. Keep the measurement
@@ -268,6 +280,10 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		bulkWorkers.Go(func() {
 			result := bulkResult{port: port}
 			defer func() { bulkResults <- result }()
+			if wan {
+				result.exchanges, result.err = runAsymmetricBulk(conn, stop, payload, &bulkBytes)
+				return
+			}
 			for {
 				select {
 				case <-stop:
@@ -292,7 +308,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		err   error
 		at    time.Time
 	}
-	var results [probeWorkersCount][]probe
+	results := make([][]probe, probeWorkersCount)
 	probeEnd := time.Now().Add(probeDuration)
 	var probeWorkers sync.WaitGroup
 	for worker := range results {
@@ -445,4 +461,63 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 			t.Fatalf("unexpected replacement carrier %d", carrier)
 		}
 	}
+}
+
+// Keep a bounded window in flight over each WAN-like path. Reading and
+// writing independently avoids stop-and-wait throughput limits.
+func runAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte, total *atomic.Int64) (int, error) {
+	outstanding := make(chan struct{}, 64)
+	credits := make(chan struct{}, cap(outstanding))
+	written := make(chan error, 1)
+	go func() {
+		defer close(outstanding)
+		for {
+			select {
+			case <-stop:
+				written <- nil
+				return
+			default:
+			}
+			select {
+			case <-stop:
+				written <- nil
+				return
+			case credits <- struct{}{}:
+			}
+			outstanding <- struct{}{}
+			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				written <- err
+				return
+			}
+			if _, err := conn.Write(payload); err != nil {
+				written <- err
+				return
+			}
+		}
+	}()
+	reply := make([]byte, len(payload))
+	var exchanges int
+	for range outstanding {
+		err := conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err == nil {
+			_, err = io.ReadFull(conn, reply)
+		}
+		if err == nil && !bytes.Equal(reply, payload) {
+			err = fmt.Errorf("bulk echo mismatch")
+		}
+		if err != nil {
+			conn.Close()
+			// Return credits while waiting for the writer to observe closure.
+			<-credits
+			for range outstanding {
+				<-credits
+			}
+			<-written
+			return exchanges, err
+		}
+		exchanges++
+		total.Add(int64(len(payload)))
+		<-credits
+	}
+	return exchanges, <-written
 }
