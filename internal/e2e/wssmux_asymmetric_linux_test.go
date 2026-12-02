@@ -171,6 +171,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		close(pathDiagnostics)
 	}
 	var bulkAtStart int64
+	legacyTraceStart := traceStart
 	if settled {
 		// Give the scheduler normal admission traffic while TCP RTT and bulk
 		// delivery settle. The original WAN scenario still tests the transition.
@@ -191,6 +192,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		}
 		warm.Wait()
 		t.Logf("WAN_SETTLING probes=%d failures=%d", total.Load(), failed.Load())
+		// Older main traces have no acceptance time. Take a record
+		// watermark after the settling probes have finished for that arm.
+		legacyTraceStart = len(readAsymmetricAdmissions(t, trace.Name()))
 		started, bulkAtStart = time.Now(), bulkBytes.Load()
 		if err := unix.Getrusage(unix.RUSAGE_SELF, &before); err != nil {
 			t.Fatal(err)
@@ -251,8 +255,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	records := readAsymmetricAdmissions(t, trace.Name())
 	bySource := make(map[int][]asymmetricAdmission)
-	for _, a := range records[traceStart:] {
-		if settled && a.accepted < started.UnixMicro()-999 {
+	for offset, a := range records[traceStart:] {
+		if settled && ((a.accepted == 0 && traceStart+offset < legacyTraceStart) ||
+			(a.accepted != 0 && a.accepted < started.UnixMicro()-999)) {
 			continue
 		}
 		bySource[a.source] = append(bySource[a.source], a)
