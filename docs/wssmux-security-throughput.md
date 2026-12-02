@@ -230,6 +230,11 @@ payload throughput and verified goodput by direction. CPU includes the
 two endpoints and the test harness. The fixture enables diagnostic tracing
 and lock sampling in these builds.
 
+The WAN fixture matches both TCP ports before redirecting an impaired carrier
+to netem. Local application sockets can share a carrier's numeric source
+port on a different connection. The fixture smoke test verifies that those
+sockets bypass the impaired qdisc.
+
 ### Experimental WSSMux RTT preference
 
 Set `BP_WSSMUX_RTT_PREFERENCE=1` on a Linux WSSMux server to try RTT-aware

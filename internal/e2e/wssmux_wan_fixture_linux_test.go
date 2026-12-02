@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -171,10 +172,11 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 	t.Helper()
 	type pathConfig struct {
 		device, priority, delay, rate, loss string
-		ports                               []int
+		peers                               []int
 		jitter                              string
 	}
-	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", ports: []int{tunnel}}
+	// Peer port zero matches every connection to the tunnel listener.
+	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", peers: []int{0}}
 	wan := scenario == "wan-equal" || scenario == "wan-asymmetric" || scenario == "wan-asymmetric-steady"
 	if wan {
 		normal.delay, normal.rate = "5ms", "500mbit"
@@ -190,14 +192,14 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 	}
 	for i, victim := range victims {
 		path := normal
-		path.device, path.priority, path.ports = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), []int{victim}
+		path.device, path.priority, path.peers = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), []int{victim}
 		switch scenario {
 		case "baseline":
 		case "stress":
 			if i != 0 {
 				continue
 			}
-			path.delay, path.ports = "60ms", victims
+			path.delay, path.peers = "60ms", victims
 		case "loss":
 			path.loss = "1%"
 		case "loss-high":
@@ -238,13 +240,69 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 		}
 		args = append(args, "loss", path.loss, "rate", path.rate, "limit", limit, "seed", seed)
 		asymmetricCommand(t, "tc", args...)
-		for _, port := range path.ports {
-			for _, direction := range []string{"dport", "sport"} {
-				asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
-					"match", "ip", "protocol", "6", "0xff", "match", "ip", direction, strconv.Itoa(port), "0xffff",
-					"action", "mirred", "egress", "redirect", "dev", path.device)
+		for _, peer := range path.peers {
+			for _, direction := range [][2]string{{"sport", "dport"}, {"dport", "sport"}} {
+				filter := []string{"filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
+					"match", "ip", "protocol", "6", "0xff", "match", "ip", direction[0], strconv.Itoa(tunnel), "0xffff"}
+				if peer != 0 {
+					// Loopback application sockets may reuse the same
+					// ephemeral port as a carrier on a different tuple.
+					filter = append(filter, "match", "ip", direction[1], strconv.Itoa(peer), "0xffff")
+				}
+				asymmetricCommand(t, "tc", append(filter, "action", "mirred", "egress", "redirect", "dev", path.device)...)
 			}
 		}
+	}
+}
+
+func TestWSSMuxWANImpairmentScopesPeerPortToTunnel(t *testing.T) {
+	if os.Getenv("BP_ASYMMETRIC_NETNS") != "1" {
+		t.Skip("requires a disposable network namespace and netem")
+	}
+	configureAsymmetricLink(t)
+	tunnel, application := startEchoBackend(t), startEchoBackend(t)
+	tunnelPort := tunnel.listener.Addr().(*net.TCPAddr).Port
+	dialer := net.Dialer{Timeout: 2 * time.Second, LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}
+	local, err := dialer.Dial("tcp4", application.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	peerPort := local.LocalAddr().(*net.TCPAddr).Port
+	configureAsymmetricPath(t, tunnelPort, []int{peerPort}, "rtt100", "42")
+	packets := func() uint64 {
+		var stats []struct {
+			Kind    string `json:"kind"`
+			Packets uint64 `json:"packets"`
+		}
+		output := asymmetricCommand(t, "tc", "-j", "-s", "qdisc", "show", "dev", "bpvictim0")
+		if err := json.Unmarshal([]byte(output), &stats); err != nil {
+			t.Fatalf("read netem counters: %v", err)
+		}
+		if len(stats) != 1 || stats[0].Kind != "netem" {
+			t.Fatalf("unexpected victim qdisc: %s", output)
+		}
+		return stats[0].Packets
+	}
+	before := packets()
+	if err := wssmuxRecoveryEcho(local, []byte("application socket")); err != nil {
+		t.Fatal(err)
+	}
+	if after := packets(); after != before {
+		t.Fatalf("application socket entered victim netem: %d packets", after-before)
+	}
+	// Use a second loopback address to bind the same numeric source port.
+	dialer.LocalAddr = &net.TCPAddr{IP: net.IPv4(127, 0, 0, 3), Port: peerPort}
+	carrier, err := dialer.Dial("tcp4", tunnel.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer carrier.Close()
+	if err := wssmuxRecoveryEcho(carrier, []byte("carrier socket")); err != nil {
+		t.Fatal(err)
+	}
+	if after := packets(); after <= before {
+		t.Fatal("configured carrier did not enter victim netem")
 	}
 }
 
