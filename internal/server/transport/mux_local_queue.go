@@ -35,6 +35,7 @@ type muxLocalQueue struct {
 	interactive      *muxInteractiveQueue
 	traceChoice      muxCarrierChoice
 	tracePort        int
+	traceStages      bool
 	traceCarriers    map[*muxQueueWaiter]struct{} // live workers, including workers without a free slot
 }
 
@@ -273,7 +274,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 				i.selected = interactive
 			}
 			q.selected = next
-			if q.tracePort != 0 {
+			if q.traceStages {
 				q.traceChoice = choice
 			}
 			next.ready <- struct{}{}
@@ -501,7 +502,7 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		}
 	}
 	var choice muxCarrierChoice
-	if selection != nil {
+	if selection != nil && q.traceStages {
 		choice = q.traceChoice
 	}
 	if waiter != nil {
@@ -523,9 +524,10 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	}
 	local := entries.Remove(entry).(LocalTCPConn)
 	if selection != nil && local.pairing != nil && local.pairing.trace != nil && waiter != nil {
-		*selection = muxTraceSelection{
-			at: time.Now(), pressure: choice.pressure,
-			carriers: q.traceCarrierCounts(waiter),
+		selection.at = time.Now()
+		if q.traceStages {
+			selection.pressure = choice.pressure
+			selection.carriers = q.traceCarrierCounts(waiter)
 		}
 	}
 	if i := q.interactive; i != nil {

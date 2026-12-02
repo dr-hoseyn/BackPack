@@ -218,13 +218,13 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 		local.pairing = p
 		if f.muxQueue.tracePort != 0 {
 			p.trace = startMuxAdmissionTrace(local, f.muxQueue.tracePort, time.Now())
-			if p.trace != nil {
+			if p.trace != nil && f.muxQueue.traceStages {
 				p.trace.stage("accepted", p.trace.accepted, f.muxQueue.traceCounts())
 			}
 		}
 		p.finish = func(retry bool) bool {
 			if !retry {
-				if p.trace != nil {
+				if p.trace != nil && f.muxQueue.traceStages {
 					p.trace.stage("expired", time.Now(), f.muxQueue.traceCounts())
 				}
 				f.expireQueued(local)
@@ -235,11 +235,11 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			// cannot claim this socket when its SYN eventually returns.
 			next.pairing = &queuedMuxPairing{finish: p.finish, trace: p.trace}
 			var retryAt time.Time
-			if p.trace != nil {
+			if p.trace != nil && f.muxQueue.traceStages {
 				retryAt = time.Now()
 			}
 			queued := f.muxQueue.pushLocal(next, nil, true)
-			if queued && p.trace != nil {
+			if queued && p.trace != nil && f.muxQueue.traceStages {
 				p.trace.stage("requeued", retryAt, f.muxQueue.traceCounts())
 			}
 			if queued && f.onPairingRetry != nil {
@@ -248,7 +248,7 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			return queued
 		}
 		queued := f.muxQueue.push(local, f.queued)
-		if !queued && p.trace != nil {
+		if !queued && p.trace != nil && f.muxQueue.traceStages {
 			p.trace.stage("rejected", time.Now(), f.muxQueue.traceCounts())
 		}
 		return queued

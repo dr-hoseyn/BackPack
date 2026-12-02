@@ -103,28 +103,6 @@ type wanStage struct {
 	pressure, ready, busy, draining, closed int
 }
 
-func readWANStages(t *testing.T, path string) map[int][]wanStage {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	bySource := make(map[int][]wanStage)
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		if !strings.HasPrefix(scanner.Text(), "WSSMUX_STAGE ") {
-			continue
-		}
-		e := parseWANStage(t, scanner.Text())
-		bySource[e.source] = append(bySource[e.source], e)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return bySource
-}
-
 func parseWANStage(t *testing.T, line string) wanStage {
 	t.Helper()
 	var e wanStage
@@ -171,21 +149,6 @@ func wanTimeoutReason(p wanProbe, stage wanStage, lateReply bool) string {
 		return "Read Timeout"
 	}
 	return "Probe Timeout"
-}
-
-func matchWANReply(p wanProbe, stage wanStage, replies []asymmetricAdmission) int {
-	for i, a := range replies {
-		if a.id != 0 {
-			if a.id == stage.id {
-				return i
-			}
-			continue
-		}
-		if p.err == nil || time.Duration(a.queue+a.open+a.announce+a.reply)*time.Microsecond >= p.ended.Sub(p.at)-30*time.Millisecond {
-			return i
-		}
-	}
-	return -1
 }
 
 func asymmetricCommand(t *testing.T, name string, args ...string) string {
