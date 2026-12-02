@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -267,16 +268,6 @@ func (m muxSession) run(session *smux.Session) {
 				attempt.stage("selected", selection.at, selection.carriers)
 				trace = &attempt
 			}
-			if m.ctx.Err() != nil || session.IsClosed() {
-				if trace != nil {
-					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
-				}
-				if incomingConn.pairing.claim() && !requeueLocal(m.local, incomingConn, m.limits, m.log) {
-					m.add(m.streams, -1)
-				}
-				<-counter
-				return
-			}
 			if expired(incomingConn) {
 				if incomingConn.pairing.claim() {
 					m.dropLocal(incomingConn)
@@ -296,7 +287,13 @@ func (m muxSession) run(session *smux.Session) {
 					m.dropLocal(incomingConn)
 				})
 			}
-			stream, err := session.OpenStream()
+			var stream *smux.Stream
+			var err error
+			if m.ctx.Err() != nil || session.IsClosed() {
+				err = io.ErrClosedPipe
+			} else {
+				stream, err = session.OpenStream()
+			}
 			if trace != nil {
 				trace.opened = time.Now()
 				if err != nil {
