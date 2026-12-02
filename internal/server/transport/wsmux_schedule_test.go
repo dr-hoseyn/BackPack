@@ -3,6 +3,8 @@ package transport
 import (
 	"fmt"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -55,7 +57,7 @@ func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if q.chooseReadyCarrier() == nil {
+				if q.chooseReadyCarrier(nil) == nil {
 					b.Fatal("no ready carrier")
 				}
 			}
@@ -90,7 +92,7 @@ func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 				best = i
 			}
 		}
-		if q.chooseReadyCarrier() != carriers[best] {
+		if q.chooseReadyCarrier(nil) != carriers[best] {
 			t.Fatalf("state %d changed congestion, bulk or readiness order", state)
 		}
 	}
@@ -133,6 +135,50 @@ func TestWSMuxSteersNewUsersAroundRecentBulkWithEqualPressure(t *testing.T) {
 	q.wait(busy)
 	q.push(LocalTCPConn{timeCreated: 3}, nil)
 	takeScheduledWSMux(t, q, busy, 3)
+}
+
+func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
+	q := newBalancedMuxLocalQueue(1)
+	crowded, sibling := wsMuxWaiter(4, nil), wsMuxWaiter(20, nil)
+	crowded.bulk, sibling.bulk = func() bool { return true }, func() bool { return true }
+	crowded.bulkStreams.Store(3)
+	sibling.bulkStreams.Store(1)
+	q.wait(crowded)
+	q.wait(sibling)
+	q.push(LocalTCPConn{timeCreated: 1}, nil)
+	takeScheduledWSMux(t, q, sibling, 1)
+
+	// If there is no sibling with room, keep admitting on the only carrier.
+	q.push(LocalTCPConn{timeCreated: 2}, nil)
+	takeScheduledWSMux(t, q, crowded, 2)
+
+	// At equal bulk load and healthy pressure, readiness still breaks the tie.
+	crowded.bulkStreams.Store(1)
+	q.wait(crowded)
+	q.wait(sibling)
+	q.push(LocalTCPConn{timeCreated: 3}, nil)
+	takeScheduledWSMux(t, q, crowded, 3)
+}
+
+func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
+	var active atomic.Int32
+	stream := wssMuxBulkStream{active: &active}
+	stream.observe(&stream.readBytes, wssMuxBulkStreamBytes-1)
+	stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes-1)
+	if got := active.Load(); got != 0 {
+		t.Fatalf("short transfers counted as bulk: %d", got)
+	}
+	var directions sync.WaitGroup
+	directions.Go(func() { stream.observe(&stream.readBytes, 1) })
+	directions.Go(func() { stream.observe(&stream.writtenBytes, 1) })
+	directions.Wait()
+	if got := active.Load(); got != 1 {
+		t.Fatalf("duplex bulk stream counted %d times", got)
+	}
+	stream.release()
+	if got := active.Load(); got != 0 {
+		t.Fatalf("finished stream retained bulk load: %d", got)
+	}
 }
 
 func TestWSMuxReadinessOrderSurvivesIdleChecksAndDepartures(t *testing.T) {
@@ -333,17 +379,25 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 		name         string
 		port         int
 		reservedOnly bool
+		ordinaryBulk bool
+		ordinaryBusy bool
 		wantReserved bool
 	}{
-		{"interactive entry", 9001, false, true},
-		{"ordinary entry", 9002, false, false},
-		{"ordinary entry borrows spare", 9002, true, true},
+		{name: "interactive entry", port: 9001, wantReserved: true},
+		{name: "ordinary entry", port: 9002},
+		{name: "ordinary bulk preserves interactive capacity", port: 9002, ordinaryBulk: true},
+		{name: "ordinary entry borrows idle spare", port: 9002, reservedOnly: true, wantReserved: true},
+		{name: "ordinary congestion borrows spare", port: 9002, ordinaryBusy: true, wantReserved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := newBalancedMuxLocalQueue(2)
 			q.interactive = &muxInteractiveQueue{port: 9001}
 			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			reserved.interactive = true
+			ordinary.bulk = func() bool { return tc.ordinaryBulk }
+			if tc.ordinaryBusy {
+				ordinary.pressure = func() int { return 64 }
+			}
 			if !tc.reservedOnly {
 				q.wait(ordinary)
 			}

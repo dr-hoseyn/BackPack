@@ -116,6 +116,24 @@ func TestTCPMuxPressureQueueReserveScalesWithinBounds(t *testing.T) {
 	}
 }
 
+func TestWSMuxPressureDetectsOutstandingFastRetransmissionWithoutBacklog(t *testing.T) {
+	for _, info := range []unix.TCPInfo{
+		{Unacked: 4, Lost: 1},
+		{Unacked: 4, Retrans: 1},
+	} {
+		if pressure, queued := wsMuxPressureFromInfo(&info); pressure == 0 || !queued {
+			t.Fatalf("socket in fast recovery appeared healthy: pressure %d, queued %t", pressure, queued)
+		}
+		if pressure, _ := tcpMuxPressureFromInfo(&info); pressure != 0 {
+			t.Fatalf("TCP Forward changed its queue estimate: %d", pressure)
+		}
+	}
+	recovered := unix.TCPInfo{Unacked: 4, Total_retrans: 20}
+	if pressure, queued := wsMuxPressureFromInfo(&recovered); pressure != 0 || queued {
+		t.Fatalf("past retransmissions penalized a recovered socket: pressure %d, queued %t", pressure, queued)
+	}
+}
+
 func TestTCPMuxPressureKeepsWarmCapacityThroughOrdinaryRTTJitter(t *testing.T) {
 	info := unix.TCPInfo{Rtt: 100_000, Min_rtt: 100_000, Delivery_rate: 1_000_000}
 	info.Notsent_bytes = 50_000

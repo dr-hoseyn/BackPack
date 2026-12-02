@@ -120,8 +120,18 @@ func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
 			return 0, false
 		}
 		// Release the socket reference before calculating the pressure.
-		return tcpMuxPressureFromInfo(sampled)
+		return wsMuxPressureFromInfo(sampled)
 	}
+}
+
+func wsMuxPressureFromInfo(info *unix.TCPInfo) (int, bool) {
+	// TCP_INFO's retransmits field counts RTOs. Fast recovery from loss can
+	// leave frames waiting for an earlier in-flight segment with no RTO or
+	// unsent bytes. Lost and Retrans describe outstanding segments.
+	if info != nil && info.Unacked > 0 && (info.Lost > 0 || info.Retrans > 0) {
+		return 64, true
+	}
+	return tcpMuxPressureFromInfo(info)
 }
 
 func sampleMuxTCP(conn net.Conn) MuxTCPSnapshot {
