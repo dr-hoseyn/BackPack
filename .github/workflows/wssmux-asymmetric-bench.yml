@@ -222,6 +222,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
+      - name: Verify the fixture under duplex load before the sustained run
+        env:
+          MAXPROCS: ${{ matrix.maxprocs }}
+          LOSS: ${{ matrix.loss }}
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/wssmux-stress" -test.run '^TestWSSMuxStressBackendUpgradesWarmConnection$' -test.v
+          sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+            BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="$LOSS" \
+            BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-smoke.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
+            | tee "$RUNNER_TEMP/stress-smoke.txt"
       - name: Run 30 minutes of duplex bulk and admission churn
         env:
           MAXPROCS: ${{ matrix.maxprocs }}
@@ -240,3 +252,4 @@ jobs:
           path: |
             ${{ runner.temp }}/stress.txt
             ${{ runner.temp }}/stress.trace
+            ${{ runner.temp }}/stress-smoke.*

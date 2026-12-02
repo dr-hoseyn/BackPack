@@ -301,6 +301,8 @@ func prepareWANTrace(t *testing.T, entryPort int, path string) *os.File {
 	return trace
 }
 
+const wanWarmupPayload = "warmup"
+
 func warmWANPool(t *testing.T, tun *tunnel, trace *os.File, poolSize int) map[int]net.Conn {
 	t.Helper()
 	// Identify the full pool and keep a stream on each carrier. The scaling
@@ -317,7 +319,7 @@ func warmWANPool(t *testing.T, tun *tunnel, trace *os.File, poolSize int) map[in
 			t.Fatal(err)
 		}
 		port := conn.LocalAddr().(*net.TCPAddr).Port
-		if err := wssmuxRecoveryEcho(conn, []byte("warmup")); err != nil {
+		if err := wssmuxRecoveryEcho(conn, []byte(wanWarmupPayload)); err != nil {
 			conn.Close()
 			t.Fatal(err)
 		}

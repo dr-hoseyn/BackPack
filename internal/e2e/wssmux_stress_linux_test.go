@@ -75,11 +75,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		port := ports[i*poolSize/len(traffic)]
 		conn := users[port]
 		bulk.Go(func() {
-			if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
-				t.Error(err)
-				return
-			}
-			if _, err := conn.Write([]byte{0, byte(i)}); err != nil {
+			if err := startStressClient(conn, byte(i)); err != nil {
 				t.Errorf("start bulk carrier %d: %v", port, err)
 				return
 			}
@@ -87,6 +83,20 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				t.Errorf("bulk carrier %d: %v", port, err)
 			}
 		})
+	}
+	waitWSSMuxRecoveryCondition(t, 12*time.Second, "verified traffic in both directions on every bulk carrier", func() bool {
+		for i := range traffic {
+			if traffic[i].up.verified.Load() == 0 || traffic[i].down.verified.Load() == 0 {
+				return false
+			}
+		}
+		return true
+	})
+	var initialWritten, initialUp, initialDown int64
+	for i := range traffic {
+		initialWritten += traffic[i].up.written.Load() + traffic[i].down.written.Load()
+		initialUp += traffic[i].up.verified.Load()
+		initialDown += traffic[i].down.verified.Load()
 	}
 
 	var before unix.Rusage
@@ -182,6 +192,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		up, down = up+u, down+d
 		written += traffic[i].up.written.Load() + traffic[i].down.written.Load()
 	}
+	up, down, written = up-initialUp, down-initialDown, written-initialWritten
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
 	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
@@ -226,26 +237,102 @@ func startStressBackend(t *testing.T, stop <-chan struct{}, traffic *[8]stressTr
 			}
 			go func() {
 				defer conn.Close()
-				var command [1]byte
-				if _, err := io.ReadFull(conn, command[:]); err != nil {
-					return
-				}
-				if command[0] != 0 {
-					if _, err := conn.Write(command[:]); err == nil {
-						_, _ = io.Copy(conn, conn)
-					}
-					return
-				}
-				if _, err := io.ReadFull(conn, command[:]); err != nil || int(command[0]) >= len(traffic) {
-					return
-				}
-				worker := &traffic[command[0]]
 				// Closing on error wakes the public end and reports the failure there.
-				_ = runStressDuplex(conn, stop, 2, &worker.down, &worker.up)
+				_ = serveStressConnection(conn, stop, traffic)
 			}()
 		}
 	}()
 	return ln.Addr().String()
+}
+
+const stressBulkReady = 0xff
+
+func startStressClient(conn net.Conn, worker byte) error {
+	if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := conn.Write([]byte{0, worker}); err != nil {
+		return err
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply[0] != stressBulkReady {
+		return fmt.Errorf("bulk mode was not acknowledged: received %x", reply[0])
+	}
+	return nil
+}
+
+func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stressTraffic) error {
+	var command [1]byte
+	if _, err := io.ReadFull(conn, command[:]); err != nil {
+		return err
+	}
+	if command[0] == wanWarmupPayload[0] {
+		// Carrier identification uses one echo on the connection retained
+		// for the eventual duplex test.
+		warmup := make([]byte, len(wanWarmupPayload))
+		warmup[0] = command[0]
+		if _, err := io.ReadFull(conn, warmup[1:]); err != nil {
+			return err
+		}
+		if string(warmup) != wanWarmupPayload {
+			return fmt.Errorf("invalid warmup payload")
+		}
+		if _, err := conn.Write(warmup); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(conn, command[:]); err != nil {
+			return err
+		}
+	}
+	if command[0] != 0 {
+		if _, err := conn.Write(command[:]); err != nil {
+			return err
+		}
+		_, err := io.Copy(conn, conn)
+		return err
+	}
+	if _, err := io.ReadFull(conn, command[:]); err != nil {
+		return err
+	}
+	if int(command[0]) >= len(traffic) {
+		return fmt.Errorf("invalid bulk worker %d", command[0])
+	}
+	if _, err := conn.Write([]byte{stressBulkReady}); err != nil {
+		return err
+	}
+	worker := &traffic[command[0]]
+	return runStressDuplex(conn, stop, 2, &worker.down, &worker.up)
+}
+
+func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
+	client, backend := net.Pipe()
+	defer client.Close()
+	defer backend.Close()
+	var traffic [8]stressTraffic
+	stop := make(chan struct{})
+	var stopping sync.Once
+	stopBulk := func() { stopping.Do(func() { close(stop) }) }
+	defer stopBulk()
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- serveStressConnection(backend, stop, &traffic) }()
+	if err := wssmuxRecoveryEcho(client, []byte(wanWarmupPayload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := startStressClient(client, 0); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- runStressDuplex(client, stop, 1, &traffic[0].up, &traffic[0].down) }()
+	waitWSSMuxRecoveryCondition(t, time.Second, "duplex block verification", func() bool {
+		return traffic[0].up.verified.Load() != 0 && traffic[0].down.verified.Load() != 0
+	})
+	stopBulk()
+	if err := errors.Join(<-result, <-serverDone); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, sent, received *stressDirection) error {
