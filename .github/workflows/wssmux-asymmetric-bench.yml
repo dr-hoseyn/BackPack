@@ -180,8 +180,10 @@ jobs:
             44) order="c a b" ;;
           esac
           failed=0
-          for scenario in wan-equal wan-asymmetric; do
-            for revision in $order; do
+          for scenario in wan-equal wan-asymmetric wan-asymmetric-steady; do
+            revisions="$order"
+            if [[ "$scenario" == wan-asymmetric-steady ]]; then revisions=c; fi
+            for revision in $revisions; do
               file="$RUNNER_TEMP/$scenario-$revision.txt"
               sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
                 BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" BIN="$RUNNER_TEMP/wan-$revision" \

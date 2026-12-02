@@ -335,6 +335,17 @@ the slow bulk path. The historical traces do not locate the downstream
 stall within the client, relay or path.
 [Regional traces](https://github.com/dr-hoseyn/BackPack/actions/runs/46843871265)
 
+In the instrumented repeat, all 15 read deadlines across three seeds were
+associated with the impaired carrier. The failed selections clustered
+during the first second of the probes, immediately after the path delay
+was installed. The scheduler used 5.1 to 33.3 ms of smoothed RTT for
+those choices and measured zero send pressure, with 5 to 8 ready
+carriers. The WAN fixture applies the impairment to active sockets after
+warmup. The pair of scenarios exposes both the transition and the
+steady interval after eight seconds of additional probes under bulk.
+[Rerun with stage diagnostics](https://github.com/dr-hoseyn/BackPack/actions/runs/46848222220)
+
+
 The opt-in loopback trace records a connection ID, each Carrier selection,
 the RTT estimate and TCP pressure used by the scheduler, and pool counts.
 Ready counts eligible workers with a free admission slot. Busy counts

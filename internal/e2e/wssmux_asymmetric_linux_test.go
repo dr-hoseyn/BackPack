@@ -239,10 +239,10 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 			path.delay = "40ms"
 		case "rtt100":
 			path.delay = "50ms"
-		case "wan-equal", "wan-asymmetric":
+		case "wan-equal", "wan-asymmetric", "wan-asymmetric-steady":
 			paths[0].rate, path.rate = "500mbit", "500mbit"
 			paths[0].delay, path.delay = "5ms", "5ms"
-			if scenario == "wan-asymmetric" {
+			if scenario != "wan-equal" {
 				path.delay = "25ms"
 			}
 		case "rtt200", "steady32", "steady64", "steady128", "soak64":
@@ -359,7 +359,8 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	if os.Getenv("BP_ASYMMETRIC_NETNS") != "1" {
 		t.Fatal("run the test in the dedicated workflow network namespace")
 	}
-	wan := scenario == "wan-equal" || scenario == "wan-asymmetric"
+	settled := scenario == "wan-asymmetric-steady"
+	wan := scenario == "wan-equal" || scenario == "wan-asymmetric" || settled
 	stop := make(chan struct{})
 	payload := bytes.Repeat([]byte("bulk0123"), 8192)
 	var backendAddr string
@@ -379,7 +380,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	var probeDuration time.Duration
 	probeWorkersCount := 4
 	switch scenario {
-	case "wan-equal", "wan-asymmetric":
+	case "wan-equal", "wan-asymmetric", "wan-asymmetric-steady":
 		configureBoundedWSMux(server, client)
 		probeDuration, probeWorkersCount = 30*time.Second, 8
 	case "queue":
@@ -472,6 +473,33 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		})
 	}
 	time.Sleep(time.Second)
+	var bulkAtStart int64
+	if settled {
+		// Netem is installed after the test identifies the existing sockets.
+		// Give the scheduler normal admission traffic while TCP RTT and bulk
+		// delivery settle. The original WAN scenario still tests the transition.
+		warmUntil := time.Now().Add(8 * time.Second)
+		var warm sync.WaitGroup
+		var failed, total atomic.Int64
+		for worker := range probeWorkersCount {
+			warm.Go(func() {
+				for i := 0; time.Now().Before(warmUntil); i++ {
+					request := fmt.Appendf(nil, "settle-%d-%d", worker, i)
+					if p := runWANProbe(tun.Entry, request); p.err != nil {
+						failed.Add(1)
+					}
+					total.Add(1)
+					time.Sleep(20 * time.Millisecond)
+				}
+			})
+		}
+		warm.Wait()
+		t.Logf("WAN_SETTLING probes=%d failures=%d", total.Load(), failed.Load())
+		started, bulkAtStart = time.Now(), bulkBytes.Load()
+		if err := unix.Getrusage(unix.RUSAGE_SELF, &before); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	results := make([][]wanProbe, probeWorkersCount)
 	probeEnd := time.Now().Add(probeDuration)
@@ -527,6 +555,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	records := readAsymmetricAdmissions(t, trace.Name())
 	bySource := make(map[int][]asymmetricAdmission)
 	for _, a := range records[traceStart:] {
+		if settled && a.accepted < started.UnixMicro()-999 {
+			continue
+		}
 		bySource[a.source] = append(bySource[a.source], a)
 	}
 	var latencies, queues, opens, replies, victimLatencies, tcpRTTs []int64
@@ -598,10 +629,11 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	userCPU := float64(after.Utime.Nano()-before.Utime.Nano()) / 1e9
 	systemCPU := float64(after.Stime.Nano()-before.Stime.Nano()) / 1e9
-	bulkGiB := float64(bulkBytes.Load()) / (1 << 30)
+	measuredBulk := bulkBytes.Load() - bulkAtStart
+	bulkGiB := float64(measuredBulk) / (1 << 30)
 	t.Logf("ASYMMETRIC scenario=%s seed=%s probes=%d failed=%d timeouts=%d bulk_errors=%d bulk_workers=%d missing_trace=%d extra_trace=%d victim_probes=%d active_carriers=%d p50_us=%d p95_us=%d p99_us=%d victim_p99_us=%d queue_p99_us=%d open_p99_us=%d reply_p99_us=%d goodput_mbps=%.3f tcp_rtt_p50_us=%d tcp_rtt_p95_us=%d tcp_rtt_samples=%d elapsed_s=%.3f cpu_s=%.4f cpu_pct_one_core=%.3f cpu_s_per_gib=%.3f peak_rss_kib=%d",
 		scenario, seed, count, failed, timeouts, failedBulk, len(bulkPorts), missing, extraTraces, len(victimLatencies), len(perCarrier), percentile(latencies, 50), percentile(latencies, 95), percentile(latencies, 99),
-		percentile(victimLatencies, 99), percentile(queues, 99), percentile(opens, 99), percentile(replies, 99), float64(bulkBytes.Load())*8/elapsed.Seconds()/1e6,
+		percentile(victimLatencies, 99), percentile(queues, 99), percentile(opens, 99), percentile(replies, 99), float64(measuredBulk)*8/elapsed.Seconds()/1e6,
 		percentile(tcpRTTs, 50), percentile(tcpRTTs, 95), len(tcpRTTs), elapsed.Seconds(), userCPU+systemCPU,
 		(userCPU+systemCPU)*100/elapsed.Seconds(), (userCPU+systemCPU)/bulkGiB, after.Maxrss)
 	t.Logf("CARRIER_COUNTS admissions=%v timeouts=%v reasons=%v impaired=%v", perCarrier, timeoutsByCarrier, timeoutReasons, victims)
@@ -610,9 +642,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	if count < minimumProbes || failed > expectedProbeFailures || failedBulk > expectedBulkFailures ||
 		len(bulkPorts) != 8 || len(latencies) < count-expectedProbeFailures || missing != 0 || extraTraces != 0 ||
-		bulkBytes.Load() == 0 || len(tcpRTTs) != len(latencies) {
+		measuredBulk == 0 || len(tcpRTTs) != len(latencies) {
 		t.Fatalf("incomplete workload: probes=%d successes=%d failed=%d bulk_errors=%d missing_trace=%d TCP_INFO=%d bulk_bytes=%d",
-			count, len(latencies), failed, failedBulk, missing, len(tcpRTTs), bulkBytes.Load())
+			count, len(latencies), failed, failedBulk, missing, len(tcpRTTs), measuredBulk)
 	}
 	for carrier := range perCarrier {
 		if _, ok := bulk[carrier]; !ok {
