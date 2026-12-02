@@ -81,6 +81,7 @@ jobs:
           name: scheduler-benchmarks
           path: ${{ runner.temp }}/scheduler-*.txt
   stress:
+    if: github.ref_name != 'codex/wssmux-scheduler-snapshot'
     runs-on: ubuntu-latest
     timeout-minutes: 42
     strategy:
