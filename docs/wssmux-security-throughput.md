@@ -209,9 +209,6 @@ The balanced queue takes an ordered snapshot of ready carrier pointers under
 the mutex. It ranks the snapshot outside the mutex and revalidates the
 selection before handing the request to its carrier. Admission retains the
 TCP-pressure, recent-bulk and readiness ordering.
-When the first ready carrier has no recent bulk traffic and already has a
-fresh zero-pressure sample, the queue can select it directly. A cache miss or
-a congested carrier still goes through the full ranking outside the mutex.
 
 The duplex stress workflow benchmarks concurrent admissions against the PR
 base. It reports queue and mutex wait p99, lock-hold p99, CPU, and TCP_INFO

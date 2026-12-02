@@ -21,23 +21,12 @@ func WSMuxPressure(conn net.Conn) func() int {
 	return muxPressure(conn, 50*time.Millisecond)
 }
 
-// WSMuxPressureWithCache provides the normal sampler and a nonblocking check
-// for a fresh, uncongested observation. The check never reads the socket.
-func WSMuxPressureWithCache(conn net.Conn) (sample func() int, cachedHealthy func() bool) {
-	return muxPressureWithCache(conn, 50*time.Millisecond)
-}
-
 func muxPressure(conn net.Conn, interval time.Duration) func() int {
-	pressure, _ := muxPressureWithCache(conn, interval)
-	return pressure
-}
-
-func muxPressureWithCache(conn net.Conn, interval time.Duration) (func() int, func() bool) {
 	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn))
 	if sample == nil {
-		return func() int { return 0 }, func() bool { return true }
+		return func() int { return 0 }
 	}
-	return muxPressureSamplerWithCache(sample, interval)
+	return muxPressureSampler(sample, interval)
 }
 
 func tcpMuxPressureConn(conn net.Conn) net.Conn {
@@ -64,16 +53,11 @@ func tcpMuxPressureSampler(sample func() (int, bool)) func() int {
 }
 
 func muxPressureSampler(sample func() (int, bool), interval time.Duration) func() int {
-	pressure, _ := muxPressureSamplerWithCache(sample, interval)
-	return pressure
-}
-
-func muxPressureSamplerWithCache(sample func() (int, bool), interval time.Duration) (func() int, func() bool) {
 	var mu sync.Mutex
 	var sampled time.Time
 	var penalty int
 	var backlogged bool
-	pressure := func() int {
+	return func() int {
 		mu.Lock()
 		defer mu.Unlock()
 		now := time.Now()
@@ -89,12 +73,4 @@ func muxPressureSamplerWithCache(sample func() (int, bool), interval time.Durati
 		}
 		return penalty
 	}
-	cachedHealthy := func() bool {
-		if !mu.TryLock() {
-			return false
-		}
-		defer mu.Unlock()
-		return penalty == 0 && !sampled.IsZero() && time.Since(sampled) < interval
-	}
-	return pressure, cachedHealthy
 }

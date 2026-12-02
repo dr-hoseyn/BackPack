@@ -22,15 +22,14 @@ import (
 // after dequeue can bind a previous client's session to its replacement.
 type pooledMuxSession struct {
 	*smux.Session
-	owner         context.Context
-	idleFloor     int
-	localIdle     bool
-	pressure      func() int
-	cachedHealthy func() bool
-	bulk          func() bool
-	draining      func() bool
-	traceCarrier  net.Conn
-	release       func() // bound on physical carrier lifetime, when configured
+	owner        context.Context
+	idleFloor    int
+	localIdle    bool
+	pressure     func() int
+	bulk         func() bool
+	draining     func() bool
+	traceCarrier net.Conn
+	release      func() // bound on physical carrier lifetime, when configured
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.
@@ -123,16 +122,15 @@ type muxSession struct {
 	relayFrame    int // WSSMux send frame size; zero for other carriers
 	tracePort     int // optional loopback WSSMux admission trace
 
-	limits        *limiter
-	log           *logrus.Logger
-	streams       *int32
-	sessions      *int32
-	count         func(*int32, int32)
-	pressure      func() int
-	cachedHealthy func() bool
-	bulk          func() bool
-	draining      func() bool
-	traceCarrier  net.Conn
+	limits       *limiter
+	log          *logrus.Logger
+	streams      *int32
+	sessions     *int32
+	count        func(*int32, int32)
+	pressure     func() int
+	bulk         func() bool
+	draining     func() bool
+	traceCarrier net.Conn
 	// Only peers that negotiated support enable retirement. The callback
 	// atomically reserves one excess session's removal above the pool floor.
 	idleRetire  func() bool
@@ -191,10 +189,7 @@ func (m muxSession) run(session *smux.Session) {
 	}()
 	var waiter *muxQueueWaiter
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{
-			ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(),
-			pressure: m.pressure, cachedHealthy: m.cachedHealthy, bulk: m.bulk, draining: m.draining, interactive: m.interactive,
-		}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
 		if m.local.traceStages {
 			m.local.registerTraceCarrier(waiter, m.traceCarrier)
 		}

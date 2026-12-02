@@ -47,17 +47,16 @@ type muxInteractiveQueue struct {
 }
 
 type muxQueueWaiter struct {
-	ready         chan struct{}
-	slots         chan struct{}
-	done          <-chan struct{}
-	ownerDone     <-chan struct{}
-	lastUse       uint64
-	warm          bool
-	interactive   bool
-	pressure      func() int
-	cachedHealthy func() bool
-	bulk          func() bool
-	draining      func() bool
+	ready       chan struct{}
+	slots       chan struct{}
+	done        <-chan struct{}
+	ownerDone   <-chan struct{}
+	lastUse     uint64
+	warm        bool
+	interactive bool
+	pressure    func() int
+	bulk        func() bool
+	draining    func() bool
 }
 
 func (w *muxQueueWaiter) isClosed() bool {
@@ -234,16 +233,7 @@ func (q *muxLocalQueue) notify() {
 // notifyBalanced enters and returns with mu held. One caller owns the
 // snapshot and ranks it while other callers can enqueue and change readiness.
 func (q *muxLocalQueue) notifyBalanced() {
-	if q.ranking || len(q.readyWaiters) == 0 {
-		return
-	}
-	// In the ordinary queue, only the first ready carrier can be selected
-	// without inspecting siblings. Fresh zero pressure and no recent bulk
-	// are already the best possible result in the full ranking.
-	first := q.readyWaiters[0]
-	if q.interactive == nil && first.cachedHealthy != nil && !first.unavailable() &&
-		(first.bulk == nil || !first.bulk()) && first.cachedHealthy() {
-		q.notifyCarrier(muxCarrierChoice{waiter: first})
+	if q.ranking {
 		return
 	}
 	q.ranking = true
@@ -283,7 +273,11 @@ func (q *muxLocalQueue) notifyBalanced() {
 			if i != nil {
 				i.selected = interactive
 			}
-			q.notifyCarrier(choice)
+			q.selected = next
+			if q.traceStages {
+				q.traceChoice = choice
+			}
+			next.ready <- struct{}{}
 		}
 		return
 	}
@@ -292,15 +286,6 @@ func (q *muxLocalQueue) notifyBalanced() {
 type muxCarrierChoice struct {
 	waiter   *muxQueueWaiter
 	pressure int
-}
-
-// notifyCarrier publishes the selection while holding mu.
-func (q *muxLocalQueue) notifyCarrier(choice muxCarrierChoice) {
-	q.selected = choice.waiter
-	if q.traceStages {
-		q.traceChoice = choice
-	}
-	choice.waiter.ready <- struct{}{}
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {

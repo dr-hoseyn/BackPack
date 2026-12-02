@@ -43,14 +43,6 @@ source, changes = re.subn(r"\bmu\s+sync\.Mutex\b", "mu schedulerBenchMutex", que
 if changes != 1:
     raise SystemExit("expected exactly one queue mutex")
 source = source.replace('\t"sync"\n', "")
-if "cachedHealthy" not in source:
-    # The same workload uses main's ordinary pressure sampler when the
-    # baseline predates the nonblocking cache check.
-    bench = bench.replace(
-        "pressure, cachedHealthy := network.WSMuxPressureWithCache(&sockets[i])",
-        "pressure := network.WSMuxPressure(&sockets[i])",
-    )
-    bench = re.sub(r"(?m)^[ \t]+cachedHealthy:[ \t]+cachedHealthy,\n", "", bench)
 if "func (q *muxLocalQueue) notifyBalanced() {" in source:
     source = source.replace(
         "func (q *muxLocalQueue) notifyBalanced() {",

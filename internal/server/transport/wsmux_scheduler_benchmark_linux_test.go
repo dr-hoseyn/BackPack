@@ -149,11 +149,9 @@ func benchmarkWSMuxAdmission(b *testing.B, size int) {
 		}
 		defer peer.Close()
 		sockets[i].TCPConn = conn
-		pressure, cachedHealthy := network.WSMuxPressureWithCache(&sockets[i])
 		waiters[i] = muxQueueWaiter{
-			ready:         make(chan struct{}, 1),
-			pressure:      pressure,
-			cachedHealthy: cachedHealthy,
+			ready:    make(chan struct{}, 1),
+			pressure: network.WSMuxPressure(&sockets[i]),
 		}
 		q.wait(&waiters[i])
 	}

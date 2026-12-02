@@ -418,15 +418,14 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					s.logger.Debugf("WSSMux data carrier peer %s", conn.RemoteAddr())
 				}
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
-					pressure, cachedHealthy := network.WSMuxPressureWithCache(conn.NetConn())
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
-						pressure:      pressure,
-						cachedHealthy: cachedHealthy,
-						bulk:          network.WSMuxRecentBulk(wire),
-						draining:      draining,
-						traceCarrier:  traceCarrier,
-						release:       release,
+
+						pressure:     network.WSMuxPressure(conn.NetConn()),
+						bulk:         network.WSMuxRecentBulk(wire),
+						draining:     draining,
+						traceCarrier: traceCarrier,
+						release:      release,
 					})
 				})
 				handedOff = accepted
@@ -498,7 +497,6 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
-			loop.cachedHealthy = session.cachedHealthy
 			loop.bulk = session.bulk
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier

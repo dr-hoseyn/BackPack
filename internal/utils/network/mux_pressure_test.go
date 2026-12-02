@@ -65,34 +65,22 @@ func TestTCPMuxPressureConfirmsBacklogAndCachesKernelSamples(t *testing.T) {
 func TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reads, delay := 0, 0
-		pressure, cachedHealthy := muxPressureSamplerWithCache(func() (int, bool) {
+		pressure := muxPressureSampler(func() (int, bool) {
 			reads++
 			return delay, delay > 0
 		}, 50*time.Millisecond)
-		if cachedHealthy() || reads != 0 {
-			t.Fatal("an unsampled socket was treated as healthy or read")
-		}
 		if pressure() != 0 {
 			t.Fatal("idle socket reported congestion")
 		}
 		delay = 64
 		time.Sleep(49 * time.Millisecond)
-		if !cachedHealthy() || reads != 1 {
-			t.Fatal("a fresh cached sample should not cause a socket read")
-		}
 		pressure()
 		if reads != 1 {
 			t.Fatal("one burst repeatedly sampled the socket")
 		}
 		time.Sleep(time.Millisecond)
-		if cachedHealthy() || reads != 1 {
-			t.Fatal("the nonblocking cache reused or refreshed an expired sample")
-		}
 		if pressure() == 0 || reads != 2 {
 			t.Fatal("new users inherited a stale healthy socket sample")
-		}
-		if cachedHealthy() {
-			t.Fatal("a backlogged socket was treated as healthy")
 		}
 		delay = 0
 		time.Sleep(50 * time.Millisecond)
