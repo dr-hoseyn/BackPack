@@ -93,8 +93,9 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 			path.delay = "50ms"
 		case "wan-equal", "wan-asymmetric":
 			paths[0].rate, path.rate = "500mbit", "500mbit"
+			paths[0].delay, path.delay = "5ms", "5ms"
 			if scenario == "wan-asymmetric" {
-				path.delay = "60ms"
+				path.delay = "25ms"
 			}
 		case "rtt200", "steady32", "steady64", "steady128", "soak64":
 			path.delay = "100ms"
@@ -151,6 +152,8 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	payload := bytes.Repeat([]byte("bulk0123"), 8192)
 	var backendAddr string
 	if wan {
+		// Smaller writes spread the paced load over more timer ticks.
+		payload = payload[:16<<10]
 		backendAddr = startAsymmetricBulkBackend(t, stop, payload)
 	} else {
 		backendAddr = startEchoBackend(t).addr
@@ -540,6 +543,9 @@ func sendAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte) err
 }
 
 func readAsymmetricBulk(conn net.Conn, payload []byte, total *atomic.Int64) (int, error) {
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return 0, err
+	}
 	if _, err := conn.Write([]byte{0}); err != nil {
 		return 0, err
 	}
