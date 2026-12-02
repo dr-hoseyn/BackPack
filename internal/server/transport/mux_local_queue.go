@@ -77,6 +77,10 @@ func muxCarrierClosed(done <-chan struct{}) bool {
 }
 
 const (
+	// Match the usual WSSMux pool size. Larger ready sets are ranked
+	// outside the mutex to bound the number of socket samples under it.
+	muxDirectReadyLimit = 16
+
 	num3WarmCarriers = 2
 	num3SpareLoad    = 16
 	num3SpareReuse   = 2
@@ -230,10 +234,17 @@ func (q *muxLocalQueue) notify() {
 	}
 }
 
-// notifyBalanced enters and returns with mu held. One caller owns the
-// snapshot and ranks it while other callers can enqueue and change readiness.
+// notifyBalanced enters and returns with mu held. A large ready set is
+// ranked from a snapshot so other callers can enqueue and change readiness.
 func (q *muxLocalQueue) notifyBalanced() {
-	if q.ranking {
+	if q.ranking || len(q.readyWaiters) == 0 {
+		return
+	}
+	if len(q.readyWaiters) <= muxDirectReadyLimit {
+		i := q.interactive
+		interactive := i != nil && i.next(q.entries.Len())
+		choice := rankReadyCarrier(q.readyWaiters, i != nil, interactive)
+		q.notifyCarrier(choice, interactive)
 		return
 	}
 	q.ranking = true
@@ -247,13 +258,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 		candidates := q.candidates
 		q.mu.Unlock()
 
-		var choice muxCarrierChoice
-		if i != nil {
-			choice = rankInteractiveCarrier(candidates, interactive)
-		}
-		if choice.waiter == nil {
-			choice = chooseReadyCarrier(candidates)
-		}
+		choice := rankReadyCarrier(candidates, i != nil, interactive)
 		next := choice.waiter
 		clear(candidates)
 
@@ -269,23 +274,39 @@ func (q *muxLocalQueue) notifyBalanced() {
 			(next == nil && version != q.readyVersion) || (next != nil && next.unavailable()) {
 			continue
 		}
-		if next != nil {
-			if i != nil {
-				i.selected = interactive
-			}
-			q.selected = next
-			if q.traceStages {
-				q.traceChoice = choice
-			}
-			next.ready <- struct{}{}
-		}
+		q.notifyCarrier(choice, interactive)
 		return
 	}
+}
+
+// notifyCarrier publishes the selection while holding mu. popForAdmission
+// checks eligibility again, including closure concurrent with sampling.
+func (q *muxLocalQueue) notifyCarrier(choice muxCarrierChoice, interactive bool) {
+	if choice.waiter == nil {
+		return
+	}
+	if i := q.interactive; i != nil {
+		i.selected = interactive
+	}
+	q.selected = choice.waiter
+	if q.traceStages {
+		q.traceChoice = choice
+	}
+	choice.waiter.ready <- struct{}{}
 }
 
 type muxCarrierChoice struct {
 	waiter   *muxQueueWaiter
 	pressure int
+}
+
+func rankReadyCarrier(waiters []*muxQueueWaiter, hasInteractive, interactive bool) muxCarrierChoice {
+	if hasInteractive {
+		if choice := rankInteractiveCarrier(waiters, interactive); choice.waiter != nil {
+			return choice
+		}
+	}
+	return chooseReadyCarrier(waiters)
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {
