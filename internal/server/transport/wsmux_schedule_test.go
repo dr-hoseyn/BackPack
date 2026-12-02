@@ -221,6 +221,39 @@ func TestWSMuxQueueAvoidsAStalledSocketEvenWhenOtherStreamsAreQuiet(t *testing.T
 	takeScheduledWSMux(t, q, stalled, 2)
 }
 
+func TestWSMuxCachedPressurePreservesCarrierEligibility(t *testing.T) {
+	for _, state := range []string{"healthy", "stale", "bulk", "draining", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(1)
+			sampled := 0
+			first := wsMuxWaiter(0, func() int { sampled++; return 16 })
+			first.cachedHealthy = func() bool { return state != "stale" }
+			first.bulk = func() bool { return state == "bulk" }
+			first.draining = func() bool { return state == "draining" }
+			if state == "closed" {
+				done := make(chan struct{})
+				close(done)
+				first.ownerDone = done
+			}
+			second := wsMuxWaiter(0, nil)
+			q.wait(first)
+			q.wait(second)
+			q.push(LocalTCPConn{timeCreated: 1}, nil)
+			if state == "healthy" {
+				takeScheduledWSMux(t, q, first, 1)
+				if sampled != 0 {
+					t.Fatal("fast admission sampled the socket")
+				}
+				return
+			}
+			takeScheduledWSMux(t, q, second, 1)
+			if (state == "stale" || state == "bulk") && sampled != 1 {
+				t.Fatal("full ranking did not sample an eligible carrier")
+			}
+		})
+	}
+}
+
 func TestWSMuxQueueReassignsUsersWhenTheSelectedCarrierLeaves(t *testing.T) {
 	q := newBalancedMuxLocalQueue(2)
 	first, replacement := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
