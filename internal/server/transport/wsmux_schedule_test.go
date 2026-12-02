@@ -431,11 +431,6 @@ func TestWSMuxRankingAllowsQueueProgressAndRevalidatesCarrier(t *testing.T) {
 			second := wsMuxWaiter(0, nil)
 			q.wait(first)
 			q.wait(second)
-			for range muxDirectReadyLimit {
-				standby := wsMuxWaiter(0, nil)
-				standby.draining = func() bool { return true }
-				q.wait(standby)
-			}
 			go func() {
 				q.push(LocalTCPConn{timeCreated: 1}, nil)
 				close(pushed)
@@ -508,11 +503,6 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 			second, third := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			q.wait(first)
 			q.wait(second)
-			for range muxDirectReadyLimit {
-				standby := wsMuxWaiter(0, nil)
-				standby.draining = func() bool { return true }
-				q.wait(standby)
-			}
 			go func() {
 				q.push(LocalTCPConn{timeCreated: 1}, nil)
 				close(pushed)

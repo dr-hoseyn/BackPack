@@ -205,11 +205,10 @@ Set `BP_WSSMUX_TRACE_STAGES=0` to keep first-reply trace records while
 omitting stage events and queue snapshots from a performance comparison.
 The duplex stress workflow uses the full trace.
 
-The balanced queue selects directly when at most 16 carriers are ready. With
-more ready carriers, it takes an ordered snapshot under the mutex, ranks the
-snapshot outside the mutex and revalidates the selection. Both paths use the
-same TCP-pressure, recent-bulk and readiness ordering. The opener checks
-carrier eligibility again before it takes a queued connection.
+The balanced queue takes an ordered snapshot of ready carrier pointers under
+the mutex. It ranks the snapshot outside the mutex and revalidates the
+selection before handing the request to its carrier. Admission retains the
+TCP-pressure, recent-bulk and readiness ordering.
 
 The duplex stress workflow benchmarks concurrent admissions against the PR
 base. It reports queue and mutex wait p99, lock-hold p99, CPU, and TCP_INFO
