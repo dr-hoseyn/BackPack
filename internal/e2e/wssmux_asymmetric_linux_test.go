@@ -472,12 +472,17 @@ func runAsymmetricBulk(conn net.Conn, stop <-chan struct{}, payload []byte, tota
 	written := make(chan error, 1)
 	go func() {
 		defer close(outstanding)
+		// Cap each worker at 30 Mbit/s of verified payload. Seven healthy
+		// paths share one IFB and carry TCP traffic in both directions.
+		// The aggregate offered load leaves room for probes and TCP headers.
+		ticker := time.NewTicker(time.Duration(len(payload)*8) * time.Second / 30_000_000)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-stop:
 				written <- nil
 				return
-			default:
+			case <-ticker.C:
 			}
 			select {
 			case <-stop:
