@@ -25,6 +25,7 @@ type pooledMuxSession struct {
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int
+	pressureAt   func(time.Time) (int, bool)
 	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
@@ -128,6 +129,7 @@ type muxSession struct {
 	sessions     *int32
 	count        func(*int32, int32)
 	pressure     func() int
+	pressureAt   func(time.Time) (int, bool)
 	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
@@ -190,7 +192,10 @@ func (m muxSession) run(session *smux.Session) {
 	}()
 	var waiter *muxQueueWaiter
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), pressure: m.pressure, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, pressureAt: m.pressureAt, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		if m.tracePort != 0 {
+			m.local.registerTraceCarrier(waiter, m.traceCarrier)
+		}
 		defer m.local.leave(waiter)
 	}
 
@@ -242,7 +247,7 @@ func (m muxSession) run(session *smux.Session) {
 			continue
 
 		case <-ready:
-			incomingConn, ok := m.local.popForSession(waiter, session.CloseChan())
+			incomingConn, selection, ok := m.local.popForAdmission(waiter, session.CloseChan())
 			if !ok {
 				<-counter
 				continue
@@ -251,6 +256,26 @@ func (m muxSession) run(session *smux.Session) {
 			if !incomingConn.pairing.startOpen(incomingConn.timeCreated) {
 				<-counter
 				continue
+			}
+			var trace *muxAdmissionTrace
+			if incomingConn.pairing != nil && incomingConn.pairing.trace != nil {
+				attempt := *incomingConn.pairing.trace
+				attempt.selected = selection.at
+				attempt.queueUS = max(0, selection.at.UnixMicro()-attempt.accepted.UnixMicro())
+				attempt.selection = selection
+				attempt.sampleCarrier(m.traceCarrier)
+				attempt.stage("selected", selection.at, selection.carriers)
+				trace = &attempt
+			}
+			if m.ctx.Err() != nil || session.IsClosed() {
+				if trace != nil {
+					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
+				}
+				if incomingConn.pairing.claim() && !requeueLocal(m.local, incomingConn, m.limits, m.log) {
+					m.add(m.streams, -1)
+				}
+				<-counter
+				return
 			}
 			if expired(incomingConn) {
 				if incomingConn.pairing.claim() {
@@ -271,13 +296,12 @@ func (m muxSession) run(session *smux.Session) {
 					m.dropLocal(incomingConn)
 				})
 			}
-			trace := startMuxAdmissionTrace(incomingConn, m.tracePort, idleSince)
-			if trace != nil {
-				trace.sampleCarrier(m.traceCarrier)
-			}
 			stream, err := session.OpenStream()
 			if trace != nil {
 				trace.opened = time.Now()
+				if err != nil {
+					trace.stage(muxTraceWriteFailure(err), trace.opened, selection.carriers)
+				}
 			}
 			claimed := incomingConn.pairing.claim()
 			if timer != nil {
@@ -312,6 +336,9 @@ func (m muxSession) run(session *smux.Session) {
 			// Send the target port over the tunnel connection
 			_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
 			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
+				if trace != nil {
+					trace.stage(muxTraceWriteFailure(err), time.Now(), selection.carriers)
+				}
 				m.log.Tracef("failed to send address over stream: %v", err)
 				// Give back the mux slot this attempt took. It was not given
 				// back, so a session that failed this way MuxCon times stopped
@@ -335,8 +362,10 @@ func (m muxSession) run(session *smux.Session) {
 			_ = stream.SetWriteDeadline(time.Time{})
 			incomingConn.pairing = nil
 			if trace != nil {
+				announced := time.Now()
+				trace.stage("announced", announced, selection.carriers)
 				incomingConn.conn = &muxAdmissionReply{
-					Conn: incomingConn.conn, trace: *trace, announced: time.Now(), output: os.Stderr,
+					Conn: incomingConn.conn, trace: *trace, announced: announced, output: os.Stderr,
 					carrier: m.traceCarrier, streamID: stream.ID(),
 				}
 			}

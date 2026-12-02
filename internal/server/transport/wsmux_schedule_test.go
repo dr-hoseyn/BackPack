@@ -66,7 +66,7 @@ func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
 			candidates := testReadyCarriers(q)
 			b.ReportAllocs()
 			for b.Loop() {
-				if chooseReadyCarrier(candidates) == nil {
+				if rankReadyCarrier(candidates).waiter == nil {
 					b.Fatal("no ready carrier")
 				}
 			}
@@ -101,7 +101,7 @@ func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 				best = i
 			}
 		}
-		if chooseReadyCarrier(testReadyCarriers(q)) != carriers[best] {
+		if rankReadyCarrier(testReadyCarriers(q)).waiter != carriers[best] {
 			t.Fatalf("state %d changed congestion, bulk or readiness order", state)
 		}
 	}
@@ -426,15 +426,15 @@ func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 	}
 	slow.next = fast
 	q := muxLocalQueue{head: slow}
-	if got := chooseReadyCarrier(testReadyCarriers(&q)); got != slow {
+	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != slow {
 		t.Fatal("a small RTT difference displaced the ready carrier")
 	}
 	observed = 40 * time.Millisecond
-	if got := chooseReadyCarrier(testReadyCarriers(&q)); got != fast {
+	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != fast {
 		t.Fatal("a much faster ready carrier was overlooked")
 	}
 	pressure = 1
-	if got := chooseReadyCarrier(testReadyCarriers(&q)); got != slow {
+	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != slow {
 		t.Fatal("the RTT fallback bypassed TCP pressure")
 	}
 }
@@ -480,7 +480,7 @@ func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
 				carriers[2].draining = func() bool { return true }
 			}
 			q := muxLocalQueue{head: &carriers[0]}
-			if got := chooseReadyCarrier(testReadyCarriers(&q)); got != &carriers[tt.want] {
+			if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != &carriers[tt.want] {
 				t.Fatalf("selected carrier %p, want %d (%p)", got, tt.want, &carriers[tt.want])
 			}
 		})
@@ -500,7 +500,7 @@ func TestWSMuxRTTRankingAvoidsSamplingSiblingsThatCannotWin(t *testing.T) {
 	fastest := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 20 * time.Millisecond }}
 	slower.next, fast.next, tied.next = fast, tied, fastest
 	q := muxLocalQueue{head: slower}
-	if got := chooseReadyCarrier(testReadyCarriers(&q)); got != fastest {
+	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != fastest {
 		t.Fatal("missed a faster carrier after an equivalent sibling")
 	}
 }
@@ -578,4 +578,92 @@ func TestWSMuxDrainAfterNotificationPreservesFIFO(t *testing.T) {
 	draining.Store(false)
 	q.wait(first)
 	takeScheduledWSMux(t, q, first, 2)
+}
+
+func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
+	for _, change := range []string{"add", "remove selected", "cancel owner", "drain selected"} {
+		t.Run(change, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(3)
+			started, release, pushed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			var draining atomic.Bool
+			ownerDone := make(chan struct{})
+			first := wsMuxWaiter(0, func() int {
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return 0
+			})
+			first.ownerDone, first.draining = ownerDone, draining.Load
+			second, third := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			q.wait(first)
+			q.wait(second)
+			go func() {
+				q.push(LocalTCPConn{timeCreated: 1}, nil)
+				close(pushed)
+			}()
+			<-started
+			switch change {
+			case "add":
+				q.wait(third)
+			case "remove selected":
+				q.leave(first)
+			case "cancel owner":
+				close(ownerDone)
+			case "drain selected":
+				q.applyDrain(func() bool { draining.Store(true); return true })
+			}
+			close(release)
+			<-pushed
+			if change == "add" {
+				takeScheduledWSMux(t, q, first, 1)
+				if calls.Load() != 1 {
+					t.Fatalf("append forced %d rank passes, want one", calls.Load())
+				}
+				q.push(LocalTCPConn{timeCreated: 2}, nil)
+				takeScheduledWSMux(t, q, second, 2)
+				q.push(LocalTCPConn{timeCreated: 3}, nil)
+				takeScheduledWSMux(t, q, third, 3)
+				return
+			}
+			takeScheduledWSMux(t, q, second, 1)
+			if _, ok := q.popFor(first); ok {
+				t.Fatal("invalid carrier consumed a request")
+			}
+			q.push(LocalTCPConn{timeCreated: 2}, nil)
+			if change == "drain selected" {
+				q.applyDrain(func() bool { draining.Store(false); return true })
+				takeScheduledWSMux(t, q, first, 2)
+			} else {
+				q.wait(third)
+				takeScheduledWSMux(t, q, third, 2)
+			}
+		})
+	}
+}
+
+func TestWSMuxOneAssignmentPerNotification(t *testing.T) {
+	q := newBalancedMuxLocalQueue(2)
+	waiter := wsMuxWaiter(0, nil)
+	q.wait(waiter)
+	q.push(LocalTCPConn{timeCreated: 1}, nil)
+	q.push(LocalTCPConn{timeCreated: 2}, nil)
+	<-waiter.ready
+
+	popped := make(chan LocalTCPConn, 2)
+	var attempts sync.WaitGroup
+	for range 2 {
+		attempts.Go(func() {
+			if local, ok := q.popFor(waiter); ok {
+				popped <- local
+			}
+		})
+	}
+	attempts.Wait()
+	if len(popped) != 1 || (<-popped).timeCreated != 1 {
+		t.Fatal("concurrent pops did not claim exactly the first request")
+	}
+	q.wait(waiter)
+	takeScheduledWSMux(t, q, waiter, 2)
 }

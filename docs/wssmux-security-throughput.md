@@ -319,6 +319,49 @@ measurement. Median first-reply p50/p95/p99 was 121/121/1,060 ms for A,
 so these trials failed the workload integrity criteria.
 [Higher-RTT paced results](https://github.com/dr-hoseyn/BackPack/actions/runs/46842973477)
 
+### Regional WAN timeout investigation
+
+In the regional WAN artifacts for revision C, all 11 two-second probe
+deadlines matched late replies from the impaired carrier. The per-seed
+counts were 4, 3 and 4. To resolve reused source ports in the old trace,
+the match required a reply whose elapsed time was consistent with a probe
+that timed out. Queue time was at most 1 ms, stream open at most 88 µs,
+and target announcement at most 55 µs. First replies arrived 2.12 to
+4.80 seconds after announcement. TCP SRTT at selection ranged from 27.5 to
+43.1 ms. The server TCP not-sent queue was empty at selection and reply,
+the socket retransmission counter was unchanged, and the impaired netem
+queue reported no drops. This places the observed stall after admission on
+the slow bulk path. The historical traces do not locate the downstream
+stall within the client, relay or path.
+[Regional traces](https://github.com/dr-hoseyn/BackPack/actions/runs/46843871265)
+
+The opt-in loopback trace records a connection ID, each Carrier selection,
+the RTT estimate and TCP pressure used by the scheduler, and pool counts.
+Ready counts eligible workers with a free admission slot. Busy counts
+live workers currently opening a stream or without a free slot. Closed
+counts ended workers still registered during cleanup. The probe fixture
+correlates these stages with the deadline and reports Queue Wait, Carrier
+Unavailable, Write Timeout, Read Timeout or Probe Timeout, with totals by
+carrier. A late reply remains a probe failure and consumes its trace.
+
+The scheduler benchmark compares this change with the previous PR head,
+using identical TCP sockets and fixtures. It reports calls to
+`notifyBalanced`, snapshots, pointers copied, and retries per 1,000
+admissions. A separate microbenchmark times the normal choice and RTT
+preference using cached samples.
+
+The independent duplex stress test keeps 128 WSSMux carriers open for
+30 minutes per case. It keeps eight verified bulk streams active in both
+directions, presents 40/120 ms target RTT concurrently, and runs four
+consecutive churn phases with 8, 16, 32 and 64 workers. The workflow pairs
+GOMAXPROCS 1, 2, 4 and 8 with 0% and 0.1% packet loss. It cuts one non-bulk
+carrier while traffic is active and records replacement carriers. Each
+case reports process CPU, CPU per GiB of verified payload, admission and
+sampled queue-lock percentiles, peak RSS/heap/goroutines/FDs, GC pauses,
+payload throughput and verified goodput by direction. CPU includes the
+two endpoints and the test harness. The fixture enables diagnostic tracing
+and lock sampling in these builds.
+
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the

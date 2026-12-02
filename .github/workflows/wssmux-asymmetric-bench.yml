@@ -114,7 +114,7 @@ jobs:
           fixture=internal/server/transport/wsmux_rtt_benchmark_linux_test.go
           for revision in previous candidate; do
             ref=HEAD
-            if [[ "$revision" == previous ]]; then ref=8fc72b8dfcf7177fd4968efdfe9cf240f3cf2762; fi
+            if [[ "$revision" == previous ]]; then ref=cd966b92771b32dc1fd8f3c69cfe2c00dfa9bde1; fi
             tree="$RUNNER_TEMP/scheduler-$revision"
             git worktree add --detach "$tree" "$ref"
             cp "$fixture" "$tree/$fixture"
@@ -130,6 +130,11 @@ jobs:
                 | tee "$RUNNER_TEMP/scheduler-$revision-$pair.txt"
             done
           done
+      - name: Measure normal ranking and RTT preference separately
+        run: |
+          set -o pipefail
+          go test ./internal/server/transport -run '^$' -bench '^BenchmarkWSMuxRankingPhases$' \
+            -benchmem -benchtime=250ms -cpu=1 | tee "$RUNNER_TEMP/scheduler-phases.txt"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -194,3 +199,42 @@ jobs:
           path: |
             ${{ runner.temp }}/wan-*.txt
             ${{ runner.temp }}/wan-*.trace
+
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      matrix:
+        maxprocs: [1, 2, 4, 8]
+        loss: ['0%', '0.1%']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build stress fixture with lock timing
+        run: |
+          python3 .github/scripts/instrument-wssmux-scheduler.py . --stress
+          go test -c -o "$RUNNER_TEMP/wssmux-stress" ./internal/e2e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 ethtool
+          sudo modprobe ifb
+      - name: Run 30 minutes of duplex bulk and admission churn
+        env:
+          MAXPROCS: ${{ matrix.maxprocs }}
+          LOSS: ${{ matrix.loss }}
+        run: |
+          set -o pipefail
+          sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+            BP_WSSMUX_STRESS_LOSS="$LOSS" BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress.trace" \
+            BIN="$RUNNER_TEMP/wssmux-stress" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 35m' \
+            | tee "$RUNNER_TEMP/stress.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-stress-procs-${{ matrix.maxprocs }}-loss-${{ matrix.loss }}
+          path: |
+            ${{ runner.temp }}/stress.txt
+            ${{ runner.temp }}/stress.trace

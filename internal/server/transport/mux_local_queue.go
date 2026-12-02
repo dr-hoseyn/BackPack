@@ -19,18 +19,22 @@ type muxLocalQueue struct {
 	waiters map[*muxQueueWaiter]struct{}
 	// WebSocket mux spreads new users over healthy carriers; it must not
 	// inherit TCP Forward's preference for concentrating work on a warm pair.
-	balanced      bool
-	retrySlowOpen bool            // only secure WebSocket mux admissions
-	head, tail    *muxQueueWaiter // readiness order for WebSocket carriers
-	selected      *muxQueueWaiter
-	readyVersion  uint64
-	ranking       bool
-	candidates    []*muxQueueWaiter // scratch owned by the active ranking pass
-	lastUse       uint64
-	warm          [num3WarmCarriers]*muxQueueWaiter
-	warmTimer     *time.Timer
-	warmWaited    bool
-	interactive   *muxInteractiveQueue
+	balanced         bool
+	retrySlowOpen    bool            // only secure WebSocket mux admissions
+	head, tail       *muxQueueWaiter // readiness order for WebSocket carriers
+	selected         *muxQueueWaiter
+	readyVersion     uint64
+	readyInvalidated uint64 // removals and drain changes invalidate an in-flight ranking
+	ranking          bool
+	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
+	lastUse          uint64
+	warm             [num3WarmCarriers]*muxQueueWaiter
+	warmTimer        *time.Timer
+	warmWaited       bool
+	interactive      *muxInteractiveQueue
+	traceChoice      muxCarrierChoice
+	tracePort        int
+	traceCarriers    map[*muxQueueWaiter]struct{} // live workers, including workers without a free slot
 }
 
 type muxInteractiveQueue struct {
@@ -44,17 +48,21 @@ type muxQueueWaiter struct {
 	ready       chan struct{}
 	slots       chan struct{}
 	done        <-chan struct{}
+	ownerDone   <-chan struct{}
 	lastUse     uint64
 	warm        bool
 	interactive bool
 	pressure    func() int
+	pressureAt  func(time.Time) (int, bool)
 	rtt         func(time.Time) time.Duration
 	bulk        func() bool
 	draining    func() bool
 	prev, next  *muxQueueWaiter // linked only while waiting on a balanced queue
 }
 
-func (w *muxQueueWaiter) isClosed() bool { return muxCarrierClosed(w.done) }
+func (w *muxQueueWaiter) isClosed() bool {
+	return muxCarrierClosed(w.done) || muxCarrierClosed(w.ownerDone)
+}
 
 func (w *muxQueueWaiter) unavailable() bool {
 	return w.isClosed() || (w.draining != nil && w.draining())
@@ -170,8 +178,13 @@ func (q *muxLocalQueue) notify() {
 		// Socket observation on a closed carrier can report zero pressure.
 		// Do not interpret that as a healthy path while its worker is still
 		// waking up to leave the queue.
-		if q.selected != nil && q.selected.isClosed() {
-			q.removeWaiter(q.selected)
+		if next := q.selected; next != nil && next.unavailable() {
+			if next.isClosed() {
+				q.removeWaiter(next)
+			} else {
+				// Keep a draining waiter registered so undrain can wake it.
+				q.clearSelection(next)
+			}
 		}
 		if q.selected != nil || q.closed || q.depth() == 0 {
 			return
@@ -231,7 +244,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 	q.ranking = true
 	defer func() { q.ranking = false }()
 	for !q.closed && q.depth() != 0 && q.head != nil {
-		version := q.readyVersion
+		version, invalidated := q.readyVersion, q.readyInvalidated
 		i := q.interactive
 		interactive := i != nil && i.next(q.entries.Len())
 		for w := q.head; w != nil; w = w.next {
@@ -240,13 +253,14 @@ func (q *muxLocalQueue) notifyBalanced() {
 		candidates := q.candidates
 		q.mu.Unlock()
 
-		var next *muxQueueWaiter
+		var choice muxCarrierChoice
 		if i != nil {
-			next = chooseInteractiveCarrier(candidates, interactive)
+			choice = rankInteractiveCarrier(candidates, interactive)
 		}
-		if next == nil {
-			next = chooseReadyCarrier(candidates)
+		if choice.waiter == nil {
+			choice = rankReadyCarrier(candidates)
 		}
+		next := choice.waiter
 		clear(candidates)
 
 		q.mu.Lock()
@@ -254,8 +268,11 @@ func (q *muxLocalQueue) notifyBalanced() {
 		if q.closed || q.depth() == 0 {
 			return
 		}
-		if version != q.readyVersion || (i != nil && interactive != i.next(q.entries.Len())) ||
-			(next != nil && next.unavailable()) {
+		// Appends preserve the snapshot's readiness order. A valid choice
+		// can commit against that snapshot and the new carrier joins the next
+		// decision. Removals can move a waiter to the tail if it rejoins.
+		if invalidated != q.readyInvalidated || (i != nil && interactive != i.next(q.entries.Len())) ||
+			(next == nil && version != q.readyVersion) || (next != nil && next.unavailable()) {
 			continue
 		}
 		if next != nil {
@@ -263,42 +280,65 @@ func (q *muxLocalQueue) notifyBalanced() {
 				i.selected = interactive
 			}
 			q.selected = next
+			if q.tracePort != 0 {
+				q.traceChoice = choice
+			}
 			next.ready <- struct{}{}
 		}
 		return
 	}
 }
 
-// Preserve the shared channel's readiness order among healthy carriers. Quiet
-// long-lived streams are not evidence that a TCP socket is busy; ranking their
-// count changed healthy scheduling and regressed fresh-user latency in controls.
-// Prefer a carrier without recent bulk traffic when the kernel pressure ties.
-// The first idle carrier with zero pressure is optimal. If all carriers are
-// busy, use the best one immediately.
-func chooseReadyCarrier(candidates []*muxQueueWaiter) *muxQueueWaiter {
-	var next *muxQueueWaiter
-	var bestPressure int
+type muxCarrierChoice struct {
+	waiter   *muxQueueWaiter
+	pressure int
+	rtt      time.Duration
+}
+
+func (w *muxQueueWaiter) samplePressure(now time.Time) (int, bool) {
+	if w.pressureAt != nil {
+		return w.pressureAt(now)
+	}
+	if w.pressure != nil {
+		return w.pressure(), true
+	}
+	return 0, false
+}
+
+func (q *muxLocalQueue) applyDrain(update func() bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if update() {
+		q.readyVersion++
+		q.readyInvalidated++
+		q.notify()
+	}
+}
+
+func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
+	now := time.Now()
+	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, now), now)
+}
+
+// Preserve readiness order among healthy carriers. Prefer a carrier without
+// recent bulk traffic when TCP pressure ties.
+func chooseReadyCarrier(candidates []*muxQueueWaiter, now time.Time) muxCarrierChoice {
+	var best muxCarrierChoice
 	var bestBulk bool
 	for _, waiter := range candidates {
 		if waiter.unavailable() {
 			continue
 		}
-		pressure := 0
-		if waiter.pressure != nil {
-			pressure = waiter.pressure()
-		}
+		pressure, _ := waiter.samplePressure(now)
 		bulk := waiter.bulk != nil && waiter.bulk()
 		if pressure == 0 && !bulk {
-			return preferLowerRTT(candidates, waiter, pressure)
+			return muxCarrierChoice{waiter: waiter, pressure: pressure}
 		}
-		if next == nil || pressure < bestPressure || (pressure == bestPressure && bestBulk && !bulk) {
-			next, bestPressure, bestBulk = waiter, pressure, bulk
+		if best.waiter == nil || pressure < best.pressure || (pressure == best.pressure && bestBulk && !bulk) {
+			best, bestBulk = muxCarrierChoice{waiter: waiter, pressure: pressure}, bulk
 		}
 	}
-	if next == nil {
-		return nil
-	}
-	return preferLowerRTT(candidates, next, bestPressure)
+	return best
 }
 
 const (
@@ -306,70 +346,66 @@ const (
 	muxRTTMinPercent     = 25
 )
 
-// Keep the normal ranking unless the preferred carrier is substantially slower
-// than another ready carrier with no additional send pressure.
-func preferLowerRTT(candidates []*muxQueueWaiter, preferred *muxQueueWaiter, pressure int) *muxQueueWaiter {
-	if preferred.rtt == nil {
+// Keep the normal ranking unless a sibling is substantially faster with no
+// additional send pressure.
+func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
+	if preferred.waiter == nil || preferred.waiter.rtt == nil {
 		return preferred
 	}
-	now := time.Now()
-	slowRTT := preferred.rtt(now)
-	if slowRTT <= muxRTTMinImprovement {
+	preferred.rtt = preferred.waiter.rtt(now)
+	if preferred.rtt <= muxRTTMinImprovement {
 		return preferred
 	}
-	maxRTT := slowRTT - max(muxRTTMinImprovement, slowRTT*muxRTTMinPercent/100)
-	var best *muxQueueWaiter
-	var bestRTT time.Duration
-	var bestPressure int
+	maxRTT := preferred.rtt - max(muxRTTMinImprovement, preferred.rtt*muxRTTMinPercent/100)
+	var best muxCarrierChoice
 	var bestBulk bool
 	for _, waiter := range candidates {
-		if waiter == preferred || waiter.rtt == nil || waiter.unavailable() {
+		if waiter == preferred.waiter || waiter.rtt == nil || waiter.unavailable() {
 			continue
 		}
-		// Read the cached RTT first. Normal admissions already sample ready
-		// carriers and an unknown or slower RTT cannot justify a syscall here.
 		rtt := waiter.rtt(now)
 		if rtt <= 0 || rtt > maxRTT {
 			continue
 		}
-		// Still compare every cached RTT, but a worse RTT or a tie with
-		// an already ideal sibling cannot win. Leave its socket alone.
-		if best != nil && (rtt > bestRTT || (rtt == bestRTT && bestPressure == 0 && !bestBulk)) {
+		if best.waiter != nil && (rtt > best.rtt || (rtt == best.rtt && best.pressure == 0 && !bestBulk)) {
 			continue
 		}
-		nextPressure := 0
-		if waiter.pressure != nil {
-			nextPressure = waiter.pressure()
-			rtt = waiter.rtt(now) // the pressure read may have refreshed RTT
+		pressure, refreshed := waiter.samplePressure(now)
+		if refreshed {
+			rtt = waiter.rtt(now)
 		}
-		if rtt <= 0 || rtt > maxRTT || nextPressure > pressure {
+		if rtt <= 0 || rtt > maxRTT || pressure > preferred.pressure {
 			continue
 		}
 		bulk := waiter.bulk != nil && waiter.bulk()
-		if best == nil || rtt < bestRTT ||
-			(rtt == bestRTT && (nextPressure < bestPressure || (nextPressure == bestPressure && bestBulk && !bulk))) {
-			best, bestRTT, bestPressure, bestBulk = waiter, rtt, nextPressure, bulk
+		if best.waiter == nil || rtt < best.rtt ||
+			(rtt == best.rtt && (pressure < best.pressure || (pressure == best.pressure && bestBulk && !bulk))) {
+			best, bestBulk = muxCarrierChoice{waiter: waiter, pressure: pressure, rtt: rtt}, bulk
 		}
 	}
-	if best != nil {
+	if best.waiter != nil {
 		return best
 	}
 	return preferred
 }
 
-// chooseInteractiveCarrier is used only for a configured interactive port.
 // A busy class falls back to the normal congestion-aware scheduler.
-func chooseInteractiveCarrier(candidates []*muxQueueWaiter, interactive bool) *muxQueueWaiter {
+func rankInteractiveCarrier(candidates []*muxQueueWaiter, interactive bool) muxCarrierChoice {
+	now := time.Now()
 	for _, waiter := range candidates {
 		if waiter.interactive != interactive || waiter.unavailable() {
 			continue
 		}
-		if (waiter.pressure == nil || waiter.pressure() == 0) &&
-			(waiter.bulk == nil || !waiter.bulk()) {
-			return waiter
+		pressure, _ := waiter.samplePressure(now)
+		if pressure == 0 && (waiter.bulk == nil || !waiter.bulk()) {
+			choice := muxCarrierChoice{waiter: waiter}
+			if waiter.rtt != nil {
+				choice.rtt = waiter.rtt(now)
+			}
+			return choice
 		}
 	}
-	return nil
+	return muxCarrierChoice{}
 }
 
 func (q *muxLocalQueue) warmCarrier(waiter *muxQueueWaiter) {
@@ -463,6 +499,7 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 func (q *muxLocalQueue) removeWaiter(waiter *muxQueueWaiter) {
 	if _, exists := q.waiters[waiter]; exists && q.balanced {
 		q.readyVersion++
+		q.readyInvalidated++
 		if waiter.prev != nil {
 			waiter.prev.next = waiter.next
 		} else {
@@ -477,11 +514,17 @@ func (q *muxLocalQueue) removeWaiter(waiter *muxQueueWaiter) {
 	}
 	delete(q.waiters, waiter)
 	if q.selected == waiter {
-		q.selected = nil
-		select {
-		case <-waiter.ready:
-		default:
-		}
+		q.clearSelection(waiter)
+	}
+}
+
+// clearSelection requires mu and ownership of the current selection.
+func (q *muxLocalQueue) clearSelection(waiter *muxQueueWaiter) {
+	q.selected = nil
+	q.traceChoice = muxCarrierChoice{}
+	select {
+	case <-waiter.ready:
+	default:
 	}
 }
 
@@ -489,6 +532,7 @@ func (q *muxLocalQueue) leave(waiter *muxQueueWaiter) {
 	if waiter != nil {
 		q.mu.Lock()
 		q.removeWaiter(waiter)
+		delete(q.traceCarriers, waiter)
 		if waiter.warm {
 			for i, warm := range q.warm {
 				if warm == waiter {
@@ -522,10 +566,15 @@ func (q *muxLocalQueue) popFor(waiter *muxQueueWaiter) (LocalTCPConn, bool) {
 }
 
 func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct{}) (LocalTCPConn, bool) {
+	local, _, ok := q.popForAdmission(waiter, done)
+	return local, ok
+}
+
+func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan struct{}) (LocalTCPConn, muxTraceSelection, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if waiter != nil && q.balanced && q.selected != waiter {
-		return LocalTCPConn{}, false
+		return LocalTCPConn{}, muxTraceSelection{}, false
 	}
 	entries := &q.entries
 	if i := q.interactive; i != nil {
@@ -538,6 +587,7 @@ func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct
 			entries = &i.entries
 		}
 	}
+	choice := q.traceChoice
 	if waiter != nil {
 		q.removeWaiter(waiter)
 	}
@@ -545,7 +595,7 @@ func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct
 	// Closure after notification must leave the user's FIFO position intact.
 	if muxCarrierClosed(done) || (waiter != nil && (q.closed || waiter.unavailable())) {
 		q.notify()
-		return LocalTCPConn{}, false
+		return LocalTCPConn{}, muxTraceSelection{}, false
 	}
 	entry := entries.Front()
 	if entry == nil {
@@ -553,9 +603,16 @@ func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct
 		if q.interactive != nil {
 			q.notify()
 		}
-		return LocalTCPConn{}, false
+		return LocalTCPConn{}, muxTraceSelection{}, false
 	}
 	local := entries.Remove(entry).(LocalTCPConn)
+	var selection muxTraceSelection
+	if local.pairing != nil && local.pairing.trace != nil && waiter != nil {
+		selection = muxTraceSelection{
+			at: time.Now(), rtt: choice.rtt, pressure: choice.pressure,
+			carriers: q.traceCarrierCounts(waiter),
+		}
+	}
 	if i := q.interactive; i != nil {
 		if entries == &i.entries {
 			i.run = min(3, i.run+1)
@@ -572,7 +629,7 @@ func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct
 	} else if q.waiters != nil {
 		q.clearWarmWait()
 	}
-	return local, true
+	return local, selection, true
 }
 
 func (q *muxLocalQueue) drain(ctx context.Context, limits *limiter) {

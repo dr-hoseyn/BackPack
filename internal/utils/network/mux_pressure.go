@@ -31,12 +31,27 @@ func WSMuxPressure(conn net.Conn, rankRTT bool) (pressure func() int, rtt func(t
 	if !rankRTT {
 		return muxPressure(conn, wsMuxSampleInterval), nil
 	}
+	pressureAt, rtt := WSMuxPressureAt(conn, true)
+	return func() int {
+		pressure, _ := pressureAt(time.Now())
+		return pressure
+	}, rtt
+}
+
+// WSMuxPressureAt shares a scheduler pass's timestamp and reports whether a
+// new TCP observation could have changed the RTT estimate.
+func WSMuxPressureAt(conn net.Conn, rankRTT bool) (func(time.Time) (int, bool), func(time.Time) time.Duration) {
 	var estimate muxRTTEstimate
-	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), estimate.observe)
-	if sample == nil {
-		return func() int { return 0 }, nil
+	var observe func(time.Duration)
+	var rtt func(time.Time) time.Duration
+	if rankRTT {
+		observe, rtt = estimate.observe, estimate.rtt
 	}
-	return muxPressureSampler(sample, wsMuxSampleInterval), estimate.rtt
+	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), observe)
+	if sample == nil {
+		return func(time.Time) (int, bool) { return 0, false }, nil
+	}
+	return muxPressureSamplerAt(sample, wsMuxSampleInterval), rtt
 }
 
 type muxRTTEstimate struct {
@@ -133,15 +148,23 @@ func tcpMuxPressureSampler(sample func() (int, bool)) func() int {
 }
 
 func muxPressureSampler(sample func() (int, bool), interval time.Duration) func() int {
+	read := muxPressureSamplerAt(sample, interval)
+	return func() int {
+		pressure, _ := read(time.Now())
+		return pressure
+	}
+}
+
+func muxPressureSamplerAt(sample func() (int, bool), interval time.Duration) func(time.Time) (int, bool) {
 	var mu sync.Mutex
 	var sampled time.Time
 	var penalty int
 	var backlogged bool
-	return func() int {
+	return func(now time.Time) (int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		now := time.Now()
-		if sampled.IsZero() || now.Sub(sampled) >= interval {
+		refreshed := sampled.IsZero() || now.Sub(sampled) >= interval
+		if refreshed {
 			sampled = now
 			next, queued := sample()
 			// The last rate sample may come from an idle heartbeat. Confirm
@@ -151,6 +174,6 @@ func muxPressureSampler(sample func() (int, bool), interval time.Duration) func(
 			}
 			penalty, backlogged = next, queued
 		}
-		return penalty
+		return penalty, refreshed
 	}
 }

@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,8 @@ import (
 
 type asymmetricAdmission struct {
 	source, carrier              int
+	id                           uint64
+	accepted                     int64
 	queue, open, announce, reply int64
 	tcpRTT                       int64
 }
@@ -40,9 +43,9 @@ func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 		var a asymmetricAdmission
 		var stream, notSentStart, notSentEnd, retransStart, retransEnd, rttStart int
 		var tcpAvailable bool
-		n, _ := fmt.Sscanf(scanner.Text(), "WSSMUX_ADMISSION source_port=%d queue_us=%d open_us=%d announce_us=%d reply_us=%d carrier_port=%d stream_id=%d tcp_available=%t notsent_start=%d notsent_end=%d retrans_start=%d retrans_end=%d tcp_rtt_start_us=%d tcp_rtt_end_us=%d",
-			&a.source, &a.queue, &a.open, &a.announce, &a.reply, &a.carrier, &stream, &tcpAvailable, &notSentStart, &notSentEnd, &retransStart, &retransEnd, &rttStart, &a.tcpRTT)
-		if n == 14 {
+		n, _ := fmt.Sscanf(scanner.Text(), "WSSMUX_ADMISSION source_port=%d queue_us=%d open_us=%d announce_us=%d reply_us=%d carrier_port=%d stream_id=%d tcp_available=%t notsent_start=%d notsent_end=%d retrans_start=%d retrans_end=%d tcp_rtt_start_us=%d tcp_rtt_end_us=%d id=%d accepted_us=%d",
+			&a.source, &a.queue, &a.open, &a.announce, &a.reply, &a.carrier, &stream, &tcpAvailable, &notSentStart, &notSentEnd, &retransStart, &retransEnd, &rttStart, &a.tcpRTT, &a.id, &a.accepted)
+		if n >= 14 {
 			if !tcpAvailable {
 				a.tcpRTT = 0
 			}
@@ -53,6 +56,142 @@ func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 		t.Fatal(err)
 	}
 	return records
+}
+
+type wanProbe struct {
+	port      int
+	at, ended time.Time
+	first     time.Duration
+	phase     string
+	err       error
+}
+
+func runWANProbe(entry string, request []byte) (p wanProbe) {
+	p.at = time.Now()
+	defer func() { p.ended = time.Now() }()
+	p.phase = "dial"
+	conn, err := net.DialTimeout("tcp", entry, 2*time.Second)
+	if err != nil {
+		p.err = err
+		return
+	}
+	defer conn.Close()
+	p.port = conn.LocalAddr().(*net.TCPAddr).Port
+	p.phase = "write"
+	if p.err = conn.SetDeadline(p.at.Add(2 * time.Second)); p.err != nil {
+		return
+	}
+	if n, err := conn.Write(request); err != nil || n != len(request) {
+		p.err = err
+		if p.err == nil {
+			p.err = io.ErrShortWrite
+		}
+		return
+	}
+	p.phase = "read"
+	reply := make([]byte, len(request))
+	_, p.err = io.ReadFull(conn, reply[:1])
+	p.first = time.Since(p.at)
+	if p.err == nil {
+		_, p.err = io.ReadFull(conn, reply[1:])
+	}
+	if p.err == nil && !bytes.Equal(reply, request) {
+		p.err = fmt.Errorf("probe echo mismatch")
+	}
+	return
+}
+
+type wanStage struct {
+	id                                      uint64
+	source, carrier                         int
+	accepted, at, rtt                       int64
+	name                                    string
+	pressure, ready, busy, draining, closed int
+}
+
+func readWANStages(t *testing.T, path string) map[int][]wanStage {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	bySource := make(map[int][]wanStage)
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if !strings.HasPrefix(scanner.Text(), "WSSMUX_STAGE ") {
+			continue
+		}
+		e := parseWANStage(t, scanner.Text())
+		bySource[e.source] = append(bySource[e.source], e)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return bySource
+}
+
+func parseWANStage(t *testing.T, line string) wanStage {
+	t.Helper()
+	var e wanStage
+	n, err := fmt.Sscanf(line, "WSSMUX_STAGE source_port=%d id=%d accepted_us=%d at_us=%d stage=%s carrier_port=%d rank_rtt_us=%d pressure=%d ready=%d busy=%d draining=%d closed=%d",
+		&e.source, &e.id, &e.accepted, &e.at, &e.name, &e.carrier, &e.rtt, &e.pressure, &e.ready, &e.busy, &e.draining, &e.closed)
+	if n != 12 || err != nil {
+		t.Fatalf("malformed admission stage: %q", line)
+	}
+	return e
+}
+
+func matchWANStage(p wanProbe, events []wanStage) (stage wanStage) {
+	for _, e := range events {
+		// The server records acceptance at millisecond precision.
+		if e.accepted >= p.at.UnixMicro()-999 && e.accepted <= p.ended.UnixMicro() &&
+			e.at <= p.ended.UnixMicro() && e.at >= stage.at {
+			stage = e
+		}
+	}
+	return
+}
+
+func wanTimeoutReason(p wanProbe, stage wanStage, lateReply bool) string {
+	switch p.phase {
+	case "dial":
+		return "Probe Timeout"
+	case "write":
+		return "Write Timeout"
+	}
+	switch stage.name {
+	case "selected", "write_timeout":
+		return "Write Timeout"
+	case "announced":
+		return "Read Timeout"
+	case "carrier_unavailable":
+		return "Carrier Unavailable"
+	case "accepted", "requeued", "expired", "rejected":
+		if stage.ready+stage.busy == 0 {
+			return "Carrier Unavailable"
+		}
+		return "Queue Wait"
+	}
+	if lateReply {
+		return "Read Timeout"
+	}
+	return "Probe Timeout"
+}
+
+func matchWANReply(p wanProbe, stage wanStage, replies []asymmetricAdmission) int {
+	for i, a := range replies {
+		if a.id != 0 {
+			if a.id == stage.id {
+				return i
+			}
+			continue
+		}
+		if p.err == nil || time.Duration(a.queue+a.open+a.announce+a.reply)*time.Microsecond >= p.ended.Sub(p.at)-30*time.Millisecond {
+			return i
+		}
+	}
+	return -1
 }
 
 func asymmetricCommand(t *testing.T, name string, args ...string) string {
@@ -71,16 +210,25 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 	asymmetricCommand(t, "tc", "qdisc", "add", "dev", "lo", "handle", "ffff:", "ingress")
 	type pathConfig struct {
 		device, priority, delay, rate, loss string
-		port                                int
+		ports                               []int
 		jitter                              string
 	}
-	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", port: tunnel}
+	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", ports: []int{tunnel}}
+	if scenario == "stress" {
+		normal.rate = "500mbit"
+		normal.loss = os.Getenv("BP_WSSMUX_STRESS_LOSS")
+	}
 	paths := []pathConfig{normal}
 	for i, victim := range victims {
 		path := normal
-		path.device, path.priority, path.port = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), victim
+		path.device, path.priority, path.ports = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), []int{victim}
 		switch scenario {
 		case "baseline":
+		case "stress":
+			if i != 0 {
+				continue
+			}
+			path.delay, path.ports = "60ms", victims
 		case "loss":
 			path.loss = "1%"
 		case "loss-high":
@@ -124,12 +272,76 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 		}
 		args = append(args, "loss", path.loss, "rate", path.rate, "limit", limit, "seed", seed)
 		asymmetricCommand(t, "tc", args...)
-		for _, direction := range []string{"dport", "sport"} {
-			asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
-				"match", "ip", "protocol", "6", "0xff", "match", "ip", direction, strconv.Itoa(path.port), "0xffff",
-				"action", "mirred", "egress", "redirect", "dev", path.device)
+		for _, port := range path.ports {
+			for _, direction := range []string{"dport", "sport"} {
+				asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", path.priority, "u32",
+					"match", "ip", "protocol", "6", "0xff", "match", "ip", direction, strconv.Itoa(port), "0xffff",
+					"action", "mirred", "egress", "redirect", "dev", path.device)
+			}
 		}
 	}
+}
+
+func prepareWANTrace(t *testing.T, entryPort int, path string) *os.File {
+	t.Helper()
+	t.Setenv("BP_WSSMUX_TRACE_PORT", strconv.Itoa(entryPort))
+	var trace *os.File
+	var err error
+	if path != "" {
+		trace, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+	} else {
+		trace, err = os.CreateTemp(t.TempDir(), "admissions")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = trace
+	t.Cleanup(func() { os.Stderr = original; trace.Close() })
+	return trace
+}
+
+func warmWANPool(t *testing.T, tun *tunnel, trace *os.File, poolSize int) map[int]net.Conn {
+	t.Helper()
+	// Identify the full pool and keep a stream on each carrier. The scaling
+	// cases keep the same offered bulk workload and vary ready pool size.
+	bulk := make(map[int]net.Conn)
+	t.Cleanup(func() {
+		for _, conn := range bulk {
+			conn.Close()
+		}
+	})
+	for attempt := 0; len(bulk) < poolSize && attempt < poolSize*16; attempt++ {
+		conn, err := net.DialTimeout("tcp", tun.Entry, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := conn.LocalAddr().(*net.TCPAddr).Port
+		if err := wssmuxRecoveryEcho(conn, []byte("warmup")); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		var carrier int
+		waitWSSMuxRecoveryCondition(t, time.Second, "warmup admission trace", func() bool {
+			for _, a := range readAsymmetricAdmissions(t, trace.Name()) {
+				if a.source == port && a.carrier != 0 {
+					carrier = a.carrier
+					return true
+				}
+			}
+			return false
+		})
+		if _, exists := bulk[carrier]; exists {
+			conn.Close()
+			time.Sleep(20 * time.Millisecond)
+		} else {
+			bulk[carrier] = conn
+		}
+	}
+	if len(bulk) != poolSize {
+		t.Fatalf("observed %d distinct data carriers, want %d", len(bulk), poolSize)
+	}
+	return bulk
 }
 
 // Run only in a disposable network namespace. The carrier is identified by the
@@ -185,63 +397,13 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		poolSize, probeDuration = 64, 3*time.Minute
 	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
-	t.Setenv("BP_WSSMUX_TRACE_PORT", strconv.Itoa(entryPort))
-	var trace *os.File
-	var err error
-	if path := os.Getenv("BP_ASYMMETRIC_TRACE"); path != "" {
-		trace, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
-	} else {
-		trace, err = os.CreateTemp(t.TempDir(), "admissions")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	original := os.Stderr
-	os.Stderr = trace
-	t.Cleanup(func() { os.Stderr = original; trace.Close() })
+	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_ASYMMETRIC_TRACE"))
 	tun := runPair(t, server, client, entryPort, tunnelPort)
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
 
-	// Identify the full pool and keep a stream on each carrier. The scaling
-	// cases keep the same offered bulk workload and vary ready pool size.
-	bulk := make(map[int]net.Conn)
-	defer func() {
-		for _, conn := range bulk {
-			conn.Close()
-		}
-	}()
-	for attempt := 0; len(bulk) < poolSize && attempt < poolSize*16; attempt++ {
-		conn, err := net.DialTimeout("tcp", tun.Entry, time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := conn.LocalAddr().(*net.TCPAddr).Port
-		if err := wssmuxRecoveryEcho(conn, []byte("warmup")); err != nil {
-			conn.Close()
-			t.Fatal(err)
-		}
-		var carrier int
-		waitWSSMuxRecoveryCondition(t, time.Second, "warmup admission trace", func() bool {
-			for _, a := range readAsymmetricAdmissions(t, trace.Name()) {
-				if a.source == port && a.carrier != 0 {
-					carrier = a.carrier
-					return true
-				}
-			}
-			return false
-		})
-		if _, exists := bulk[carrier]; exists {
-			conn.Close()
-			time.Sleep(20 * time.Millisecond)
-		} else {
-			bulk[carrier] = conn
-		}
-	}
-	if len(bulk) != poolSize {
-		t.Fatalf("observed %d distinct data carriers, want %d", len(bulk), poolSize)
-	}
+	bulk := warmWANPool(t, tun, trace, poolSize)
 	ports := make([]int, 0, len(bulk))
 	for port := range bulk {
 		ports = append(ports, port)
@@ -311,13 +473,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	time.Sleep(time.Second)
 
-	type probe struct {
-		port  int
-		first time.Duration
-		err   error
-		at    time.Time
-	}
-	results := make([][]probe, probeWorkersCount)
+	results := make([][]wanProbe, probeWorkersCount)
 	probeEnd := time.Now().Add(probeDuration)
 	var probeWorkers sync.WaitGroup
 	for worker := range results {
@@ -327,35 +483,8 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 					probeDuration != 0 && !time.Now().Before(probeEnd) {
 					break
 				}
-				now := time.Now()
-				p := probe{at: now}
-				conn, err := net.DialTimeout("tcp", tun.Entry, 2*time.Second)
-				if err == nil {
-					p.port = conn.LocalAddr().(*net.TCPAddr).Port
-					request := fmt.Appendf(nil, "short-connection-%d-%d", worker, i)
-					err = conn.SetDeadline(now.Add(2 * time.Second))
-					if err == nil {
-						var n int
-						n, err = conn.Write(request)
-						if err == nil && n != len(request) {
-							err = io.ErrShortWrite
-						}
-					}
-					if err == nil {
-						reply := make([]byte, len(request))
-						_, err = io.ReadFull(conn, reply[:1])
-						p.first = time.Since(now)
-						if err == nil {
-							_, err = io.ReadFull(conn, reply[1:])
-						}
-						if err == nil && !bytes.Equal(reply, request) {
-							err = fmt.Errorf("probe echo mismatch")
-						}
-					}
-					conn.Close()
-				}
-				p.err = err
-				results[worker] = append(results[worker], p)
+				request := fmt.Appendf(nil, "short-connection-%d-%d", worker, i)
+				results[worker] = append(results[worker], runWANProbe(tun.Entry, request))
 				time.Sleep(20 * time.Millisecond)
 			}
 		})
@@ -403,27 +532,47 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	var latencies, queues, opens, replies, victimLatencies, tcpRTTs []int64
 	perCarrier := make(map[int]int)
 	var failed, timeouts, missing, extraTraces int
+	timeoutsByCarrier := make(map[int]int)
+	timeoutReasons := make(map[string]int)
+	stages := readWANStages(t, trace.Name())
 	probes := slices.Concat(results[:]...)
-	slices.SortFunc(probes, func(a, b probe) int { return a.at.Compare(b.at) })
+	slices.SortFunc(probes, func(a, b wanProbe) int { return a.at.Compare(b.at) })
 	count := len(probes)
 	for _, p := range probes {
+		stage := matchWANStage(p, stages[p.port])
+		sourceReplies := bySource[p.port]
+		var a asymmetricAdmission
+		index := matchWANReply(p, stage, sourceReplies)
+		if index >= 0 {
+			a = sourceReplies[index]
+			bySource[p.port] = slices.Delete(sourceReplies, index, index+1)
+		}
+		carrier := stage.carrier
+		if carrier == 0 {
+			carrier = a.carrier
+		}
+		if carrier != 0 {
+			perCarrier[carrier]++
+		}
 		if p.err != nil {
 			failed++
-			if e, ok := p.err.(net.Error); ok && e.Timeout() {
+			var timeout net.Error
+			if errors.As(p.err, &timeout) && timeout.Timeout() {
 				timeouts++
+				reason := wanTimeoutReason(p, stage, index >= 0)
+				timeoutReasons[reason]++
+				timeoutsByCarrier[carrier]++
+				t.Logf("WAN_TIMEOUT reason=%q source=%d carrier=%d impaired=%t stage=%s rank_rtt_us=%d pressure=%d ready=%d busy=%d draining=%d closed=%d queue_us=%d open_us=%d announce_us=%d reply_us=%d",
+					reason, p.port, carrier, slices.Contains(victims, carrier), stage.name, stage.rtt, stage.pressure, stage.ready, stage.busy, stage.draining, stage.closed, a.queue, a.open, a.announce, a.reply)
 			}
 			t.Errorf("probe failed: %v", p.err)
 			continue
 		}
 		latencies = append(latencies, p.first.Microseconds())
-		traces := bySource[p.port]
-		if len(traces) == 0 {
+		if index < 0 {
 			missing++
 			continue
 		}
-		a := traces[0]
-		bySource[p.port] = traces[1:]
-		perCarrier[a.carrier]++
 		queues = append(queues, a.queue)
 		opens = append(opens, a.open)
 		replies = append(replies, a.reply)
@@ -455,7 +604,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		percentile(victimLatencies, 99), percentile(queues, 99), percentile(opens, 99), percentile(replies, 99), float64(bulkBytes.Load())*8/elapsed.Seconds()/1e6,
 		percentile(tcpRTTs, 50), percentile(tcpRTTs, 95), len(tcpRTTs), elapsed.Seconds(), userCPU+systemCPU,
 		(userCPU+systemCPU)*100/elapsed.Seconds(), (userCPU+systemCPU)/bulkGiB, after.Maxrss)
-	t.Logf("CARRIER_COUNTS %v", perCarrier)
+	t.Logf("CARRIER_COUNTS admissions=%v timeouts=%v reasons=%v impaired=%v", perCarrier, timeoutsByCarrier, timeoutReasons, victims)
 	for i := range victims {
 		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", fmt.Sprintf("bpvictim%d", i)))
 	}

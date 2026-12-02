@@ -47,6 +47,7 @@ func nowMillis() int64 { return time.Now().UnixMilli() }
 // queuedMuxPairing owns a socket's deadline from queue admission through
 // stream opening. Only one of expiry, pairing or generation drain takes it.
 type queuedMuxPairing struct {
+	trace         *muxAdmissionTrace
 	mu            sync.Mutex
 	timer         *time.Timer
 	released      bool // the deadline or another carrier owns the local socket
@@ -149,6 +150,9 @@ func requeueLocal(queue *muxLocalQueue, conn LocalTCPConn, lim *limiter, logger 
 	if expired(conn) {
 		drop(conn, lim, logger)
 		return false
+	}
+	if conn.pairing != nil && conn.pairing.trace != nil {
+		conn.pairing.trace.stage("requeued", time.Now(), queue.traceCounts())
 	}
 	if queue.push(conn, nil) {
 		return true

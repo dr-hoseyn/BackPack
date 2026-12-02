@@ -42,52 +42,59 @@ func (d *wsMuxDrain) watch(ctx context.Context, path string, log *logrus.Logger,
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if d.reload(path, log) {
-				q.mu.Lock()
-				q.readyVersion++
-				q.notify()
-				q.mu.Unlock()
+			peers, ok := readWSMuxDrain(path, log)
+			if ok {
+				q.applyDrain(func() bool { return d.update(peers) })
 			}
 		}
 	}
 }
 
-func (d *wsMuxDrain) reload(path string, log *logrus.Logger) bool {
+// A nil map means the marker is absent. Apply the result under the same queue
+// lock as pop so the change has a defined order relative to assignments.
+func (d *wsMuxDrain) update(peers map[netip.AddrPort]struct{}) bool {
+	previous := d.peers.Load()
+	if peers == nil {
+		return d.peers.Swap(nil) != nil
+	}
+	if previous != nil && maps.Equal(*previous, peers) {
+		return false
+	}
+	d.peers.Store(&peers)
+	return true
+}
+
+func readWSMuxDrain(path string, log *logrus.Logger) (map[netip.AddrPort]struct{}, bool) {
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
-		return d.peers.Swap(nil) != nil
+		return nil, true
 	}
 	if err != nil {
 		log.Debugf("read WSSMux drain peers: %v", err)
-		return false
+		return nil, false
 	}
 	if !info.Mode().IsRegular() {
-		return false
+		return nil, false
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	defer file.Close()
 	const maxSize = 16 << 10
 	body, err := io.ReadAll(io.LimitReader(file, maxSize+1))
 	if err != nil || len(body) > maxSize {
 		log.Debug("invalid WSSMux drain peers file")
-		return false
+		return nil, false
 	}
 	peers := make(map[netip.AddrPort]struct{})
 	for _, addr := range strings.Fields(string(body)) {
 		peer, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			log.Debugf("invalid WSSMux drain peer: %q", addr)
-			return false
+			return nil, false
 		}
 		peers[peer] = struct{}{}
 	}
-	previous := d.peers.Load()
-	if previous != nil && maps.Equal(*previous, peers) {
-		return false
-	}
-	d.peers.Store(&peers)
-	return true
+	return peers, true
 }

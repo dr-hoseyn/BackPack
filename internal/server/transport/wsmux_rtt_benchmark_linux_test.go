@@ -58,6 +58,31 @@ type schedulerBenchMutex struct {
 
 var schedulerBenchTiming atomic.Bool
 
+var schedulerBenchLastLock atomic.Pointer[schedulerBenchMutex]
+var schedulerBenchStress atomic.Bool
+
+func WSMuxBenchStartLockTiming() {
+	schedulerBenchLastLock.Store(nil)
+	schedulerBenchStress.Store(true)
+	schedulerBenchTiming.Store(true)
+}
+
+func WSMuxBenchLockP99() int64 {
+	schedulerBenchTiming.Store(false)
+	lock := schedulerBenchLastLock.Load()
+	if lock == nil {
+		return -1
+	}
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
+	values := lock.hold.values[:min(lock.hold.count, schedulerSampleCount)]
+	if len(values) == 0 {
+		return -1
+	}
+	slices.Sort(values)
+	return values[(len(values)*99+99)/100-1]
+}
+
 func (m *schedulerBenchMutex) Lock() {
 	sample := schedulerBenchTiming.Load() && m.sequence.Add(1)%31 == 0
 	var waiting time.Time
@@ -66,6 +91,9 @@ func (m *schedulerBenchMutex) Lock() {
 	}
 	m.mu.Lock()
 	if sample {
+		if schedulerBenchStress.Load() {
+			schedulerBenchLastLock.Store(m)
+		}
 		m.start = time.Now()
 		m.wait.record(m.start.Sub(waiting))
 	}
@@ -80,6 +108,8 @@ func (m *schedulerBenchMutex) Unlock() {
 	}
 	m.mu.Unlock()
 }
+
+var schedulerReportWork = func(*testing.B, *muxLocalQueue) {}
 
 func reportSchedulerP99(b *testing.B, values []int64, metric string) {
 	if len(values) != 0 {
@@ -211,6 +241,7 @@ func benchmarkWSMuxAdmission(b *testing.B, size int, scenario string) {
 	b.ReportMetric(float64(memAfter.NumGC-memBefore.NumGC)/elapsed.Seconds(), "GC-cycles/s")
 	b.ReportMetric(float64(memAfter.PauseTotalNs-memBefore.PauseTotalNs)/float64(b.N), "GC-pause-ns/op")
 
+	schedulerReportWork(b, q)
 	var waits []int64
 	for i := range admissions {
 		s := &admissions[i]
