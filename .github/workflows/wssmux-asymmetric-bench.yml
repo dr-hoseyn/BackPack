@@ -216,6 +216,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build stress fixture with lock timing
+        id: stress-build
         run: |
           python3 .github/scripts/instrument-wssmux-scheduler.py . --stress
           go test -c -o "$RUNNER_TEMP/wssmux-stress" ./internal/e2e
@@ -235,6 +236,7 @@ jobs:
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
             | tee "$RUNNER_TEMP/stress-smoke.txt"
       - name: Run 30 minutes of duplex bulk and admission churn
+        if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
         env:
           MAXPROCS: ${{ matrix.maxprocs }}
           LOSS: ${{ matrix.loss }}

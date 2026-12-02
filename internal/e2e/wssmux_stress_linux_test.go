@@ -79,7 +79,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				t.Errorf("start bulk carrier %d: %v", port, err)
 				return
 			}
-			if err := runStressDuplex(conn, stop, 1, &traffic[i].up, &traffic[i].down); err != nil {
+			if err := runStressDuplex(conn, stop, 1, &traffic[i].down); err != nil {
 				t.Errorf("bulk carrier %d: %v", port, err)
 			}
 		})
@@ -92,9 +92,9 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		}
 		return true
 	})
-	var initialWritten, initialUp, initialDown int64
+	var initialReceived, initialUp, initialDown int64
 	for i := range traffic {
-		initialWritten += traffic[i].up.written.Load() + traffic[i].down.written.Load()
+		initialReceived += traffic[i].up.received.Load() + traffic[i].down.received.Load()
 		initialUp += traffic[i].up.verified.Load()
 		initialDown += traffic[i].down.verified.Load()
 	}
@@ -180,19 +180,18 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	runtime.ReadMemStats(&finalMem)
 	lockP99 := readLockP99()
-	stopBulk()
-	bulk.Wait()
-
-	var up, down, written int64
+	var up, down, received int64
 	for i := range traffic {
 		u, d := traffic[i].up.verified.Load(), traffic[i].down.verified.Load()
 		if u == 0 || d == 0 {
 			t.Errorf("bulk worker %d had no verified payload in one direction", i)
 		}
 		up, down = up+u, down+d
-		written += traffic[i].up.written.Load() + traffic[i].down.written.Load()
+		received += traffic[i].up.received.Load() + traffic[i].down.received.Load()
 	}
-	up, down, written = up-initialUp, down-initialDown, written-initialWritten
+	up, down, received = up-initialUp, down-initialDown, received-initialReceived
+	stopBulk()
+	bulk.Wait()
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
 	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
@@ -207,14 +206,14 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		poolSize, runtime.GOMAXPROCS(0), loss, elapsed.Seconds(), count, len(failures), reasons, reconnects, cpu, cpu/(float64(goodput)/(1<<30)),
 		stressPercentile(samples, 50), stressPercentile(samples, 95), stressPercentile(samples, 99), lockP99, peakG, peakFD, peakHeap, after.Maxrss,
 		finalMem.NumGC-initialMem.NumGC, finalMem.PauseTotalNs-initialMem.PauseTotalNs,
-		stressMbps(written, elapsed), stressMbps(goodput, elapsed), stressMbps(up, elapsed), stressMbps(down, elapsed))
+		stressMbps(received, elapsed), stressMbps(goodput, elapsed), stressMbps(up, elapsed), stressMbps(down, elapsed))
 	for _, device := range []string{"bpnormal", "bpvictim0"} {
 		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", device))
 	}
 }
 
 type stressDirection struct {
-	written  atomic.Int64
+	received atomic.Int64
 	verified atomic.Int64
 }
 
@@ -304,7 +303,11 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 		return err
 	}
 	worker := &traffic[command[0]]
-	return runStressDuplex(conn, stop, 2, &worker.down, &worker.up)
+	err := runStressDuplex(conn, stop, 2, &worker.up)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "WSSMUX_STRESS_BACKEND worker=%d error=%q\n", command[0], err)
+	}
+	return err
 }
 
 func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
@@ -325,7 +328,7 @@ func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := make(chan error, 1)
-	go func() { result <- runStressDuplex(client, stop, 1, &traffic[0].up, &traffic[0].down) }()
+	go func() { result <- runStressDuplex(client, stop, 1, &traffic[0].down) }()
 	waitWSSMuxRecoveryCondition(t, time.Second, "duplex block verification", func() bool {
 		return traffic[0].up.verified.Load() != 0 && traffic[0].down.verified.Load() != 0
 	})
@@ -335,7 +338,7 @@ func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
 	}
 }
 
-func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, sent, received *stressDirection) error {
+func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, received *stressDirection) error {
 	const block = 16 << 10
 	const bitsPerSecond = 30_000_000
 	result := make(chan error, 1)
@@ -356,9 +359,12 @@ func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, sent, rec
 			case <-ticker.C:
 				binary.LittleEndian.PutUint64(payload[1:], i)
 				n, err := conn.Write(payload)
-				sent.written.Add(int64(n))
-				if err != nil || n != len(payload) {
-					result <- errors.Join(err, io.ErrShortWrite)
+				if err != nil {
+					result <- fmt.Errorf("write bulk block %d: %w", i, err)
+					return
+				}
+				if n != len(payload) {
+					result <- io.ErrShortWrite
 					return
 				}
 			}
@@ -371,10 +377,17 @@ func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, sent, rec
 		if readErr = conn.SetReadDeadline(time.Now().Add(8 * time.Second)); readErr != nil {
 			break
 		}
-		if _, readErr = io.ReadFull(conn, data[:1]); readErr != nil || data[0] == 0 {
+		if _, readErr = io.ReadFull(conn, data[:1]); readErr != nil {
+			readErr = fmt.Errorf("read bulk header %d: %w", i, readErr)
 			break
 		}
-		if _, readErr = io.ReadFull(conn, data[1:]); readErr != nil {
+		if data[0] == 0 {
+			break
+		}
+		n, err := io.ReadFull(conn, data[1:])
+		received.received.Add(int64(1 + n))
+		if err != nil {
+			readErr = fmt.Errorf("read bulk payload %d: %w", i, err)
 			break
 		}
 		binary.LittleEndian.PutUint64(want[1:], i)
@@ -417,6 +430,10 @@ func readStressTrace(t *testing.T, path string, start time.Time, initial map[int
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if strings.HasPrefix(line, "WSSMUX_STRESS_BACKEND ") {
+			t.Log(line)
+			continue
+		}
 		if peer, ok := strings.CutPrefix(line, "WSSMUX_CARRIER peer="); ok {
 			_, raw, err := net.SplitHostPort(peer)
 			port, _ := strconv.Atoi(raw)
