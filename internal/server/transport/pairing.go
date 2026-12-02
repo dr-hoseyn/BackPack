@@ -152,23 +152,23 @@ func requeueLocal(queue *muxLocalQueue, conn LocalTCPConn, lim *limiter, logger 
 		trace = conn.pairing.trace
 	}
 	if expired(conn) {
-		if trace != nil {
+		if trace != nil && queue.traceStages {
 			trace.stage("expired", time.Now(), queue.traceCounts())
 		}
 		drop(conn, lim, logger)
 		return false
 	}
 	var retryAt time.Time
-	if trace != nil {
+	if trace != nil && queue.traceStages {
 		retryAt = time.Now()
 	}
 	if queue.push(conn, nil) {
-		if trace != nil {
+		if trace != nil && queue.traceStages {
 			trace.stage("requeued", retryAt, queue.traceCounts())
 		}
 		return true
 	}
-	if trace != nil {
+	if trace != nil && queue.traceStages {
 		trace.stage("rejected", time.Now(), queue.traceCounts())
 	}
 	if conn.conn != nil {

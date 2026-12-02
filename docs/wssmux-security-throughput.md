@@ -201,6 +201,10 @@ the namespace's loopback MTU, offloads and qdiscs.
 
 ### WSSMux admission under contention
 
+Set `BP_WSSMUX_TRACE_STAGES=0` to keep first-reply trace records while
+omitting stage events and queue snapshots from a performance comparison.
+The duplex stress workflow uses the full trace.
+
 The balanced queue takes an ordered snapshot of ready carrier pointers under
 the mutex. It ranks the snapshot outside the mutex and revalidates the
 selection before handing the request to its carrier. Admission retains the

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,44 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func readWANStages(t *testing.T, path string) map[int][]wanStage {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	bySource := make(map[int][]wanStage)
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if !strings.HasPrefix(scanner.Text(), "WSSMUX_STAGE ") {
+			continue
+		}
+		e := parseWANStage(t, scanner.Text())
+		bySource[e.source] = append(bySource[e.source], e)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return bySource
+}
+
+func matchWANReply(p wanProbe, stage wanStage, replies []asymmetricAdmission) int {
+	for i, a := range replies {
+		if a.id != 0 {
+			if a.id == stage.id || (stage.id == 0 &&
+				a.accepted >= p.at.UnixMicro()-999 && a.accepted <= p.ended.UnixMicro()) {
+				return i
+			}
+			continue
+		}
+		if p.err == nil || time.Duration(a.queue+a.open+a.announce+a.reply)*time.Microsecond >= p.ended.Sub(p.at)-30*time.Millisecond {
+			return i
+		}
+	}
+	return -1
+}
 
 // Run only in a disposable network namespace. The carrier is identified by the
 // server's admission trace, and the higher-priority filter matches its TCP port.
@@ -60,7 +100,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		configureBoundedWSMux(server, client)
 		probeDuration, probeWorkersCount = 30*time.Second, 8
 	case "queue":
-		// In the first run the same probe quota lasted 25â€“28 seconds on
+		// In the first run the same probe quota lasted 25–28 seconds on
 		// main and about 8 seconds on the candidate. Keep the measurement
 		// window comparable before evaluating bulk-goodput regression.
 		probeDuration = 35 * time.Second

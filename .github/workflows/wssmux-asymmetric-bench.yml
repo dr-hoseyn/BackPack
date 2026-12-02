@@ -162,7 +162,7 @@ jobs:
               file="$RUNNER_TEMP/$scenario-$revision.txt"
               preference=0
               if [[ "$revision" == rtt ]]; then preference=1; fi
-              sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE="$preference" BP_ASYMMETRIC_NETNS=1 \
+              sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE="$preference" BP_WSSMUX_TRACE_STAGES=0 BP_ASYMMETRIC_NETNS=1 \
                 BP_ASYMMETRIC_SCENARIO="$scenario" BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" \
                 BIN="$RUNNER_TEMP/wan-$revision" unshare --net -- bash -eu -c \
                 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \

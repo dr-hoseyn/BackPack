@@ -194,7 +194,7 @@ func (m muxSession) run(session *smux.Session) {
 	var waiter *muxQueueWaiter
 	if m.local.waiters != nil {
 		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, pressureAt: m.pressureAt, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
-		if m.tracePort != 0 {
+		if m.local.traceStages {
 			m.local.registerTraceCarrier(waiter, m.traceCarrier)
 		}
 		defer m.local.leave(waiter)
@@ -270,12 +270,14 @@ func (m muxSession) run(session *smux.Session) {
 				attempt.queueUS = max(0, selection.at.UnixMicro()-attempt.accepted.UnixMicro())
 				attempt.selection = selection
 				attempt.sampleCarrier(m.traceCarrier)
-				attempt.stage("selected", selection.at, selection.carriers)
+				if m.local.traceStages {
+					attempt.stage("selected", selection.at, selection.carriers)
+				}
 				trace = &attempt
 			}
 			if expired(incomingConn) {
 				if incomingConn.pairing.claim() {
-					if trace != nil {
+					if trace != nil && m.local.traceStages {
 						trace.stage("expired", time.Now(), selection.carriers)
 					}
 					m.dropLocal(incomingConn)
@@ -304,7 +306,7 @@ func (m muxSession) run(session *smux.Session) {
 			}
 			if trace != nil {
 				trace.opened = time.Now()
-				if err != nil {
+				if err != nil && m.local.traceStages {
 					trace.stage(muxTraceWriteFailure(err), trace.opened, selection.carriers)
 				}
 			}
@@ -335,7 +337,7 @@ func (m muxSession) run(session *smux.Session) {
 			// Retry until the target is announced, while the user is still
 			// owned locally and no application data has entered the stream.
 			if m.ctx.Err() != nil || session.IsClosed() {
-				if trace != nil {
+				if trace != nil && m.local.traceStages {
 					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
 				}
 				retired = true
@@ -343,7 +345,7 @@ func (m muxSession) run(session *smux.Session) {
 				return
 			}
 			if expired(incomingConn) {
-				if trace != nil {
+				if trace != nil && m.local.traceStages {
 					trace.stage("expired", time.Now(), selection.carriers)
 				}
 				m.dropLocal(incomingConn)
@@ -355,7 +357,7 @@ func (m muxSession) run(session *smux.Session) {
 			// Send the target port over the tunnel connection
 			_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
 			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
-				if trace != nil {
+				if trace != nil && m.local.traceStages {
 					trace.stage(muxTraceWriteFailure(err), time.Now(), selection.carriers)
 				}
 				m.log.Tracef("failed to send address over stream: %v", err)
@@ -382,7 +384,9 @@ func (m muxSession) run(session *smux.Session) {
 			incomingConn.pairing = nil
 			if trace != nil {
 				announced := time.Now()
-				trace.stage("announced", announced, selection.carriers)
+				if m.local.traceStages {
+					trace.stage("announced", announced, selection.carriers)
+				}
 				incomingConn.conn = &muxAdmissionReply{
 					Conn: incomingConn.conn, trace: *trace, announced: announced, output: os.Stderr,
 					carrier: m.traceCarrier, streamID: stream.ID(),
