@@ -1,18 +1,67 @@
 name: WSSMux RTT preference benchmark
 on:
   workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Main revision for both comparisons (defaults to main)
+        type: string
+        default: ''
+      stability_ref:
+        description: Admission-only revision (defaults to the stability branch)
+        type: string
+        default: ''
   pull_request:
     paths:
       - '.github/workflows/wssmux-asymmetric-bench.yml'
       - '.github/scripts/check-wssmux-wan.py'
+      - '.github/scripts/compare-wssmux-asymmetric.py'
       - 'internal/e2e/wssmux_asymmetric_linux_test.go'
+      - 'internal/e2e/wssmux_wan_fixture_linux_test.go'
+      - 'internal/e2e/wssmux_carrier_recovery_test.go'
+      - 'internal/client/transport/wsmux*.go'
+      - 'internal/server/transport/forward.go'
       - 'internal/server/transport/mux_local_queue.go'
-      - 'internal/server/transport/wsmux.go'
+      - 'internal/server/transport/muxsession.go'
+      - 'internal/server/transport/pairing.go'
+      - 'internal/server/transport/wsmux*.go'
       - 'internal/utils/network/mux_pressure*.go'
+      - 'go.mod'
+      - 'go.sum'
+
 permissions:
   contents: read
+
+concurrency:
+  group: wssmux-rtt-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  revisions:
+    name: Resolve benchmark revisions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      main: ${{ steps.refs.outputs.main }}
+      stability: ${{ steps.refs.outputs.stability }}
+      candidate: ${{ steps.refs.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Pin the three arms for every runner
+        id: refs
+        env:
+          MAIN_REF: ${{ inputs.baseline_ref || 'refs/remotes/origin/main' }}
+          STABILITY_REF: ${{ inputs.stability_ref || github.event.pull_request.base.sha || 'refs/remotes/origin/codex/wssmux-admission-stability' }}
+        run: |
+          set -euo pipefail
+          main_sha=$(git rev-parse --verify --end-of-options "${MAIN_REF}^{commit}")
+          stability_sha=$(git rev-parse --verify --end-of-options "${STABILITY_REF}^{commit}")
+          candidate_sha=$(git rev-parse HEAD)
+          printf 'main=%s\nstability=%s\ncandidate=%s\n' "$main_sha" "$stability_sha" "$candidate_sha" >> "$GITHUB_OUTPUT"
+          printf 'Main %s\n\nStability %s\n\nRTT %s\n' "$main_sha" "$stability_sha" "$candidate_sha" >> "$GITHUB_STEP_SUMMARY"
   benchmark:
+    needs: revisions
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -22,14 +71,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.revisions.outputs.candidate }}
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build isolated benchmark
+        env:
+          MAIN_SHA: ${{ needs.revisions.outputs.main }}
         run: |
+          set -euo pipefail
           go test -c -o "$RUNNER_TEMP/asymmetric" ./internal/e2e
-          git worktree add --detach "$RUNNER_TEMP/baseline" refs/remotes/origin/main
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$MAIN_SHA"
+          printf 'Baseline %s\n\nCandidate %s\n' "$MAIN_SHA" "$(git rev-parse HEAD)" \
+            | tee "$RUNNER_TEMP/asymmetric-revisions.txt" >> "$GITHUB_STEP_SUMMARY"
           cp internal/e2e/wssmux_asymmetric_linux_test.go internal/e2e/wssmux_wan_fixture_linux_test.go "$RUNNER_TEMP/baseline/internal/e2e/"
           cp internal/e2e/wssmux_carrier_recovery_test.go "$RUNNER_TEMP/baseline/internal/e2e/"
           (cd "$RUNNER_TEMP/baseline" && go test -c -o "$RUNNER_TEMP/asymmetric-baseline" ./internal/e2e)
@@ -47,6 +102,7 @@ jobs:
             44) scenarios="multiple queue loss-high loss jitter steady128 steady64 steady32 rtt200 rtt100 rtt80 near baseline" ;;
           esac
           failed=0
+          printf '\n## Seed %s performance\n\n```text\n' "$SEED" >> "$GITHUB_STEP_SUMMARY"
           for scenario in $scenarios; do
             order="baseline candidate"
             if (( SEED % 2 )); then order="candidate baseline"; fi
@@ -59,17 +115,22 @@ jobs:
               sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE=1 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
                 BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" BIN="$bin" TEST_TIMEOUT="$timeout" \
                 unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout "$TEST_TIMEOUT"' \
-                | tee "$file" || failed=1
-              printf '%s ' "$revision" >> "$GITHUB_STEP_SUMMARY"
-              grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY" || failed=1
+                2>&1 | tee "$file" || failed=1
+              if result=$(grep 'ASYMMETRIC scenario=' "$file"); then
+                printf '%s %s\n' "$revision" "$result" >> "$GITHUB_STEP_SUMMARY"
+              else
+                printf '%s %s missing measurement\n' "$scenario" "$revision" >> "$GITHUB_STEP_SUMMARY"
+                failed=1
+              fi
             done
           done
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
           for size in 8 32 64 128; do
             for revision in baseline candidate; do
               bin="$RUNNER_TEMP/asymmetric"
               if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; fi
               BP_WSSMUX_RECOVERY_POOL="$size" "$bin" -test.run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -test.v -test.timeout 1m \
-                | tee "$RUNNER_TEMP/reconnect-$size-$revision.txt" || failed=1
+                2>&1 | tee "$RUNNER_TEMP/reconnect-$size-$revision.txt" || failed=1
             done
           done
           exit "$failed"
@@ -111,6 +172,7 @@ jobs:
           go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|WSSMuxDrain|TCPMuxPressure)' -count=1 -timeout=4m
           go test ./internal/server/transport -run '^$' -bench '^BenchmarkWSMuxRankingPhases$' -benchmem -benchtime=250ms -cpu=1
   wan:
+    needs: revisions
     runs-on: ubuntu-latest
     timeout-minutes: 18
     strategy:
@@ -120,26 +182,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.revisions.outputs.candidate }}
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build main, stability and RTT with the same fixture
         env:
-          STABILITY_REF: ${{ github.event.pull_request.base.sha || 'refs/remotes/origin/codex/wssmux-admission-stability' }}
+          MAIN_SHA: ${{ needs.revisions.outputs.main }}
+          STABILITY_SHA: ${{ needs.revisions.outputs.stability }}
         run: |
           set -euo pipefail
           go test -c -o "$RUNNER_TEMP/wan-rtt" ./internal/e2e
-          git worktree add --detach "$RUNNER_TEMP/wan-tree-main" refs/remotes/origin/main
-          git worktree add --detach "$RUNNER_TEMP/wan-tree-stability" "$STABILITY_REF"
+          git worktree add --detach "$RUNNER_TEMP/wan-tree-main" "$MAIN_SHA"
+          git worktree add --detach "$RUNNER_TEMP/wan-tree-stability" "$STABILITY_SHA"
+          printf 'Main %s\n\nStability %s\n\nRTT %s\n' "$MAIN_SHA" "$STABILITY_SHA" "$(git rev-parse HEAD)" \
+            | tee "$RUNNER_TEMP/wan-revisions.txt" >> "$GITHUB_STEP_SUMMARY"
           for revision in main stability; do
             tree="$RUNNER_TEMP/wan-tree-$revision"
             cp internal/e2e/wssmux_asymmetric_linux_test.go internal/e2e/wssmux_wan_fixture_linux_test.go \
               internal/e2e/wssmux_carrier_recovery_test.go "$tree/internal/e2e/"
             (cd "$tree" && go test -c -o "$RUNNER_TEMP/wan-$revision" ./internal/e2e)
-            git -C "$tree" rev-parse HEAD > "$RUNNER_TEMP/wan-$revision-sha.txt"
           done
-          git rev-parse HEAD > "$RUNNER_TEMP/wan-rtt-sha.txt"
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
@@ -157,6 +221,7 @@ jobs:
             47) order="main rtt stability" ;;
           esac
           failed=0
+          printf '\n## Seed %s, arm order %s\n\n```text\n' "$SEED" "$order" >> "$GITHUB_STEP_SUMMARY"
           for scenario in wan-equal wan-asymmetric wan-asymmetric-steady; do
             for revision in $order; do
               file="$RUNNER_TEMP/$scenario-$revision.txt"
@@ -166,11 +231,16 @@ jobs:
                 BP_ASYMMETRIC_SCENARIO="$scenario" BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" \
                 BIN="$RUNNER_TEMP/wan-$revision" unshare --net -- bash -eu -c \
                 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
-                | tee "$file" || failed=1
-              printf '%s ' "$revision" >> "$GITHUB_STEP_SUMMARY"
-              grep 'ASYMMETRIC scenario=' "$file" >> "$GITHUB_STEP_SUMMARY" || failed=1
+                2>&1 | tee "$file" || failed=1
+              if result=$(grep 'ASYMMETRIC scenario=' "$file"); then
+                printf '%s %s\n' "$revision" "$result" >> "$GITHUB_STEP_SUMMARY"
+              else
+                printf '%s %s missing measurement\n' "$scenario" "$revision" >> "$GITHUB_STEP_SUMMARY"
+                failed=1
+              fi
             done
           done
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -190,7 +260,14 @@ jobs:
           pattern: wan-*
           path: paired
       - name: Check paired latency and resource budgets
+        env:
+          EXECUTION_RESULT: ${{ needs.wan.result }}
         run: |
           set -o pipefail
-          python3 .github/scripts/check-wssmux-wan.py paired | tee -a "$GITHUB_STEP_SUMMARY"
-          test "${{ needs.wan.result }}" = success
+          echo "Benchmark execution: $EXECUTION_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '\n```text\n' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          python3 .github/scripts/check-wssmux-wan.py paired | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+          test "$status" -eq 0
+          test "$EXECUTION_RESULT" = success

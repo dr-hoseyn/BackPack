@@ -236,6 +236,9 @@ above. The experiment prefers a ready sibling when its cached RTT is at least
 The asymmetric workflow compares main, the admission changes and RTT-enabled
 admission under identical traffic. It verifies payload integrity, reports
 paired p99, CPU/GiB and goodput, and checks healthy and asymmetric budgets.
+The workflow resolves all three Git revisions once for the full seed matrix.
+To replay a comparison, dispatch `wssmux-asymmetric-bench.yml` at the RTT
+candidate ref with the recorded `baseline_ref` and `stability_ref` SHAs.
 
 ## Recovery, live diagnostics and planned drain
 

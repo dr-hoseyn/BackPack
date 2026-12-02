@@ -11,13 +11,14 @@ SEEDS = range(42, 48)
 METRICS = ("p99_us", "cpu_s_per_gib", "goodput_mbps")
 
 
-def sample(path):
+def sample(path, scenario, seed):
     rows = [line.partition("ASYMMETRIC ")[2] for line in path.read_text().splitlines()
             if "ASYMMETRIC scenario=" in line]
     if len(rows) != 1:
         raise ValueError(f"{path}: expected one measurement")
     values = dict(item.split("=", 1) for item in rows[0].split())
-    del values["scenario"]
+    if values.pop("scenario") != scenario or int(values.pop("seed")) != seed:
+        raise ValueError(f"{path}: unexpected scenario or seed")
     row = {key: float(value) for key, value in values.items()}
     if (row["probes"] < 400 or row["bulk_workers"] != 8 or row["tcp_rtt_samples"] != row["probes"]
             or any(row[key] for key in ("failed", "timeouts", "bulk_errors", "missing_trace", "extra_trace"))):
@@ -39,10 +40,8 @@ def main(directory):
         for seed in SEEDS:
             for arm in ARMS:
                 try:
-                    row = sample(directory / f"wan-{seed}" / f"{scenario}-{arm}.txt")
-                    if row["seed"] != seed:
-                        raise ValueError(f"{scenario}/{arm}: unexpected seed {row['seed']}")
-                    samples[seed, arm] = row
+                    path = directory / f"wan-{seed}" / f"{scenario}-{arm}.txt"
+                    samples[seed, arm] = sample(path, scenario, seed)
                 except (OSError, KeyError, ValueError) as error:
                     failures.append(str(error))
         if len(samples) != len(SEEDS) * len(ARMS):
