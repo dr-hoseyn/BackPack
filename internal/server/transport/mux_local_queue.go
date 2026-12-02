@@ -61,7 +61,7 @@ type muxQueueWaiter struct {
 }
 
 func (w *muxQueueWaiter) isClosed() bool {
-	return muxCarrierClosed(w.done) || muxCarrierClosed(w.ownerDone)
+	return muxCarrierClosed(w.done) || (w.ownerDone != nil && muxCarrierClosed(w.ownerDone))
 }
 
 func (w *muxQueueWaiter) unavailable() bool {
@@ -360,7 +360,7 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 	var best muxCarrierChoice
 	var bestBulk bool
 	for _, waiter := range candidates {
-		if waiter == preferred.waiter || waiter.rtt == nil || waiter.unavailable() {
+		if waiter == preferred.waiter || waiter.rtt == nil {
 			continue
 		}
 		rtt := waiter.rtt(now)
@@ -368,6 +368,11 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 			continue
 		}
 		if best.waiter != nil && (rtt > best.rtt || (rtt == best.rtt && best.pressure == 0 && !bestBulk)) {
+			continue
+		}
+		// Reading a cached RTT does not touch the socket. Check lifecycle
+		// here, where the candidate can actually displace the current best.
+		if waiter.unavailable() {
 			continue
 		}
 		pressure, refreshed := waiter.samplePressure(now)
@@ -566,15 +571,14 @@ func (q *muxLocalQueue) popFor(waiter *muxQueueWaiter) (LocalTCPConn, bool) {
 }
 
 func (q *muxLocalQueue) popForSession(waiter *muxQueueWaiter, done <-chan struct{}) (LocalTCPConn, bool) {
-	local, _, ok := q.popForAdmission(waiter, done)
-	return local, ok
+	return q.popForAdmission(waiter, done, nil)
 }
 
-func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan struct{}) (LocalTCPConn, muxTraceSelection, bool) {
+func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan struct{}, selection *muxTraceSelection) (LocalTCPConn, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if waiter != nil && q.balanced && q.selected != waiter {
-		return LocalTCPConn{}, muxTraceSelection{}, false
+		return LocalTCPConn{}, false
 	}
 	entries := &q.entries
 	if i := q.interactive; i != nil {
@@ -587,7 +591,10 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 			entries = &i.entries
 		}
 	}
-	choice := q.traceChoice
+	var choice muxCarrierChoice
+	if selection != nil {
+		choice = q.traceChoice
+	}
 	if waiter != nil {
 		q.removeWaiter(waiter)
 	}
@@ -595,7 +602,7 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	// Closure after notification must leave the user's FIFO position intact.
 	if muxCarrierClosed(done) || (waiter != nil && (q.closed || waiter.unavailable())) {
 		q.notify()
-		return LocalTCPConn{}, muxTraceSelection{}, false
+		return LocalTCPConn{}, false
 	}
 	entry := entries.Front()
 	if entry == nil {
@@ -603,12 +610,11 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		if q.interactive != nil {
 			q.notify()
 		}
-		return LocalTCPConn{}, muxTraceSelection{}, false
+		return LocalTCPConn{}, false
 	}
 	local := entries.Remove(entry).(LocalTCPConn)
-	var selection muxTraceSelection
-	if local.pairing != nil && local.pairing.trace != nil && waiter != nil {
-		selection = muxTraceSelection{
+	if selection != nil && local.pairing != nil && local.pairing.trace != nil && waiter != nil {
+		*selection = muxTraceSelection{
 			at: time.Now(), rtt: choice.rtt, pressure: choice.pressure,
 			carriers: q.traceCarrierCounts(waiter),
 		}
@@ -629,7 +635,7 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	} else if q.waiters != nil {
 		q.clearWarmWait()
 	}
-	return local, selection, true
+	return local, true
 }
 
 func (q *muxLocalQueue) drain(ctx context.Context, limits *limiter) {

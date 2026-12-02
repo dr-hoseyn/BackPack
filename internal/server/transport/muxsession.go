@@ -248,7 +248,12 @@ func (m muxSession) run(session *smux.Session) {
 			continue
 
 		case <-ready:
-			incomingConn, selection, ok := m.local.popForAdmission(waiter, session.CloseChan())
+			var selection muxTraceSelection
+			var diagnostics *muxTraceSelection
+			if m.tracePort != 0 {
+				diagnostics = &selection
+			}
+			incomingConn, ok := m.local.popForAdmission(waiter, session.CloseChan(), diagnostics)
 			if !ok {
 				<-counter
 				continue
