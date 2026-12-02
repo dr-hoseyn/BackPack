@@ -213,6 +213,10 @@ TCP-pressure, recent-bulk and readiness ordering.
 The duplex stress workflow benchmarks concurrent admissions against the PR
 base. It reports queue and mutex wait p99, lock-hold p99, CPU, and TCP_INFO
 calls across 8, 32, 64 and 128 carriers.
+For a manual replay, dispatch `wssmux-duplex-stress.yml` at the candidate ref
+and pass the prior baseline SHA as `baseline_ref`. The Actions summary links
+the revisions to each stress case and its logs include the smoke and sustained
+results plus the late-MTU diagnostic control.
 
 The independent duplex stress test keeps 128 WSSMux carriers open for
 30 minutes per case. It keeps eight verified bulk streams active in both
