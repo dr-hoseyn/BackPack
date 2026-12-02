@@ -3,6 +3,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -51,6 +52,9 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	stopBulk := func() { stopping.Do(func() { close(stop) }) }
 	defer stopBulk()
 	var traffic [8]stressTraffic
+	for i := range traffic {
+		traffic[i].backendResult = make(chan error, 1)
+	}
 	backend := startStressBackend(t, stop, &traffic)
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "wssmux-duplex-stress-fixture"
@@ -132,6 +136,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		defer close(watchDone)
 		watchStressBulk(t, traffic[:], bulkPorts[:], tunnelPort, entryPort, backend, stop)
 	}()
+	defer func() {
+		stopBulk()
+		<-watchDone
+	}()
 	cutPort := ports[1]
 	var failures []wanProbe
 	var count int
@@ -205,11 +213,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	stopBulk()
 	<-watchDone
 	bulk.Wait()
-	for i, err := range bulkResults {
-		if err != nil {
-			t.Errorf("bulk worker %d carrier %d: %v", i, bulkPorts[i], err)
-		}
-	}
+	joinStressBulk(t, traffic[:], bulkPorts[:], bulkResults[:])
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
 	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
@@ -238,7 +242,27 @@ type stressDirection struct {
 }
 
 type stressTraffic struct {
-	up, down stressDirection
+	up, down      stressDirection
+	backendResult chan error
+}
+
+func joinStressBulk(t *testing.T, traffic []stressTraffic, ports []int, results []error) {
+	t.Helper()
+	done, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	for i, err := range results {
+		if err != nil {
+			t.Errorf("bulk worker %d carrier %d public endpoint: %v", i, ports[i], err)
+		}
+		select {
+		case err := <-traffic[i].backendResult:
+			if err != nil {
+				t.Errorf("bulk worker %d carrier %d backend endpoint: %v", i, ports[i], err)
+			}
+		case <-done.Done():
+			t.Errorf("bulk worker %d carrier %d did not finish its backend terminal exchange", i, ports[i])
+		}
+	}
 }
 
 var stressClock = time.Now()
@@ -371,6 +395,9 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 	}
 	worker := &traffic[command[0]]
 	err := runStressDuplex(conn, stop, 2, &worker.up)
+	if worker.backendResult != nil {
+		worker.backendResult <- err
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "WSSMUX_STRESS_BACKEND worker=%d error=%q\n", command[0], err)
 	}

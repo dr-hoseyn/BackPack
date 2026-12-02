@@ -218,11 +218,19 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 		jitter                              string
 	}
 	normal := pathConfig{device: "bpnormal", priority: "20", delay: "20ms", rate: "200mbit", loss: "0%", ports: []int{tunnel}}
+	wan := scenario == "wan-equal" || scenario == "wan-asymmetric" || scenario == "wan-asymmetric-steady"
+	if wan {
+		normal.delay, normal.rate = "5ms", "500mbit"
+	}
 	if scenario == "stress" {
 		normal.rate = "500mbit"
 		normal.loss = os.Getenv("BP_WSSMUX_STRESS_LOSS")
 	}
 	paths := []pathConfig{normal}
+	if wan && len(victims) != 0 {
+		// The common route was installed before any sockets connected.
+		paths = paths[:0]
+	}
 	for i, victim := range victims {
 		path := normal
 		path.device, path.priority, path.ports = fmt.Sprintf("bpvictim%d", i), strconv.Itoa(10+i), []int{victim}
@@ -244,11 +252,8 @@ func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, 
 		case "rtt100":
 			path.delay = "50ms"
 		case "wan-equal", "wan-asymmetric", "wan-asymmetric-steady":
-			paths[0].rate, path.rate = "500mbit", "500mbit"
-			paths[0].delay, path.delay = "5ms", "5ms"
-			if scenario != "wan-equal" {
-				path.delay = "25ms"
-			}
+			// Start at the normal delay. The test changes the existing
+			// qdisc in place after bulk traffic is active.
 		case "rtt200", "steady32", "steady64", "steady128", "soak64":
 			path.delay = "100ms"
 		case "jitter":
@@ -406,6 +411,14 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
 	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_ASYMMETRIC_TRACE"))
 	configureAsymmetricLink(t)
+	seed := os.Getenv("BP_ASYMMETRIC_SEED")
+	seedNumber, err := strconv.Atoi(seed)
+	if err != nil || seedNumber < 0 {
+		t.Fatalf("invalid seed %q", seed)
+	}
+	if wan {
+		configureAsymmetricPath(t, tunnelPort, nil, scenario, seed)
+	}
 	tun := runPair(t, server, client, entryPort, tunnelPort)
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)
@@ -417,11 +430,6 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		ports = append(ports, port)
 	}
 	slices.Sort(ports)
-	seed := os.Getenv("BP_ASYMMETRIC_SEED")
-	seedNumber, err := strconv.Atoi(seed)
-	if err != nil || seedNumber < 0 {
-		t.Fatalf("invalid seed %q", seed)
-	}
 	victimCount := 1
 	if scenario == "multiple" {
 		victimCount = 3
@@ -480,9 +488,25 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		})
 	}
 	time.Sleep(time.Second)
+	pathDiagnostics := make(chan struct{})
+	if wan && scenario != "wan-equal" {
+		asymmetricCommand(t, "tc", "qdisc", "change", "dev", "bpvictim0", "root",
+			"netem", "delay", "25ms", "loss", "0%", "rate", "500mbit", "limit", "8192", "seed", seed)
+		go func() {
+			defer close(pathDiagnostics)
+			for range 3 {
+				time.Sleep(500 * time.Millisecond)
+				filter := fmt.Sprintf("( sport = :%d or dport = :%d )", victims[0], victims[0])
+				output, err := exec.Command("ss", "-tinm", filter).CombinedOutput()
+				fmt.Fprintf(trace, "WAN_SOCKET_CAPTURE at_us=%d carrier=%d error=%v\n%s\n",
+					time.Now().UnixMicro(), victims[0], err, output)
+			}
+		}()
+	} else {
+		close(pathDiagnostics)
+	}
 	var bulkAtStart int64
 	if settled {
-		// Netem is installed after the test identifies the existing sockets.
 		// Give the scheduler normal admission traffic while TCP RTT and bulk
 		// delivery settle. The original WAN scenario still tests the transition.
 		warmUntil := time.Now().Add(8 * time.Second)
@@ -525,6 +549,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		})
 	}
 	probeWorkers.Wait()
+	<-pathDiagnostics
 	close(stop)
 	bulkWorkers.Wait()
 	elapsed := time.Since(started)
