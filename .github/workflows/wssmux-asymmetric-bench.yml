@@ -154,11 +154,19 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Build all three revisions with the same WAN fixture
+      - name: Build historical revisions and the candidate with and without RTT preference
         run: |
           set -euo pipefail
           fixture=internal/e2e/wssmux_asymmetric_linux_test.go
           go test -c -o "$RUNNER_TEMP/wan-c" ./internal/e2e
+          git worktree add --detach "$RUNNER_TEMP/wan-tree-no-rtt" HEAD
+          (
+            cd "$RUNNER_TEMP/wan-tree-no-rtt"
+            source=internal/server/transport/wsmux.go
+            test "$(grep -Fc 'WSMuxPressureAt(conn.NetConn(), s.config.Mode == config.WSSMUX)' "$source")" -eq 1
+            sed -i 's/WSMuxPressureAt(conn.NetConn(), s.config.Mode == config.WSSMUX)/WSMuxPressureAt(conn.NetConn(), false)/' "$source"
+            go test -c -o "$RUNNER_TEMP/wan-no-rtt" ./internal/e2e
+          )
           git worktree add --detach "$RUNNER_TEMP/wan-tree-a" 5d3b977058ccab312314e757e63f15af2f55a219
           git worktree add --detach "$RUNNER_TEMP/wan-tree-b" 8fc72b8dfcf7177fd4968efdfe9cf240f3cf2762
           for revision in a b; do
@@ -181,8 +189,11 @@ jobs:
           esac
           failed=0
           for scenario in wan-equal wan-asymmetric wan-asymmetric-steady; do
-            revisions="$order"
-            if [[ "$scenario" == wan-asymmetric-steady ]]; then revisions=c; fi
+            revisions="$order no-rtt"
+            if [[ "$scenario" == wan-asymmetric-steady ]]; then revisions="c no-rtt"; fi
+            if (( SEED % 2 )); then
+              revisions="no-rtt ${revisions% no-rtt}"
+            fi
             for revision in $revisions; do
               file="$RUNNER_TEMP/$scenario-$revision.txt"
               sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
@@ -235,6 +246,19 @@ jobs:
             BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-smoke.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
             | tee "$RUNNER_TEMP/stress-smoke.txt"
+      - name: Record a late-MTU control with identical duplex traffic
+        if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
+        env:
+          MAXPROCS: ${{ matrix.maxprocs }}
+          LOSS: ${{ matrix.loss }}
+        run: |
+          set +e
+          sudo env GOMAXPROCS="$MAXPROCS" BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+            BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="$LOSS" BP_WSSMUX_STRESS_LATE_MTU=1 \
+            BP_WSSMUX_STRESS_TRACE="$RUNNER_TEMP/stress-late-mtu.trace" BIN="$RUNNER_TEMP/wssmux-stress" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 2m' \
+            | tee "$RUNNER_TEMP/stress-late-mtu.txt"
+          printf 'Late-MTU control exit: %s\n' "${PIPESTATUS[0]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Run 30 minutes of duplex bulk and admission churn
         if: ${{ !cancelled() && steps.stress-build.outcome == 'success' }}
         env:
@@ -255,3 +279,4 @@ jobs:
             ${{ runner.temp }}/stress.txt
             ${{ runner.temp }}/stress.trace
             ${{ runner.temp }}/stress-smoke.*
+            ${{ runner.temp }}/stress-late-mtu.*

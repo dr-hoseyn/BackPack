@@ -3,6 +3,7 @@ package transport
 import (
 	"container/list"
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
@@ -20,8 +21,8 @@ type muxLocalQueue struct {
 	// WebSocket mux spreads new users over healthy carriers; it must not
 	// inherit TCP Forward's preference for concentrating work on a warm pair.
 	balanced         bool
-	retrySlowOpen    bool            // only secure WebSocket mux admissions
-	head, tail       *muxQueueWaiter // readiness order for WebSocket carriers
+	retrySlowOpen    bool              // only secure WebSocket mux admissions
+	readyWaiters     []*muxQueueWaiter // readiness order for WebSocket carriers
 	selected         *muxQueueWaiter
 	readyVersion     uint64
 	readyInvalidated uint64 // removals and drain changes invalidate an in-flight ranking
@@ -57,7 +58,6 @@ type muxQueueWaiter struct {
 	rtt         func(time.Time) time.Duration
 	bulk        func() bool
 	draining    func() bool
-	prev, next  *muxQueueWaiter // linked only while waiting on a balanced queue
 }
 
 func (w *muxQueueWaiter) isClosed() bool {
@@ -141,11 +141,7 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	}
 	if requireWaiter {
 		// A WSSMux opener is off this list until OpenStream returns.
-		waiter := q.head
-		for waiter != nil && waiter.unavailable() {
-			waiter = waiter.next
-		}
-		if waiter == nil {
+		if !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() }) {
 			q.mu.Unlock()
 			return false
 		}
@@ -243,13 +239,12 @@ func (q *muxLocalQueue) notifyBalanced() {
 	}
 	q.ranking = true
 	defer func() { q.ranking = false }()
-	for !q.closed && q.depth() != 0 && q.head != nil {
+	for !q.closed && q.depth() != 0 && len(q.readyWaiters) != 0 {
 		version, invalidated := q.readyVersion, q.readyInvalidated
 		i := q.interactive
 		interactive := i != nil && i.next(q.entries.Len())
-		for w := q.head; w != nil; w = w.next {
-			q.candidates = append(q.candidates, w)
-		}
+		// Copy the contiguous ready set in one operation under the lock.
+		q.candidates = append(q.candidates[:0], q.readyWaiters...)
 		candidates := q.candidates
 		q.mu.Unlock()
 
@@ -487,13 +482,7 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 		q.waiters[waiter] = struct{}{}
 		if q.balanced {
 			q.readyVersion++
-			waiter.prev = q.tail
-			if q.tail != nil {
-				q.tail.next = waiter
-			} else {
-				q.head = waiter
-			}
-			q.tail = waiter
+			q.readyWaiters = append(q.readyWaiters, waiter)
 		}
 	}
 	q.notify()
@@ -505,17 +494,8 @@ func (q *muxLocalQueue) removeWaiter(waiter *muxQueueWaiter) {
 	if _, exists := q.waiters[waiter]; exists && q.balanced {
 		q.readyVersion++
 		q.readyInvalidated++
-		if waiter.prev != nil {
-			waiter.prev.next = waiter.next
-		} else {
-			q.head = waiter.next
-		}
-		if waiter.next != nil {
-			waiter.next.prev = waiter.prev
-		} else {
-			q.tail = waiter.prev
-		}
-		waiter.prev, waiter.next = nil, nil
+		index := slices.Index(q.readyWaiters, waiter)
+		q.readyWaiters = slices.Delete(q.readyWaiters, index, index+1)
 	}
 	delete(q.waiters, waiter)
 	if q.selected == waiter {

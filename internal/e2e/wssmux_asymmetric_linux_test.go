@@ -203,11 +203,15 @@ func asymmetricCommand(t *testing.T, name string, args ...string) string {
 	return string(output)
 }
 
-func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, seed string) {
+func configureAsymmetricLink(t *testing.T) {
 	t.Helper()
 	asymmetricCommand(t, "ip", "link", "set", "lo", "mtu", "1500")
 	asymmetricCommand(t, "ethtool", "-K", "lo", "tso", "off", "gso", "off", "gro", "off")
 	asymmetricCommand(t, "tc", "qdisc", "add", "dev", "lo", "handle", "ffff:", "ingress")
+}
+
+func configureAsymmetricPath(t *testing.T, tunnel int, victims []int, scenario, seed string) {
+	t.Helper()
 	type pathConfig struct {
 		device, priority, delay, rate, loss string
 		ports                               []int
@@ -401,6 +405,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
 	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_ASYMMETRIC_TRACE"))
+	configureAsymmetricLink(t)
 	tun := runPair(t, server, client, entryPort, tunnelPort)
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)

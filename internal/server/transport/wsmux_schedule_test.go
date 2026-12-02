@@ -10,11 +10,7 @@ import (
 )
 
 func testReadyCarriers(q *muxLocalQueue) []*muxQueueWaiter {
-	var waiters []*muxQueueWaiter
-	for w := q.head; w != nil; w = w.next {
-		waiters = append(waiters, w)
-	}
-	return waiters
+	return q.readyWaiters
 }
 
 func TestWSMuxReadyOrderMatchesFullCongestionOrdering(t *testing.T) {
@@ -120,7 +116,7 @@ func TestWSMuxQuietUsersDoNotDisplaceAnOlderHealthyWaiter(t *testing.T) {
 	takeScheduledWSMux(t, q, newer, 2)
 	q.leave(older)
 	q.leave(newer)
-	if q.head != nil || q.tail != nil {
+	if len(q.readyWaiters) != 0 {
 		t.Fatal("departed carriers retained by readiness list")
 	}
 }
@@ -163,7 +159,7 @@ func TestWSMuxReadinessOrderSurvivesIdleChecksAndDepartures(t *testing.T) {
 		q.push(LocalTCPConn{timeCreated: int64(id + 1)}, nil)
 		takeScheduledWSMux(t, q, workers[index], int64(id+1))
 	}
-	if q.head != nil || q.tail != nil || len(q.waiters) != 0 {
+	if len(q.readyWaiters) != 0 || len(q.waiters) != 0 {
 		t.Fatal("drained readiness queue retained departed workers")
 	}
 }
@@ -424,8 +420,7 @@ func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 		pressure: func() int { return pressure },
 		bulk:     func() bool { return true },
 	}
-	slow.next = fast
-	q := muxLocalQueue{head: slow}
+	q := muxLocalQueue{readyWaiters: []*muxQueueWaiter{slow, fast}}
 	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != slow {
 		t.Fatal("a small RTT difference displaced the ready carrier")
 	}
@@ -467,9 +462,6 @@ func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
 			for i := range carriers {
 				carriers[i].pressure = func() int { return tt.pressure[i] }
 				carriers[i].rtt = func(time.Time) time.Duration { return time.Duration(tt.rtt[i]) * time.Millisecond }
-				if i+1 < len(carriers) {
-					carriers[i].next = &carriers[i+1]
-				}
 			}
 			if tt.closed {
 				done := make(chan struct{})
@@ -479,7 +471,7 @@ func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
 			if tt.draining {
 				carriers[2].draining = func() bool { return true }
 			}
-			q := muxLocalQueue{head: &carriers[0]}
+			q := muxLocalQueue{readyWaiters: []*muxQueueWaiter{&carriers[0], &carriers[1], &carriers[2]}}
 			if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != &carriers[tt.want] {
 				t.Fatalf("selected carrier %p, want %d (%p)", got, tt.want, &carriers[tt.want])
 			}
@@ -498,8 +490,7 @@ func TestWSMuxRTTRankingAvoidsSamplingSiblingsThatCannotWin(t *testing.T) {
 		},
 	}
 	fastest := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 20 * time.Millisecond }}
-	slower.next, fast.next, tied.next = fast, tied, fastest
-	q := muxLocalQueue{head: slower}
+	q := muxLocalQueue{readyWaiters: []*muxQueueWaiter{slower, fast, tied, fastest}}
 	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != fastest {
 		t.Fatal("missed a faster carrier after an equivalent sibling")
 	}
