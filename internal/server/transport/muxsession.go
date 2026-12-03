@@ -191,8 +191,12 @@ func (m muxSession) run(session *smux.Session) {
 		}
 	}()
 	var waiter *muxQueueWaiter
+	var bulkStreams *atomic.Int32
 	if m.local.waiters != nil {
 		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		if m.relayFrame > 0 {
+			bulkStreams = &waiter.bulkStreams
+		}
 		defer m.local.leave(waiter)
 	}
 
@@ -350,9 +354,18 @@ func (m muxSession) run(session *smux.Session) {
 				// Free the connection slot once the transfer ends, or the
 				// limit would fill up permanently.
 				defer m.limits.release()
+				var relay net.Conn = stream
+				var tracked *wssMuxBulkStream
+				if bulkStreams != nil {
+					tracked = &wssMuxBulkStream{Stream: stream, active: bulkStreams}
+					relay = tracked
+				}
 				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
-					incomingConn.conn, metrics.CountedConn(stream), m.log, m.usage,
+					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
 					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget})
+				if tracked != nil {
+					tracked.release()
+				}
 				m.add(m.streams, -1)
 				select {
 				case activity <- struct{}{}:

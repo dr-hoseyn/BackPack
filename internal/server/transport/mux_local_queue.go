@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,7 @@ type muxQueueWaiter struct {
 	interactive bool
 	pressure    func() int
 	bulk        func() bool
+	bulkStreams atomic.Int32
 	draining    func() bool
 	prev, next  *muxQueueWaiter // linked only while waiting on a balanced queue
 }
@@ -172,10 +174,10 @@ func (q *muxLocalQueue) notify() {
 			var next *muxQueueWaiter
 			if i := q.interactive; i != nil {
 				i.selected = i.next(q.entries.Len())
-				next = q.chooseInteractiveCarrier(i.selected)
+				next = q.chooseReadyCarrier(&i.selected)
 			}
 			if next == nil {
-				next = q.chooseReadyCarrier()
+				next = q.chooseReadyCarrier(nil)
 			}
 			if next != nil {
 				q.selected = next
@@ -228,19 +230,22 @@ func (q *muxLocalQueue) notify() {
 // Preserve the shared channel's readiness order among healthy carriers. Quiet
 // long-lived streams are not evidence that a TCP socket is busy; ranking their
 // count changed healthy scheduling and regressed fresh-user latency in controls.
-// Prefer a carrier without recent bulk traffic when the kernel pressure ties.
-// The first idle carrier with zero pressure is optimal. If all carriers are
-// busy, use the best one immediately.
-func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
+// TCP send pressure only observes one direction. Allow a quiet carrier with a
+// small send queue to beat a carrier carrying bulk in either direction.
+// A configured class gets first choice of its own healthy carriers. Ordinary
+// work can use an ordinary carrier with recent bulk before borrowing the
+// interactive one. Return nil if the class needs an unrestricted search.
+func (q *muxLocalQueue) chooseReadyCarrier(preferred *bool) *muxQueueWaiter {
+	const recentBulkPenalty = 3
 	var next, draining *muxQueueWaiter
-	var bestPressure int
-	var bestBulk bool
+	var bestScore, bestPressure, bestRecent int
+	var bestBulkStreams int32
 	for waiter := q.head; waiter != nil; waiter = waiter.next {
-		if waiter.isClosed() {
+		if waiter.isClosed() || (preferred != nil && waiter.interactive != *preferred) {
 			continue
 		}
 		if waiter.draining != nil && waiter.draining() {
-			if draining == nil {
+			if draining == nil && preferred == nil {
 				draining = waiter
 			}
 			continue
@@ -249,34 +254,33 @@ func (q *muxLocalQueue) chooseReadyCarrier() *muxQueueWaiter {
 		if waiter.pressure != nil {
 			pressure = waiter.pressure()
 		}
-		bulk := waiter.bulk != nil && waiter.bulk()
-		if pressure == 0 && !bulk {
+		if preferred != nil && pressure != 0 {
+			continue
+		}
+		recent := 0
+		if waiter.bulk != nil && waiter.bulk() {
+			if preferred != nil && *preferred {
+				continue
+			}
+			recent = 1
+		}
+		bulkStreams := waiter.bulkStreams.Load()
+		if pressure == 0 && recent == 0 && bulkStreams == 0 {
 			return waiter
 		}
-		if next == nil || pressure < bestPressure || (pressure == bestPressure && bestBulk && !bulk) {
-			next, bestPressure, bestBulk = waiter, pressure, bulk
+		score := pressure
+		if recent != 0 || bulkStreams > 0 {
+			score += recentBulkPenalty
+		}
+		if next == nil || score < bestScore || (score == bestScore && (pressure < bestPressure ||
+			(pressure == bestPressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
+			next, bestScore, bestPressure, bestRecent, bestBulkStreams = waiter, score, pressure, recent, bulkStreams
 		}
 	}
 	if next == nil {
 		return draining
 	}
 	return next
-}
-
-// chooseInteractiveCarrier is used only for a configured interactive port.
-// A busy class falls back to the normal congestion-aware scheduler.
-func (q *muxLocalQueue) chooseInteractiveCarrier(interactive bool) *muxQueueWaiter {
-	for waiter := q.head; waiter != nil; waiter = waiter.next {
-		if waiter.interactive != interactive || waiter.isClosed() ||
-			(waiter.draining != nil && waiter.draining()) {
-			continue
-		}
-		if (waiter.pressure == nil || waiter.pressure() == 0) &&
-			(waiter.bulk == nil || !waiter.bulk()) {
-			return waiter
-		}
-	}
-	return nil
 }
 
 func (q *muxLocalQueue) warmCarrier(waiter *muxQueueWaiter) {
