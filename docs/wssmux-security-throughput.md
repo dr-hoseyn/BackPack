@@ -376,14 +376,16 @@ window expires.
 
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
-One physical carrier is preferred for that listener when healthy. If it
-drains or leaves, the reservation moves to an available carrier. Ordinary
+One physical carrier is preferred for that listener when healthy. Ordinary
 listeners use a healthy ordinary carrier first, including one carrying bulk
 traffic, and can borrow the reserved one when no healthy ordinary carrier is
 ready. The two request classes share the
 queue limit. Bulk leaves space for one interactive request when the queue has
 at least two slots, and a waiting bulk request gets a turn after at most three
 interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.
+
+If the reserved carrier drains or leaves, another ready carrier takes over
+the reservation.
 
 ## Experimental stream resume sidecar
 
