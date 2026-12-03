@@ -12,6 +12,15 @@ import (
 )
 
 func TestCoordinatorUsesUDPWhileTCPIsSilent(t *testing.T) {
+	testCoordinatorUsesUDPWhileTCPIsSilent(t, false)
+}
+
+func TestCoordinatorIgnoresAStaleUDPReply(t *testing.T) {
+	testCoordinatorUsesUDPWhileTCPIsSilent(t, true)
+}
+
+func testCoordinatorUsesUDPWhileTCPIsSilent(t *testing.T, stale bool) {
+	t.Helper()
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +46,19 @@ func TestCoordinatorUsesUDPWhileTCPIsSilent(t *testing.T) {
 			_, nonce, err := ctOpen("token", "request", nil, b[:n])
 			if err != nil {
 				return
+			}
+			if stale {
+				_, priorNonce, err := ctSeal("token", "request", nil, []byte("result token"))
+				if err != nil {
+					return
+				}
+				prior, _, err := ctSeal("token", "reply", priorNonce, []byte("wait"))
+				if err != nil {
+					return
+				}
+				if _, err := udp.WriteTo(prior, a); err != nil {
+					return
+				}
 			}
 			wire, _, err := ctSeal("token", "reply", nonce, []byte("ok"))
 			if err == nil {
