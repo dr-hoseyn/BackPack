@@ -33,6 +33,7 @@ type WsMuxTransport struct {
 	poolLost         chan struct{}
 	poolReady        chan struct{}
 	dataRoutes       wsMuxDataRoutes
+	controlRetry     wsMuxControlRetry
 	tracePort        int
 	confirmAdmission bool
 	upgradeSlots     chan struct{}
@@ -113,6 +114,7 @@ func (c *WsMuxTransport) Restart() {
 			drain(c.poolReady)
 		}
 		c.dataRoutes.reset()
+		c.controlRetry = wsMuxControlRetry{}
 	}, c.Start)
 }
 
@@ -153,6 +155,29 @@ func (c *WsMuxTransport) channelDialer() {
 	}
 }
 
+// wsMuxControlRetry gives routes that exhausted a share of the dial budget
+// a full window on alternating rounds. The reconnect loop owns this state.
+type wsMuxControlRetry struct {
+	timedOut map[string]bool
+	last     string
+}
+
+func (r *wsMuxControlRetry) take(order []string) string {
+	if len(r.timedOut) == 0 {
+		return ""
+	}
+	defer clear(r.timedOut)
+	start := slices.Index(order, r.last) + 1
+	for offset := range order {
+		addr := order[(start+offset)%len(order)]
+		if r.timedOut[addr] {
+			r.last = addr
+			return addr
+		}
+	}
+	return ""
+}
+
 func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, error) {
 	cfg := c.config
 	dial := func(ctx context.Context, addr string, attempts int) (*websocket.Conn, error) {
@@ -171,25 +196,36 @@ func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, erro
 		ctx = budget
 	}
 
-	// Try each route before starting a new failover round. A TCP
-	// accept alone cannot identify a working TLS/WebSocket path, and racing
-	// authenticated upgrades could claim the server's control seat twice.
-	var lastErr error
+	// Sequential authenticated upgrades ensure only one attempt claims the
+	// server's control channel. A quick sweep preserves fast failover.
 	order := cfg.Endpoints.InPreferenceOrder()
+	if addr := c.controlRetry.take(order); addr != "" {
+		c.logger.Debugf("retrying control endpoint %s with the full dial timeout", addr)
+		order = []string{addr}
+	}
+	splitBudget := cfg.Mode == config.WSSMUX && len(order) > 1
+	var lastErr error
 	for index, addr := range order {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		attemptCtx := ctx
 		cancel := func() {}
-		if deadline, ok := ctx.Deadline(); ok && cfg.Mode == config.WSSMUX {
+		if deadline, ok := ctx.Deadline(); ok && splitBudget {
 			attemptCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(order)-index))
 		}
 		conn, err := dial(attemptCtx, addr, 1)
 		cancel()
 		if err == nil {
+			c.controlRetry = wsMuxControlRetry{}
 			cfg.Endpoints.Prefer(addr)
 			return conn, nil
+		}
+		if splitBudget && errors.Is(err, context.DeadlineExceeded) {
+			if c.controlRetry.timedOut == nil {
+				c.controlRetry.timedOut = make(map[string]bool)
+			}
+			c.controlRetry.timedOut[addr] = true
 		}
 		lastErr = fmt.Errorf("%s: %w", addr, err)
 		c.logger.Debugf("control endpoint failed: %v", lastErr)
