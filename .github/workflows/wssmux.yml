@@ -19,7 +19,7 @@ jobs:
       BP_WSSMUX_THROUGHPUT: '1'
       BP_RESOURCE_IDLE_CONNECTIONS: '1000'
       BP_RESOURCE_ROUNDS: '8'
-      BP_RESOURCE_TARGET_MBPS: '690'
+      BP_RESOURCE_TARGET_MBPS: '800'
     steps:
       - uses: actions/checkout@v7
         with:
