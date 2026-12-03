@@ -120,7 +120,7 @@ func TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog(t *tes
 	now := time.Now()
 	for _, info := range []unix.TCPInfo{
 		{Unacked: 4, Lost: 1},
-		{Unacked: 4, Retrans: 1},
+		{Unacked: 4, Ca_state: tcpCARecovery, Retrans: 1},
 	} {
 		var recovery wsMuxLossRecovery
 		if pressure, queued := recovery.pressure(&info, now); pressure != 0 || queued {
@@ -147,6 +147,21 @@ func TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog(t *tes
 		if pressure, _ := recovery.pressure(&info, next.Add(100*time.Millisecond)); pressure != 0 {
 			t.Fatalf("recovered socket retained its prior recovery sample: %d", pressure)
 		}
+	}
+}
+
+func TestWSMuxPressureIgnoresRetransOutsideFastRecovery(t *testing.T) {
+	now := time.Now()
+	var recovery wsMuxLossRecovery
+	info := unix.TCPInfo{Unacked: 4, Retrans: 1, Ca_state: tcpCARecovery}
+	recovery.pressure(&info, now)
+	info.Ca_state = 0 // TCP_CA_Open
+	if pressure, queued := recovery.pressure(&info, now.Add(50*time.Millisecond)); pressure != 0 || queued {
+		t.Fatalf("outstanding retransmit outside fast recovery: pressure %d, queued %t", pressure, queued)
+	}
+	info.Ca_state = tcpCARecovery
+	if pressure, _ := recovery.pressure(&info, now.Add(100*time.Millisecond)); pressure != 0 {
+		t.Fatalf("return to fast recovery reused an earlier sample: pressure %d", pressure)
 	}
 }
 

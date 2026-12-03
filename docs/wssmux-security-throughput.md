@@ -230,8 +230,9 @@ entry and reports whether TCP connected before an echo failed. For a first
 reply breakdown, use the existing admission trace described above.
 
 New WSS Mux streams prefer ready carriers with lower send pressure. Linux
-also uses outstanding TCP loss and retransmissions as a small penalty when
-two consecutive samples see recovery and there is no measured queue delay.
+uses two fresh samples with marked loss or outstanding retransmissions in
+TCP fast recovery to apply a small minimum pressure score. The kernel's
+retransmission-timeout retry count feeds the existing stall detector.
 At equal pressure, recent bulk activity breaks ties. The number of open bulk
 streams also breaks ties when carriers report no pressure. A relay counts as
 one bulk stream after carrying 256 KiB in either
