@@ -99,6 +99,10 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	case "wan-equal", "wan-asymmetric", "wan-asymmetric-steady":
 		configureBoundedWSMux(server, client)
 		probeDuration, probeWorkersCount = 30*time.Second, 8
+	case "loss", "loss-high":
+		// A 400-probe run puts only four observations in the p99 tail.
+		// Use a common measurement window to sample more loss events.
+		probeDuration = 35 * time.Second
 	case "queue":
 		// In the first run the same probe quota lasted 25–28 seconds on
 		// main and about 8 seconds on the candidate. Keep the measurement
@@ -232,6 +236,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		}
 		warm.Wait()
 		t.Logf("WAN_SETTLING probes=%d failures=%d", total.Load(), failed.Load())
+		if failed.Load() != 0 {
+			t.Errorf("settling traffic failed on %d probes", failed.Load())
+		}
 		// Older main traces have no acceptance time. Take a record
 		// watermark after the settling probes have finished for that arm.
 		legacyTraceStart = len(readAsymmetricAdmissions(t, trace.Name()))

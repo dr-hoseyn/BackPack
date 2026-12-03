@@ -400,7 +400,11 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				default:
 					wire = network.WSMuxStream(conn)
 				}
-				session, err := network.NewWatchedMuxSession(wire, &cfg, smux.Client)
+				var carrier net.Conn
+				if s.config.Mode == config.WSSMUX {
+					carrier = conn.NetConn()
+				}
+				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
 					if confirm != nil {

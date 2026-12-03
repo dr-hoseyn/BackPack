@@ -22,11 +22,11 @@ func BenchmarkWSMuxRankingPhases(b *testing.B) {
 					}
 				}
 				now := time.Now()
-				normal := chooseReadyCarrier(candidates, now)
+				normal := chooseReadyCarrier(candidates, nil, now)
 				b.Run("chooseReadyCarrier", func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						chooseReadyCarrier(candidates, now)
+						chooseReadyCarrier(candidates, nil, now)
 					}
 				})
 				b.Run("preferLowerRTT", func(b *testing.B) {

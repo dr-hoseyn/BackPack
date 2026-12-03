@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/backpack/backpack/internal/metrics"
 )
 
 func (p *controlledPath) transferred() map[net.Conn]int64 {
@@ -63,27 +65,12 @@ func TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic(t *testing.T) {
 	var victim, sibling net.Conn
 	var victimCarrier net.Conn
 	for range poolSize {
-		before := path.transferred()
 		user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { user.Close() })
-		if err := wssmuxRecoveryEcho(user, payload); err != nil {
-			t.Fatal(err)
-		}
-		var carrier net.Conn
-		for conn, transferred := range path.transferred() {
-			if transferred-before[conn] >= int64(len(payload)/2) {
-				if carrier != nil {
-					t.Fatal("a single reply was attributed to multiple carriers")
-				}
-				carrier = conn
-			}
-		}
-		if carrier == nil {
-			t.Fatal("could not identify the data carrier for a verified reply")
-		}
+		carrier := wssmuxEchoCarrier(t, path, user, payload)
 		if victim == nil {
 			victim, victimCarrier = user, carrier
 		} else if carrier != victimCarrier {
@@ -139,6 +126,12 @@ func TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic(t *testing.T) {
 		return false
 	})
 	t.Logf("data carrier replaced after %s", time.Since(cutAt).Round(time.Millisecond))
+	after := path.transferred()
+	for conn := range before {
+		if _, ok := after[conn]; !ok && conn != victimCarrier {
+			t.Fatal("a sibling data carrier or the independent control connection was replaced")
+		}
+	}
 
 	if err := wssmuxRecoveryEcho(victim, payload); err == nil {
 		t.Fatal("the user on the cut carrier unexpectedly survived")
@@ -152,6 +145,76 @@ func TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic(t *testing.T) {
 	if err := <-bulkDone; err != nil {
 		t.Fatalf("traffic on the healthy carrier failed: %v", err)
 	}
+}
+
+func TestWSSMuxSteersFreshTrafficAwayFromAnOpenBulkStream(t *testing.T) {
+	backend := startEchoBackend(t)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	const token = "wssmux-open-bulk-stream-steering-token"
+	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+	path := newControlledPath(t, server.BindAddr)
+	client := baseClientConfig("wssmux", path.addr, token, nil)
+	client.ConnectionPool, client.WSMuxMaxSessions = 2, 2
+	tun := runPair(t, server, client, entryPort, tunnelPort)
+	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	collector := metrics.NewCollector("", "", "", "", nil, nil)
+	waitWSSMuxRecoveryCondition(t, 5*time.Second, "two admitted data carriers and a control connection", func() bool {
+		stats := collector.Snapshot().WSMuxAdmission
+		return len(path.transferred()) == 3 && stats != nil && stats.Carriers == 2
+	})
+	open := func() net.Conn {
+		user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { user.Close() })
+		return user
+	}
+	bulkUser := open()
+	bulk := randomPayload(t, 128<<10)
+	bulkCarrier := wssmuxEchoCarrier(t, path, bulkUser, bulk)
+	for range 2 {
+		if got := wssmuxEchoCarrier(t, path, bulkUser, bulk); got != bulkCarrier {
+			t.Fatal("established bulk user changed data carriers")
+		}
+	}
+	short := randomPayload(t, 4<<10)
+	sibling := wssmuxEchoCarrier(t, path, open(), short)
+	if sibling == bulkCarrier {
+		t.Fatal("ready sibling did not serve the short request during bulk activity")
+	}
+	// The bulk carrier is now older in readiness order. Wait out the
+	// adapter's recent-frame hint so only the established stream counts.
+	time.Sleep(200 * time.Millisecond)
+	if got := wssmuxEchoCarrier(t, path, open(), short); got != sibling {
+		t.Fatal("fresh traffic returned to the older carrier with an open bulk stream")
+	}
+	if got := wssmuxEchoCarrier(t, path, bulkUser, bulk); got != bulkCarrier {
+		t.Fatal("new admission moved the established bulk stream")
+	}
+}
+
+func wssmuxEchoCarrier(t *testing.T, path *controlledPath, user net.Conn, payload []byte) net.Conn {
+	t.Helper()
+	before := path.transferred()
+	if err := wssmuxRecoveryEcho(user, payload); err != nil {
+		t.Fatal(err)
+	}
+	var carrier net.Conn
+	for conn, transferred := range path.transferred() {
+		if transferred-before[conn] >= int64(len(payload)/2) {
+			if carrier != nil {
+				t.Fatal("a single reply was attributed to multiple carriers")
+			}
+			carrier = conn
+		}
+	}
+	if carrier == nil {
+		t.Fatal("could not identify the data carrier for a verified reply")
+	}
+	return carrier
 }
 
 func waitWSSMuxRecoveryCondition(t *testing.T, timeout time.Duration, label string, ready func() bool) {

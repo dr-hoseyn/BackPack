@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -53,6 +54,8 @@ func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 	return records
 }
 
+var errWANProbeMismatch = errors.New("probe echo mismatch")
+
 type wanProbe struct {
 	port      int
 	at, ended time.Time
@@ -91,7 +94,7 @@ func runWANProbe(entry string, request []byte) (p wanProbe) {
 		_, p.err = io.ReadFull(conn, reply[1:])
 	}
 	if p.err == nil && !bytes.Equal(reply, request) {
-		p.err = fmt.Errorf("probe echo mismatch")
+		p.err = errWANProbeMismatch
 	}
 	return
 }

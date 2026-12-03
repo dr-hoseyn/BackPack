@@ -1,7 +1,11 @@
 package transport
 
 import (
+	"net"
 	"sync"
+	"time"
+
+	"github.com/backpack/backpack/internal/utils/network"
 
 	"github.com/xtaci/smux"
 )
@@ -16,14 +20,15 @@ type muxPoolSessions struct {
 type muxRetirement struct {
 	supported bool
 	localIdle bool
+	socket    net.Conn
 }
 
-func (p *muxPoolSessions) add(session *smux.Session, retirement, localIdle bool) func() {
+func (p *muxPoolSessions) add(session *smux.Session, retirement, localIdle bool, socket net.Conn) func() {
 	p.mu.Lock()
 	if p.sessions == nil {
 		p.sessions = make(map[*smux.Session]muxRetirement)
 	}
-	p.sessions[session] = muxRetirement{supported: retirement, localIdle: localIdle}
+	p.sessions[session] = muxRetirement{supported: retirement, localIdle: localIdle, socket: socket}
 	p.mu.Unlock()
 	return func() {
 		p.mu.Lock()
@@ -46,4 +51,36 @@ func (p *muxPoolSessions) snapshot() (active, total int, retirement, localIdle b
 		localIdle = localIdle && policy.localIdle
 	}
 	return
+}
+
+// Sample a bounded set of active carriers on sizing ticks. Copy the sockets
+// before calling TCP_INFO so sessions can register and exit independently.
+func (p *muxPoolSessions) tcpPressure() (sampled, pressured bool) {
+	var sockets [16]net.Conn
+	n := 0
+	p.mu.Lock()
+	for session, policy := range p.sessions {
+		if policy.socket != nil && session.NumStreams() > 0 {
+			sockets[n] = policy.socket
+			n++
+			if n == len(sockets) {
+				break
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	var measured, busy int
+	for _, socket := range sockets[:n] {
+		sample := network.SampleMuxTCP(socket)
+		if !sample.Available {
+			continue
+		}
+		measured++
+		threshold := min(50*time.Millisecond, max(10*time.Millisecond, time.Duration(sample.MinRTTUS)*time.Microsecond/2))
+		if sample.QueueDelay >= threshold {
+			busy++
+		}
+	}
+	return measured > 0, busy > 0 && busy*2 >= measured
 }

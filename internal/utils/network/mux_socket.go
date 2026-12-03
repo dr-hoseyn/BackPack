@@ -13,10 +13,20 @@ import (
 // reports those errors to stream operations but leaves CloseChan open until
 // its keepalive closes the session. An idle pool worker waits on CloseChan.
 func NewWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*smux.Session, error) {
+	return newWatchedMuxSession(conn, cfg, start, nil)
+}
+
+// NewWatchedWSMuxSession optionally tunes the TCP queue of the WSSMux data
+// carrier underneath the wire connection's TLS and WebSocket framing.
+func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*smux.Session, error) {
+	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier))
+}
+
+func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time)) (*smux.Session, error) {
 	if cfg == nil {
 		cfg = smux.DefaultConfig()
 	}
-	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout}
+	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune}
 	var wire net.Conn = socket
 	if writer, ok := conn.(muxVectorWriter); ok {
 		wire = &muxVectorSocket{muxSocket: socket, writer: writer}
@@ -39,11 +49,12 @@ func NewWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWri
 
 type muxSocket struct {
 	net.Conn
-	timeout  time.Duration
-	deadline time.Time  // only smux's sender accesses this
-	mu       sync.Mutex // used only during registration or after an I/O failure
-	session  *smux.Session
-	failed   bool
+	timeout     time.Duration
+	tuneBacklog func(time.Time) // accessed only by the smux sender
+	deadline    time.Time       // only smux's sender accesses this
+	mu          sync.Mutex      // used only during registration or after an I/O failure
+	session     *smux.Session
+	failed      bool
 }
 
 func (c *muxSocket) result(n int, err error) (int, error) {
@@ -66,13 +77,16 @@ func (c *muxSocket) Read(p []byte) (int, error) {
 }
 
 func (c *muxSocket) prepareWrite() error {
-	if c.timeout <= 0 {
+	if c.timeout <= 0 && c.tuneBacklog == nil {
 		return nil
 	}
 	now := time.Now()
+	if c.tuneBacklog != nil {
+		c.tuneBacklog(now)
+	}
 	// A stream deadline only bounds its wait for smux's sender. Bound the
 	// physical write too, without resetting its timer for every mux frame.
-	if c.deadline.Sub(now) <= c.timeout/2 {
+	if c.timeout > 0 && c.deadline.Sub(now) <= c.timeout/2 {
 		c.deadline = now.Add(c.timeout)
 		return c.Conn.SetWriteDeadline(c.deadline)
 	}

@@ -3,11 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       baseline_ref:
-        description: Main revision for both comparisons (defaults to main)
-        type: string
-        default: ''
-      stability_ref:
-        description: Admission-only revision (defaults to the stability branch)
+        description: Baseline revision (defaults to main for manual runs)
         type: string
         default: ''
   pull_request:
@@ -42,24 +38,21 @@ jobs:
     timeout-minutes: 5
     outputs:
       main: ${{ steps.refs.outputs.main }}
-      stability: ${{ steps.refs.outputs.stability }}
       candidate: ${{ steps.refs.outputs.candidate }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Pin the three arms for every runner
+      - name: Pin baseline and candidate for every runner
         id: refs
         env:
-          MAIN_REF: ${{ inputs.baseline_ref || 'refs/remotes/origin/main' }}
-          STABILITY_REF: ${{ inputs.stability_ref || github.event.pull_request.base.sha || 'refs/remotes/origin/codex/wssmux-admission-stability' }}
+          MAIN_REF: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || 'refs/remotes/origin/main' }}
         run: |
           set -euo pipefail
           main_sha=$(git rev-parse --verify --end-of-options "${MAIN_REF}^{commit}")
-          stability_sha=$(git rev-parse --verify --end-of-options "${STABILITY_REF}^{commit}")
           candidate_sha=$(git rev-parse HEAD)
-          printf 'main=%s\nstability=%s\ncandidate=%s\n' "$main_sha" "$stability_sha" "$candidate_sha" >> "$GITHUB_OUTPUT"
-          printf 'Main %s\n\nStability %s\n\nRTT %s\n' "$main_sha" "$stability_sha" "$candidate_sha" >> "$GITHUB_STEP_SUMMARY"
+          printf 'main=%s\ncandidate=%s\n' "$main_sha" "$candidate_sha" >> "$GITHUB_OUTPUT"
+          printf 'Main %s\n\nCandidate (RTT off/on) %s\n' "$main_sha" "$candidate_sha" >> "$GITHUB_STEP_SUMMARY"
   benchmark:
     needs: revisions
     runs-on: ubuntu-latest
@@ -108,11 +101,12 @@ jobs:
             if (( SEED % 2 )); then order="candidate baseline"; fi
             for revision in $order; do
               bin="$RUNNER_TEMP/asymmetric"
-              if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; fi
+              preference=1
+              if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; preference=0; fi
               file="$RUNNER_TEMP/asymmetric-$scenario-$revision.txt"
               timeout=2m
               if [[ "$scenario" == soak64 ]]; then timeout=5m; fi
-              sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE=1 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
+              sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE="$preference" BP_WSSMUX_TRACE_STAGES=0 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
                 BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" BIN="$bin" TEST_TIMEOUT="$timeout" \
                 unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout "$TEST_TIMEOUT"' \
                 2>&1 | tee "$file" || failed=1
@@ -128,8 +122,9 @@ jobs:
           for size in 8 32 64 128; do
             for revision in baseline candidate; do
               bin="$RUNNER_TEMP/asymmetric"
-              if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; fi
-              BP_WSSMUX_RECOVERY_POOL="$size" "$bin" -test.run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -test.v -test.timeout 1m \
+              preference=1
+              if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; preference=0; fi
+              BP_WSSMUX_RTT_PREFERENCE="$preference" BP_WSSMUX_RECOVERY_POOL="$size" "$bin" -test.run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -test.v -test.timeout 1m \
                 2>&1 | tee "$RUNNER_TEMP/reconnect-$size-$revision.txt" || failed=1
             done
           done
@@ -187,23 +182,19 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Build main, stability and RTT with the same fixture
+      - name: Build main and candidate with the same fixture
         env:
           MAIN_SHA: ${{ needs.revisions.outputs.main }}
-          STABILITY_SHA: ${{ needs.revisions.outputs.stability }}
         run: |
           set -euo pipefail
-          go test -c -o "$RUNNER_TEMP/wan-rtt" ./internal/e2e
-          git worktree add --detach "$RUNNER_TEMP/wan-tree-main" "$MAIN_SHA"
-          git worktree add --detach "$RUNNER_TEMP/wan-tree-stability" "$STABILITY_SHA"
-          printf 'Main %s\n\nStability %s\n\nRTT %s\n' "$MAIN_SHA" "$STABILITY_SHA" "$(git rev-parse HEAD)" \
+          go test -c -o "$RUNNER_TEMP/wan-candidate" ./internal/e2e
+          tree="$RUNNER_TEMP/wan-tree-main"
+          git worktree add --detach "$tree" "$MAIN_SHA"
+          printf 'Main %s\n\nCandidate (RTT off/on) %s\n' "$MAIN_SHA" "$(git rev-parse HEAD)" \
             | tee "$RUNNER_TEMP/wan-revisions.txt" >> "$GITHUB_STEP_SUMMARY"
-          for revision in main stability; do
-            tree="$RUNNER_TEMP/wan-tree-$revision"
-            cp internal/e2e/wssmux_asymmetric_linux_test.go internal/e2e/wssmux_wan_fixture_linux_test.go \
-              internal/e2e/wssmux_carrier_recovery_test.go "$tree/internal/e2e/"
-            (cd "$tree" && go test -c -o "$RUNNER_TEMP/wan-$revision" ./internal/e2e)
-          done
+          cp internal/e2e/wssmux_asymmetric_linux_test.go internal/e2e/wssmux_wan_fixture_linux_test.go \
+            internal/e2e/wssmux_carrier_recovery_test.go "$tree/internal/e2e/"
+          (cd "$tree" && go test -c -o "$RUNNER_TEMP/wan-main" ./internal/e2e)
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
@@ -213,12 +204,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$SEED" in
-            42) order="main stability rtt" ;;
-            43) order="stability rtt main" ;;
-            44) order="rtt main stability" ;;
-            45) order="rtt stability main" ;;
-            46) order="stability main rtt" ;;
-            47) order="main rtt stability" ;;
+            42) order="main disabled rtt" ;;
+            43) order="disabled rtt main" ;;
+            44) order="rtt main disabled" ;;
+            45) order="rtt disabled main" ;;
+            46) order="disabled main rtt" ;;
+            47) order="main rtt disabled" ;;
           esac
           failed=0
           printf '\n## Seed %s, arm order %s\n\n```text\n' "$SEED" "$order" >> "$GITHUB_STEP_SUMMARY"
@@ -226,10 +217,12 @@ jobs:
             for revision in $order; do
               file="$RUNNER_TEMP/$scenario-$revision.txt"
               preference=0
+              bin="$RUNNER_TEMP/wan-candidate"
               if [[ "$revision" == rtt ]]; then preference=1; fi
+              if [[ "$revision" == main ]]; then bin="$RUNNER_TEMP/wan-main"; fi
               sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE="$preference" BP_WSSMUX_TRACE_STAGES=0 BP_ASYMMETRIC_NETNS=1 \
                 BP_ASYMMETRIC_SCENARIO="$scenario" BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" \
-                BIN="$RUNNER_TEMP/wan-$revision" unshare --net -- bash -eu -c \
+                BIN="$bin" unshare --net -- bash -eu -c \
                 'ip link set lo up; exec "$BIN" -test.run "^TestWSMuxAsymmetricCarriers$" -test.v -test.timeout 2m' \
                 2>&1 | tee "$file" || failed=1
               if result=$(grep 'ASYMMETRIC scenario=' "$file"); then

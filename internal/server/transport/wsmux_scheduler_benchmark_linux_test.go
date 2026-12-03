@@ -120,13 +120,16 @@ func reportSchedulerP99(b *testing.B, values []int64, metric string) {
 
 func BenchmarkWSMuxAdmission(b *testing.B) {
 	for _, size := range []int{8, 32, 64, 128} {
-		b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {
-			benchmarkWSMuxAdmission(b, size)
+		b.Run(fmt.Sprintf("%d/idle", size), func(b *testing.B) {
+			benchmarkWSMuxAdmission(b, size, false)
+		})
+		b.Run(fmt.Sprintf("%d/bulk", size), func(b *testing.B) {
+			benchmarkWSMuxAdmission(b, size, true)
 		})
 	}
 }
 
-func benchmarkWSMuxAdmission(b *testing.B, size int) {
+func benchmarkWSMuxAdmission(b *testing.B, size int, bulk bool) {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		b.Fatal(err)
@@ -152,6 +155,10 @@ func benchmarkWSMuxAdmission(b *testing.B, size int) {
 		waiters[i] = muxQueueWaiter{
 			ready:    make(chan struct{}, 1),
 			pressure: network.WSMuxPressure(&sockets[i]),
+		}
+		if bulk {
+			// Keep every path eligible while forcing a full ranking pass.
+			waiters[i].bulk = func() bool { return true }
 		}
 		q.wait(&waiters[i])
 	}

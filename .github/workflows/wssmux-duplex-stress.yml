@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           go test ./internal/utils/network ./internal/server/transport ./internal/client/transport -count=1 -timeout=5m
-          go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|TCPMuxPressure)' -count=1 -timeout=4m
+          go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSS?Mux|TCPMuxPressure)' -count=1 -timeout=4m
           go test ./internal/e2e -run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -count=3 -timeout=2m
       - name: Measure concurrent admission on real TCP sockets
         env:

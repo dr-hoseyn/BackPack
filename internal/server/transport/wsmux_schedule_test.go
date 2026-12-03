@@ -6,12 +6,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
-
-func testReadyCarriers(q *muxLocalQueue) []*muxQueueWaiter {
-	return q.readyWaiters
-}
 
 func TestWSMuxReadyOrderMatchesFullCongestionOrdering(t *testing.T) {
 	// Exhaust six carriers at four pressure levels. Occupancy/recency must
@@ -59,10 +56,10 @@ func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
 				waiter.bulk = func() bool { return time.Since(epoch) >= 0 }
 				q.wait(waiter)
 			}
-			candidates := testReadyCarriers(q)
+			candidates := q.readyWaiters
 			b.ReportAllocs()
 			for b.Loop() {
-				if rankReadyCarrier(candidates).waiter == nil {
+				if chooseReadyCarrier(candidates, nil, time.Time{}).waiter == nil {
 					b.Fatal("no ready carrier")
 				}
 			}
@@ -73,7 +70,7 @@ func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
 func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 	q := newBalancedMuxLocalQueue(1)
 	const count = 4
-	levels := [...]int{0, 1, 8, 64}
+	levels := [...]int{0, 1, 3, 64}
 	type signal struct {
 		pressure int
 		bulk     bool
@@ -93,11 +90,18 @@ func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 		best := 0
 		for i := 1; i < count; i++ {
 			a, b := signals[i], signals[best]
-			if a.pressure < b.pressure || (a.pressure == b.pressure && b.bulk && !a.bulk) {
+			aScore, bScore := a.pressure, b.pressure
+			if a.bulk {
+				aScore += 3
+			}
+			if b.bulk {
+				bScore += 3
+			}
+			if aScore < bScore || (aScore == bScore && a.pressure < b.pressure) {
 				best = i
 			}
 		}
-		if rankReadyCarrier(testReadyCarriers(q)).waiter != carriers[best] {
+		if chooseReadyCarrier(q.readyWaiters, nil, time.Time{}).waiter != carriers[best] {
 			t.Fatalf("state %d changed congestion, bulk or readiness order", state)
 		}
 	}
@@ -121,7 +125,7 @@ func TestWSMuxQuietUsersDoNotDisplaceAnOlderHealthyWaiter(t *testing.T) {
 	}
 }
 
-func TestWSMuxSteersNewUsersAroundRecentBulkWithEqualPressure(t *testing.T) {
+func TestWSMuxSteersNewUsersAroundRecentBulk(t *testing.T) {
 	q := newBalancedMuxLocalQueue(1)
 	busy, quiet := wsMuxWaiter(1, nil), wsMuxWaiter(50, nil)
 	busy.bulk = func() bool { return true }
@@ -134,12 +138,104 @@ func TestWSMuxSteersNewUsersAroundRecentBulkWithEqualPressure(t *testing.T) {
 	q.push(LocalTCPConn{timeCreated: 2}, nil)
 	takeScheduledWSMux(t, q, busy, 2)
 
-	// A real send backlog still matters more than activity.
+	// A small send queue can still leave this carrier the better choice for
+	// the reply, which otherwise shares the busy carrier's bulk traffic.
 	quiet.pressure = func() int { return 1 }
-	q.wait(quiet)
 	q.wait(busy)
+	q.wait(quiet)
 	q.push(LocalTCPConn{timeCreated: 3}, nil)
-	takeScheduledWSMux(t, q, busy, 3)
+	takeScheduledWSMux(t, q, quiet, 3)
+
+	// A large send backlog still matters more than activity.
+	quiet.pressure = func() int { return 8 }
+	q.wait(busy)
+	q.wait(quiet)
+	q.push(LocalTCPConn{timeCreated: 4}, nil)
+	takeScheduledWSMux(t, q, busy, 4)
+}
+
+func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
+	q := newBalancedMuxLocalQueue(1)
+	crowded, sibling := wsMuxWaiter(4, nil), wsMuxWaiter(20, nil)
+	crowded.bulk, sibling.bulk = func() bool { return true }, func() bool { return true }
+	crowded.bulkStreams.Store(3)
+	sibling.bulkStreams.Store(1)
+	q.wait(crowded)
+	q.wait(sibling)
+	q.push(LocalTCPConn{timeCreated: 1}, nil)
+	takeScheduledWSMux(t, q, sibling, 1)
+
+	// If there is no sibling with room, keep admitting on the only carrier.
+	q.push(LocalTCPConn{timeCreated: 2}, nil)
+	takeScheduledWSMux(t, q, crowded, 2)
+
+	// At equal bulk load and healthy pressure, readiness still breaks the tie.
+	crowded.bulkStreams.Store(1)
+	q.wait(crowded)
+	q.wait(sibling)
+	q.push(LocalTCPConn{timeCreated: 3}, nil)
+	takeScheduledWSMux(t, q, crowded, 3)
+
+	// Equal nonzero pressure also leaves room for the bulk-count comparison.
+	crowded.bulkStreams.Store(3)
+	crowded.pressure = func() int { return 8 }
+	sibling.pressure = crowded.pressure
+	q.leave(sibling)
+	q.wait(crowded)
+	q.wait(sibling)
+	q.push(LocalTCPConn{timeCreated: 4}, nil)
+	takeScheduledWSMux(t, q, sibling, 4)
+}
+
+func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
+	var active atomic.Int32
+	stream := wssMuxBulkStream{active: &active}
+	stream.observe(&stream.readBytes, wssMuxBulkStreamBytes-1)
+	stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes-1)
+	if got := active.Load(); got != 0 {
+		t.Fatalf("short transfers counted as bulk: %d", got)
+	}
+	var directions sync.WaitGroup
+	directions.Go(func() { stream.observe(&stream.readBytes, 1) })
+	directions.Go(func() { stream.observe(&stream.writtenBytes, 1) })
+	directions.Wait()
+	if got := active.Load(); got != 1 {
+		t.Fatalf("duplex bulk stream counted %d times", got)
+	}
+	stream.release()
+	if got := active.Load(); got != 0 {
+		t.Fatalf("finished stream retained bulk load: %d", got)
+	}
+}
+
+func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var active atomic.Int32
+		stream := wssMuxBulkStream{active: &active}
+		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		time.Sleep(wssMuxBulkIdleTime / 2)
+		stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes)
+		time.Sleep(wssMuxBulkIdleTime/2 + time.Millisecond)
+		synctest.Wait()
+		if got := active.Load(); got != 1 {
+			t.Fatalf("ongoing bulk stream lost its count: %d", got)
+		}
+		time.Sleep(wssMuxBulkIdleTime)
+		synctest.Wait()
+		if got := active.Load(); got != 0 {
+			t.Fatalf("quiet stream retained its bulk count: %d", got)
+		}
+		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		if got := active.Load(); got != 1 {
+			t.Fatalf("resumed transfer did not regain its count: %d", got)
+		}
+		stream.release()
+		time.Sleep(wssMuxBulkIdleTime)
+		synctest.Wait()
+		if got := active.Load(); got != 0 {
+			t.Fatalf("release and expiry both decremented the count: %d", got)
+		}
+	})
 }
 
 func TestWSMuxReadinessOrderSurvivesIdleChecksAndDepartures(t *testing.T) {
@@ -347,17 +443,25 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 		name         string
 		port         int
 		reservedOnly bool
+		ordinaryBulk bool
+		ordinaryBusy bool
 		wantReserved bool
 	}{
-		{"interactive entry", 9001, false, true},
-		{"ordinary entry", 9002, false, false},
-		{"ordinary entry borrows spare", 9002, true, true},
+		{name: "interactive entry", port: 9001, wantReserved: true},
+		{name: "ordinary entry", port: 9002},
+		{name: "ordinary bulk preserves interactive capacity", port: 9002, ordinaryBulk: true},
+		{name: "ordinary entry borrows idle spare", port: 9002, reservedOnly: true, wantReserved: true},
+		{name: "ordinary congestion borrows spare", port: 9002, ordinaryBusy: true, wantReserved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := newBalancedMuxLocalQueue(2)
 			q.interactive = &muxInteractiveQueue{port: 9001}
 			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			reserved.interactive = true
+			ordinary.bulk = func() bool { return tc.ordinaryBulk }
+			if tc.ordinaryBusy {
+				ordinary.pressure = func() int { return 64 }
+			}
 			if !tc.reservedOnly {
 				q.wait(ordinary)
 			}
@@ -409,28 +513,48 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 	}
 }
 
-// The RTT fallback retains normal readiness order unless a faster ready
-// socket has comparable TCP pressure.
+func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
+	now := time.Now()
+	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil, now), now)
+}
+
+// The RTT fallback retains readiness order unless a faster ready socket
+// has comparable pressure and bulk activity.
 func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 	slow := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 200 * time.Millisecond }}
 	observed := 160 * time.Millisecond
 	pressure := 0
+	bulk := false
 	fast := &muxQueueWaiter{
 		rtt:      func(time.Time) time.Duration { return observed },
 		pressure: func() int { return pressure },
-		bulk:     func() bool { return true },
+		bulk:     func() bool { return bulk },
 	}
-	q := muxLocalQueue{readyWaiters: []*muxQueueWaiter{slow, fast}}
-	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != slow {
+	carriers := []*muxQueueWaiter{slow, fast}
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
 		t.Fatal("a small RTT difference displaced the ready carrier")
 	}
 	observed = 40 * time.Millisecond
-	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != fast {
+	if got := rankReadyCarrier(carriers).waiter; got != fast {
 		t.Fatal("a much faster ready carrier was overlooked")
 	}
 	pressure = 1
-	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != slow {
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
 		t.Fatal("the RTT fallback bypassed TCP pressure")
+	}
+	pressure, bulk = 0, true
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("the RTT fallback bypassed recent bulk traffic")
+	}
+	bulk = false
+	fast.bulkStreams.Store(1)
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("the RTT fallback bypassed an active bulk stream")
+	}
+	fast.bulkStreams.Store(0)
+	fast.interactive = true
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("the RTT fallback displaced the normal carrier class")
 	}
 }
 
@@ -471,8 +595,8 @@ func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
 			if tt.draining {
 				carriers[2].draining = func() bool { return true }
 			}
-			q := muxLocalQueue{readyWaiters: []*muxQueueWaiter{&carriers[0], &carriers[1], &carriers[2]}}
-			if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != &carriers[tt.want] {
+			waiters := []*muxQueueWaiter{&carriers[0], &carriers[1], &carriers[2]}
+			if got := rankReadyCarrier(waiters).waiter; got != &carriers[tt.want] {
 				t.Fatalf("selected carrier %p, want %d (%p)", got, tt.want, &carriers[tt.want])
 			}
 		})
@@ -490,8 +614,7 @@ func TestWSMuxRTTRankingAvoidsSamplingSiblingsThatCannotWin(t *testing.T) {
 		},
 	}
 	fastest := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 20 * time.Millisecond }}
-	q := muxLocalQueue{readyWaiters: []*muxQueueWaiter{slower, fast, tied, fastest}}
-	if got := rankReadyCarrier(testReadyCarriers(&q)).waiter; got != fastest {
+	if got := rankReadyCarrier([]*muxQueueWaiter{slower, fast, tied, fastest}).waiter; got != fastest {
 		t.Fatal("missed a faster carrier after an equivalent sibling")
 	}
 }

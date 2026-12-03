@@ -77,12 +77,14 @@ type poolSizer struct {
 	pending    *int32
 	maxSize    int
 	maxPending int
-	// sessionLost optionally wakes floor repair before the next sizing tick.
+	// sessionLost optionally wakes repair before the next sizing tick.
 	sessionLost  <-chan struct{}
 	sessionReady <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
 	sessions   *muxPoolSessions
 	reportData func(idle int)
+	adaptiveWS bool
+	canDial    func() bool
 }
 
 func (p poolSizer) launch() {
@@ -94,7 +96,7 @@ func (p poolSizer) launch() {
 }
 
 func (p poolSizer) repair(target int) bool {
-	if p.pending == nil {
+	if p.pending == nil || (p.canDial != nil && !p.canDial()) {
 		return false
 	}
 	missing := target - poolOccupancy(p.pending, p.open)
@@ -111,6 +113,10 @@ func (p poolSizer) repair(target int) bool {
 // to absorb a burst while the server gives queued users only three seconds.
 func (p poolSizer) maintain() {
 	var quietSince time.Time
+	var wsGrowth wssMuxPoolGrowth
+	if p.adaptiveWS {
+		wsGrowth.cpu.hasHeadroom(p.ctx)
+	}
 	initial := p.size
 	if p.maxPending > 0 {
 		initial = min(initial, p.maxPending)
@@ -143,6 +149,7 @@ func (p poolSizer) maintain() {
 	load.mbps() // establish a baseline before the first sizing decision
 	lastSample := time.Now()
 	repairedEarly := false
+	warming := p.sessionReady != nil
 
 	for {
 		select {
@@ -151,14 +158,22 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionReady:
 			// Continue a bounded warm-up batch as TLS upgrades complete.
-			p.repair(p.size)
+			warming = warming && int(atomic.LoadInt32(p.open)) < p.size
+			if warming {
+				p.repair(p.size)
+			}
 
 		case <-p.sessionLost:
+			warming = false
 			// A peer that immediately closes each new session must not
-			// trigger an unbounded reconnect loop. Allow one early floor
-			// repair between sizing ticks; higher targets use the tick.
+			// trigger an unbounded reconnect loop. Allow one early repair
+			// between sizing ticks.
 			if !repairedEarly {
-				repairedEarly = p.repair(p.size)
+				target := p.size
+				if p.adaptiveWS {
+					target = newPoolSize
+				}
+				repairedEarly = p.repair(target)
 			}
 
 		case now := <-ticker.C:
@@ -208,13 +223,33 @@ func (p poolSizer) maintain() {
 			// carrying 240 Mbit/s" instead of leaving somebody to guess.
 			// An empty pool after failed dials needs repair, not exponential
 			// growth without demand. Otherwise a carrier outage becomes a dial storm.
-			grow := newPoolSize < ceiling && ((taken > 0 && (taken+a) > openAvg*b) ||
-				(!spareSession && load.wantsMore(mbps, openAvg, newPoolSize, p.size)))
+			demand := taken > 0 && taken+a > openAvg*b
+			throughput := load.wantsMore(mbps, openAvg, newPoolSize, p.size)
+			grow := newPoolSize < ceiling && (demand || (!spareSession && throughput))
+
+			next := newPoolSize
+			if p.adaptiveWS {
+				headroom := wsGrowth.cpu.hasHeadroom(p.ctx)
+				// Explicit server requests already launch carriers in the
+				// control loop. Raise the repair target only for sustained
+				// pressure once existing capacity is in use.
+				eligible := newPoolSize < ceiling && tracked == openAvg && active == openAvg &&
+					openAvg >= newPoolSize && openAvg > 0 && mbps > 0 && headroom
+				var sampled, pressured bool
+				if eligible {
+					sampled, pressured = p.sessions.tcpPressure()
+				}
+				grow = wsGrowth.sustained(eligible, sampled, pressured, throughput, demand)
+				if grow {
+					next = min(ceiling, max(openAvg, newPoolSize+max(newPoolSize/4, 1)))
+				}
+			} else if grow {
+				next = poolGrowthTarget(newPoolSize, ceiling, taken, b, mbps, p.mux)
+			}
 
 			switch {
 			case grow:
 				quietSince = time.Time{}
-				next := poolGrowthTarget(newPoolSize, ceiling, taken, b, mbps, p.mux)
 				p.log.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d, throughput: %d Mbit/s",
 					newPoolSize, next, openAvg, taken, mbps)
 				if p.pending == nil {
