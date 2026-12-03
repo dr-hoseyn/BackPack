@@ -114,7 +114,7 @@ text = text[:text.index("func setupWSMuxNetem")] + """func setupWSMuxNetem(t *te
         run("ip", "link", "set", device, "mtu", "1500", "up")
         run("ethtool", "-K", device, "tso", "off", "gso", "off", "gro", "off")
         run("tc", "qdisc", "add", "dev", device, "root", "netem",
-            "delay", "60ms", "rate", "800mbit", "limit", "16000")
+            "delay", "75ms", "rate", "800mbit", "limit", "16000")
         run("tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:",
             "prio", "1", "u32", "match", "ip", "protocol", "6", "0xff",
             "match", "ip", portField, strconv.Itoa(tunnelPort), "0xffff",
