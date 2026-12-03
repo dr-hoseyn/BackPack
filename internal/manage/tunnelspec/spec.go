@@ -549,32 +549,30 @@ func (s Spec) validateNaive() error {
 }
 
 func (s Spec) validateHelpers() error {
-	if err := s.CarrierOptions.Validate(config.TransportType(s.Transport), s.Role == "client"); err != nil {
+	var cfg config.Config
+	if _, err := toml.Decode(s.Render(), &cfg); err != nil {
+		return err
+	}
+	// Validate the supplied options too, including a port that rendering omits.
+	if s.Role == "server" {
+		cfg.Server.CarrierOptions = s.CarrierOptions
+	} else {
+		cfg.Client.CarrierOptions = s.CarrierOptions
+	}
+	if err := cfg.ValidateReverseCarriers(); err != nil {
 		return err
 	}
 	if s.ConnectServer.Enabled() || s.ConnectClient.Enabled() {
-		var cfg config.Config
-		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
-			return err
-		}
 		if err := naive.ValidateConnect(&cfg); err != nil {
 			return err
 		}
 	}
 	if len(s.ServerPaths) != 0 || len(s.ClientPaths) != 0 || s.PathPolicy != (config.PathPolicy{}) || s.PathResume {
-		var cfg config.Config
-		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
-			return err
-		}
 		if err := adaptive.Validate(&cfg); err != nil {
 			return err
 		}
 	}
 	if s.ShortServer.Enabled() || s.ShortClient.Enabled() {
-		var cfg config.Config
-		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
-			return err
-		}
 		if err := naive.ValidateShort(&cfg); err != nil {
 			return err
 		}
@@ -582,10 +580,6 @@ func (s Spec) validateHelpers() error {
 	if s.SingServer.Enabled() || s.SingClient.Enabled() {
 		if (s.Role != "server" || !s.SingServer.Enabled() || s.SingClient.Enabled()) && (s.Role != "client" || !s.SingClient.Enabled() || s.SingServer.Enabled()) {
 			return fmt.Errorf("sing-box settings do not match tunnel role")
-		}
-		var cfg config.Config
-		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
-			return err
 		}
 		if err := naive.ValidateSing(&cfg); err != nil {
 			return err

@@ -89,6 +89,9 @@ func prepareEditResources(name string, body []byte) error {
 		return err
 	}
 	s := cfg.Server
+	if err := cfg.ValidateReverseCarriers(); err != nil {
+		return err
+	}
 	if s.BindAddr == "" || (s.Transport != "wss" && s.Transport != "wssmux") {
 		return nil
 	}

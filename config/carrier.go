@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +30,30 @@ type CarrierOptions struct {
 	SSHHostKey string `toml:"ssh_host_key" json:"sshHostKey,omitempty"`
 	// Loopback forwarding destination on the remote server; empty uses 127.0.0.1 and the tunnel port.
 	SSHRemote string `toml:"ssh_remote" json:"sshRemote,omitempty"`
+}
+
+// ValidateReverseCarriers checks carrier settings for both the primary and
+// fallback transports before the engine or settings editor uses them.
+func (c *Config) ValidateReverseCarriers() error {
+	server, client := &c.Server, &c.Client
+	if err := server.CarrierOptions.Validate(server.Transport, false); err != nil {
+		return err
+	}
+	if err := client.CarrierOptions.Validate(client.Transport, true); err != nil {
+		return err
+	}
+	for _, tr := range client.FallbackTransports {
+		if err := client.CarrierOptions.Validate(tr, true); err != nil {
+			return err
+		}
+	}
+	if server.Transport == SSH || slices.Contains(server.FallbackTransports, SSH) {
+		host, _, err := net.SplitHostPort(server.BindAddr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return fmt.Errorf("SSH tunnel relay must bind to a loopback address")
+		}
+	}
+	return nil
 }
 
 func (o CarrierOptions) Validate(tr TransportType, client bool) error {
