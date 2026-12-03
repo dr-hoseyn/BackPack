@@ -23,10 +23,8 @@ func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 	const oldQueue = 512 << 10
 	// Set the comparison socket's threshold explicitly so the test is
 	// independent of host sysctls and TCP send buffer autotuning.
-	t.Setenv(wssMuxBacklogEnv, "")
-	baseline := wssMuxBulkAheadOfShortWrite(t, oldQueue, oldQueue)
-	t.Setenv(wssMuxBacklogEnv, "1")
-	limited := wssMuxBulkAheadOfShortWrite(t, oldQueue, wssMuxUnsentLimit)
+	baseline := wssMuxBulkAheadOfShortWrite(t, oldQueue)
+	limited := wssMuxBulkAheadOfShortWrite(t, wssMuxUnsentLimit)
 	t.Logf("bulk payload before short write: large queue=%d bytes, limited queue=%d bytes", baseline, limited)
 	// Keep at least a third of the reference backlog out of the short write's way.
 	if limited*3 > baseline*2 {
@@ -34,7 +32,7 @@ func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 	}
 }
 
-func wssMuxBulkAheadOfShortWrite(t *testing.T, referenceQueue, queue int) int {
+func wssMuxBulkAheadOfShortWrite(t *testing.T, queue int) int {
 	t.Helper()
 	upgrader := websocket.Upgrader{
 		Subprotocols:    []string{WSMuxBinaryProtocol},
@@ -76,20 +74,8 @@ func wssMuxBulkAheadOfShortWrite(t *testing.T, referenceQueue, queue int) int {
 	if err := socket.SetWriteBuffer(1 << 20); err != nil {
 		t.Fatal(err)
 	}
-	raw := setTCPMuxBacklog(socket, referenceQueue)
-	if raw == nil {
+	if setTCPMuxBacklog(socket, queue) == nil {
 		t.Fatal("could not set the fixture's TCP_NOTSENT_LOWAT")
-	}
-	LimitWSMuxBacklog(sender.NetConn())
-	var got int
-	var optionErr error
-	if err := raw.Control(func(fd uintptr) {
-		got, optionErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT)
-	}); err != nil || optionErr != nil {
-		t.Fatalf("read TCP_NOTSENT_LOWAT: %v, %v", err, optionErr)
-	}
-	if got != queue {
-		t.Fatalf("TCP_NOTSENT_LOWAT = %d, want %d", got, queue)
 	}
 
 	cfg := smux.DefaultConfig()
@@ -179,4 +165,134 @@ func wssMuxBulkAheadOfShortWrite(t *testing.T, referenceQueue, queue int) int {
 	}
 	<-bulkDone
 	return bulkAhead
+}
+
+func TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name           string
+		window         uint32
+		acked          uint64
+		receiveLimited uint64
+		lost           uint32
+		nextSample     time.Duration
+		limited        bool
+		want           bool
+	}{
+		{name: "persistently constrained receiver", window: 64 << 10, acked: 32 << 10, receiveLimited: 90_000, want: true},
+		{name: "constrained after the limit", window: 64 << 10, acked: 32 << 10, receiveLimited: 90_000, limited: true, want: true},
+		{name: "wide receiver window", window: 256 << 10, receiveLimited: 90_000, limited: true},
+		{name: "fast acknowledgements", window: 64 << 10, acked: 1 << 20, receiveLimited: 90_000, limited: true},
+		{name: "short burst of receive pressure", window: 64 << 10, receiveLimited: 30_000, limited: true},
+		{name: "loss recovery", window: 64 << 10, receiveLimited: 90_000, lost: 1, limited: true},
+		{name: "new observation after idle", window: 64 << 10, receiveLimited: 90_000, limited: true, nextSample: time.Second},
+		{name: "missing window information with pending acknowledgements", acked: 4096, receiveLimited: 90_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tuner wssMuxBacklogTuner
+			if tuner.update(&unix.TCPInfo{}, now) {
+				t.Fatal("enabled on first sample")
+			}
+			tuner.limited = tc.limited
+			elapsed := tc.nextSample
+			if elapsed == 0 {
+				elapsed = wssMuxBacklogSampleInterval
+			}
+			info := &unix.TCPInfo{
+				Snd_wnd: tc.window, Notsent_bytes: wssMuxUnsentLimit,
+				Bytes_acked: tc.acked, Rwnd_limited: tc.receiveLimited,
+				Busy_time: 100_000, Lost: tc.lost,
+			}
+			if got := tuner.update(info, now.Add(elapsed)); got != tc.want {
+				t.Fatalf("limit = %v, want %v", got, tc.want)
+			}
+			if tuner.update(nil, now.Add(2*time.Second)) {
+				t.Fatal("kept the limit without TCP information")
+			}
+		})
+	}
+}
+
+func TestWSMuxBacklogAdaptsToPausedTCPReceiver(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dialer := net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {
+		var optionErr error
+		if err := raw.Control(func(fd uintptr) {
+			optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 16<<10)
+		}); err != nil {
+			return err
+		}
+		return optionErr
+	}}
+	receiver, err := dialer.DialContext(t.Context(), "tcp4", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	sender, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	tcp := sender.(*net.TCPConn)
+	if err := tcp.SetWriteBuffer(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+
+	const originalLimit = 512 << 10
+	raw := setTCPMuxBacklog(tcp, originalLimit)
+	if raw == nil {
+		t.Skip("TCP_NOTSENT_LOWAT is unavailable")
+	}
+	readLimit := func() int {
+		t.Helper()
+		var value int
+		var optionErr error
+		if err := raw.Control(func(fd uintptr) {
+			value, optionErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT)
+		}); err != nil || optionErr != nil {
+			t.Fatalf("read TCP_NOTSENT_LOWAT: %v, %v", err, optionErr)
+		}
+		return value
+	}
+	t.Setenv(wssMuxBacklogEnv, "")
+	if newWSMuxBacklogTuner(tcp) != nil || readLimit() != originalLimit {
+		t.Fatal("default mode should preserve the existing socket threshold")
+	}
+	t.Setenv(wssMuxBacklogEnv, "1")
+	tune := newWSMuxBacklogTuner(tcp)
+	if tune == nil {
+		t.Fatal("missing tuner for the enabled TCP carrier")
+	}
+	if readLimit() != originalLimit {
+		t.Fatal("changed the threshold before measuring the receiver")
+	}
+	started := time.Now()
+	tune(started)
+	bulkDone := make(chan struct{})
+	go func() {
+		defer close(bulkDone)
+		_, _ = sender.Write(make([]byte, 4<<20))
+	}()
+	defer func() {
+		sender.Close()
+		<-bulkDone
+	}()
+	for time.Since(started) < 2*time.Second && readLimit() != wssMuxUnsentLimit {
+		time.Sleep(10 * time.Millisecond)
+		tune(time.Now())
+	}
+	if got := readLimit(); got != wssMuxUnsentLimit {
+		t.Fatalf("paused receiver left TCP_NOTSENT_LOWAT at %d; TCP_INFO: %+v", got, readMuxTCPInfo(tcp))
+	}
+	// The first write after a long pause must start with the original limit
+	// while the tuner obtains new evidence about the path.
+	tune(time.Now().Add(time.Second))
+	if got := readLimit(); got != originalLimit {
+		t.Fatalf("TCP_NOTSENT_LOWAT after idle = %d, want %d", got, originalLimit)
+	}
 }

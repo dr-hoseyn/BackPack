@@ -380,9 +380,6 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				g.serving.Do(func() { s.serveGeneration(s.forwarder(g), func() { s.handleLoop(g) }) })
 
 			} else if strings.HasPrefix(r.URL.Path, "/tunnel") {
-				if s.config.Mode == config.WSSMUX {
-					network.LimitWSMuxBacklog(conn.NetConn())
-				}
 				cfg := *s.smuxConfig
 				cfg.Version = version
 				var wire net.Conn
@@ -395,7 +392,11 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				default:
 					wire = network.WSMuxStream(conn)
 				}
-				session, err := network.NewWatchedMuxSession(wire, &cfg, smux.Client)
+				var carrier net.Conn
+				if s.config.Mode == config.WSSMUX {
+					carrier = conn.NetConn()
+				}
+				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
 					if confirm != nil {

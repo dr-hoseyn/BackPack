@@ -94,14 +94,18 @@ without TLS keys; a TLS terminator can inspect them.
 smux sends queued data frames in round-robin order across ready streams.
 Reverse WSSMux uses the system TCP queue settings by default.
 
-On Linux, set `BP_WSSMUX_LIMIT_TCP_BACKLOG=1` in a peer's process environment
-to try a 256 KiB `TCP_NOTSENT_LOWAT` threshold for that peer's new data
-carriers. Earlier backpressure can reduce the bulk data a short write waits
-behind on the same carrier. Test p99 and verified goodput with concurrent
-bulk traffic before enabling it in production. In WAN trials with sixteen
-bulk workers, the threshold reduced goodput and could increase fresh-user
-p99. An in-progress frame or TCP retransmission can still delay streams on
-a shared connection.
+On Linux, set `BP_WSSMUX_LIMIT_TCP_BACKLOG=1` in a peer's process
+environment to enable adaptive send-queue tuning for its new data carriers.
+The tuner observes the socket during writes. It applies a 256 KiB
+`TCP_NOTSENT_LOWAT` threshold when the receiver window persistently limits
+a slow transfer and the unsent queue is already large. Wide or fast
+carriers keep the original setting. The tuner also restores the original
+threshold as receiver pressure clears, loss recovery begins, or its
+measurements become stale. Other platforms use their system TCP settings.
+
+The queue threshold gives smux more opportunities to interleave ready
+short streams with bulk traffic. An in-progress frame or TCP
+retransmission can still delay streams on a shared connection.
 
 ## A bounded 600 Mbit/s starting profile
 

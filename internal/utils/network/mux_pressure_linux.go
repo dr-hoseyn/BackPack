@@ -4,25 +4,11 @@ package network
 
 import (
 	"net"
-	"os"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
-
-const (
-	wssMuxBacklogEnv  = "BP_WSSMUX_LIMIT_TCP_BACKLOG"
-	wssMuxUnsentLimit = 256 << 10
-)
-
-// LimitWSMuxBacklog enables the experimental send-queue threshold when requested.
-func LimitWSMuxBacklog(conn net.Conn) {
-	if os.Getenv(wssMuxBacklogEnv) != "1" {
-		return
-	}
-	setTCPMuxBacklog(tcpMuxPressureConn(conn), wssMuxUnsentLimit)
-}
 
 // Bound bytes waiting to enter TCP, while leaving the congestion window and
 // socket-buffer autotuning available to fill a high-bandwidth, high-RTT path.
