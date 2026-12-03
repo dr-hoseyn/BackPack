@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -89,6 +90,14 @@ func TestWSSMuxAdaptivePoolGrowthDuringSustainedTraffic(t *testing.T) {
 		return live == ceiling && target == ceiling && configured == floor &&
 			stats != nil && stats.Carriers == ceiling && len(path.transferred()) == ceiling+1
 	})
+	// Release the artificial bottleneck once the third carrier is admitted.
+	// The outstanding echo must finish on the original user connections.
+	for carrier, flow := range carriers {
+		flow.pace.Store(nil)
+		if err := carrier.(*net.TCPConn).SetReadBuffer(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for range users {
 		if err := <-done; err != nil {
 			t.Fatalf("active forward during growth: %v", err)
@@ -109,10 +118,10 @@ func verifyWSSMuxPoolGrowthTransfer(user net.Conn, payload []byte) error {
 		written <- err
 	}()
 	reply := make([]byte, len(payload))
-	if _, err := io.ReadFull(user, reply); err != nil {
+	if n, err := io.ReadFull(user, reply); err != nil {
 		user.Close()
 		<-written
-		return err
+		return fmt.Errorf("read %d/%d echoed bytes: %w", n, len(reply), err)
 	}
 	if err := <-written; err != nil {
 		return err
