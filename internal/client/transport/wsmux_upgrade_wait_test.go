@@ -1,0 +1,81 @@
+package transport
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils/network"
+)
+
+func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
+	for _, name := range []string{"active recovery probe", "cached admission limit"} {
+		t.Run(name, func(t *testing.T) {
+			received := make(chan struct{}, 10)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				received <- struct{}{}
+				w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			addr := server.Listener.Addr().String()
+			client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+				Endpoints: network.NewEndpoints(addr), Token: "upgrade-gate-test-token",
+				ConnPoolSize: 1, MaxSessions: 4, DialTimeOut: time.Second}, silentLogger())
+			defer func() { cancel(); client.WaitStopped() }()
+			atomic.StoreInt32(&client.poolConnections, 1)
+
+			// The route looks available when the request starts, but the
+			// dial cannot reach its final route check until a slot opens.
+			for range cap(client.upgradeSlots) {
+				client.upgradeSlots <- struct{}{}
+			}
+			waitForPending := func(want int32) {
+				t.Helper()
+				for atomic.LoadInt32(&client.dialingConnections) != want {
+					select {
+					case <-ctx.Done():
+						t.Fatalf("pending dials never reached %d", want)
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			client.control().asked()
+			waitForPending(1)
+
+			started := time.Now()
+			blocked := wsMuxDataRoute{probe: true}
+			if name == "cached admission limit" {
+				blocked = wsMuxDataRoute{fullUntil: started.Add(2 * time.Second)}
+			}
+			client.dataRoutes.mu.Lock()
+			client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: blocked}
+			client.dataRoutes.mu.Unlock()
+			<-client.upgradeSlots
+			waitForPending(0)
+			select {
+			case <-received:
+				t.Fatal("data upgrade bypassed the route gate")
+			default:
+			}
+
+			// A dial from an earlier request finishes successfully and frees
+			// the route while this request still has time to connect.
+			client.dataRoutes.finish(addr, started, blocked.probe, nil)
+			select {
+			case <-received:
+			case <-time.After(time.Second):
+				t.Fatal("the request was lost when the upgrade was deferred")
+			}
+			client.state.Wait()
+			if extra := len(received); extra != 0 {
+				t.Fatalf("the request sent %d extra upgrades after receiving a response", extra)
+			}
+		})
+	}
+}

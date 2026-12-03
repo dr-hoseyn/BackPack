@@ -248,9 +248,13 @@ func (c *WsMuxTransport) dataDialGate() func() bool {
 }
 
 func (c *WsMuxTransport) tunnelDialer() {
+	c.dialPoolTunnel()
+}
+
+func (c *WsMuxTransport) dialPoolTunnel() error {
 	ready, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
 	if !ok {
-		return
+		return nil
 	}
 	defer ready()
 
@@ -264,7 +268,7 @@ func (c *WsMuxTransport) tunnelDialer() {
 		if !errors.Is(err, network.ErrWSMuxCapacity) && !errors.Is(err, errWSMuxCooldown) {
 			c.logger.Errorf("tunnel server dialer: %v", err)
 		}
-		return
+		return err
 	}
 
 	defer c.state.Own(tunnelWSConn)()
@@ -278,6 +282,7 @@ func (c *WsMuxTransport) tunnelDialer() {
 	}
 
 	c.handleSession(tunnelWSConn, mux)
+	return nil
 }
 
 // Limit concurrent TLS upgrades when a lost pool has a large target.
@@ -311,10 +316,22 @@ func (c *WsMuxTransport) reserveUpgradePair() (release func(), ok bool) {
 	}
 }
 
-func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptions) (*websocket.Conn, error) {
+var errWSMuxUpgradeDeferred = errors.New("wssmux upgrade deferred before dialing")
+
+func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptions) (_ *websocket.Conn, resultErr error) {
 	const maxAttempts = 3
 	cfg := c.config
 	options := *mux
+	var attempted atomic.Bool
+	if cfg.Mode == config.WSSMUX {
+		defer func() {
+			// A local capacity gate and an HTTP admission rejection share
+			// a cause. Only the former leaves the original request unsent.
+			if !attempted.Load() && (errors.Is(resultErr, errWSMuxCooldown) || errors.Is(resultErr, network.ErrWSMuxCapacity)) {
+				resultErr = fmt.Errorf("%w: %w", errWSMuxUpgradeDeferred, resultErr)
+			}
+		}()
+	}
 	dialUpgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (conn *websocket.Conn, err error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -328,6 +345,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			if admitErr != nil {
 				return nil, admitErr
 			}
+			attempted.Store(true)
 			defer func() { c.dataRoutes.finish(addr, *started, probe, err) }()
 		}
 		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 2*1024*1024, 2*1024*1024, cfg.MSS, cfg.WSS, options)

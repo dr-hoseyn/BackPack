@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
 	"sync/atomic"
@@ -19,21 +20,22 @@ func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
 	var waiting atomic.Bool
 	return func() {
 		atomic.AddInt32(&c.loadConnections, 1)
-		now := time.Now()
-		if c.dataRoutes.anyAvailable(endpoints, now) {
-			c.state.Go(c.tunnelDialer)
-			return
-		}
-		if !waiting.CompareAndSwap(false, true) {
-			return
-		}
+		expires := time.Now().Add(controlwire.ForwardPairingTimeout)
 		c.state.Go(func() {
-			wait, cancel := context.WithDeadline(ctx, now.Add(controlwire.ForwardPairingTimeout))
+			if ctx.Err() != nil || !time.Now().Before(expires) {
+				return
+			}
+			if c.dataRoutes.anyAvailable(endpoints, time.Now()) && !errors.Is(c.dialPoolTunnel(), errWSMuxUpgradeDeferred) {
+				return
+			}
+			wait, cancel := context.WithDeadline(ctx, expires)
 			defer cancel()
-			ready := c.dataRoutes.waitAvailable(wait, endpoints)
-			waiting.Store(false)
-			if ready {
-				c.tunnelDialer()
+			for waiting.CompareAndSwap(false, true) {
+				ready := c.dataRoutes.waitAvailable(wait, endpoints)
+				waiting.Store(false)
+				if !ready || !errors.Is(c.dialPoolTunnel(), errWSMuxUpgradeDeferred) {
+					return
+				}
 			}
 		})
 	}
