@@ -231,9 +231,10 @@ reply breakdown, use the existing admission trace described above.
 
 New WSS Mux streams prefer ready carriers with lower send pressure. Linux
 also uses outstanding TCP loss and retransmissions as a small penalty when
-there is no measured queue delay. At equal pressure, recent bulk
-activity and the number of open bulk streams break ties before readiness
-order. A relay counts as one bulk stream after carrying 256 KiB in either
+two consecutive samples see recovery and there is no measured queue delay.
+At equal pressure, recent bulk activity breaks ties. The number of open bulk
+streams also breaks ties when carriers report no pressure. A relay counts as
+one bulk stream after carrying 256 KiB in either
 direction. The count expires one second after the last such block or when the
 relay ends. This guides new admissions
 once traffic is observable. A carrier with available slots can still serve

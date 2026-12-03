@@ -230,7 +230,8 @@ func (q *muxLocalQueue) notify() {
 // Preserve the shared channel's readiness order among healthy carriers. Quiet
 // long-lived streams are not evidence that a TCP socket is busy; ranking their
 // count changed healthy scheduling and regressed fresh-user latency in controls.
-// Prefer quiet carriers and spread established bulk streams at equal pressure.
+// Prefer quiet carriers and spread established bulk streams when socket
+// pressure is too low to distinguish the carriers.
 // A configured class gets first choice of its own healthy carriers. Ordinary
 // work can use an ordinary carrier with recent bulk before borrowing the
 // interactive one. Return nil if the class needs an unrestricted search.
@@ -262,9 +263,12 @@ func (q *muxLocalQueue) chooseReadyCarrier(preferred *bool) *muxQueueWaiter {
 			}
 			recent = 1
 		}
-		bulkStreams := waiter.bulkStreams.Load()
-		if pressure == 0 && recent == 0 && bulkStreams == 0 {
-			return waiter
+		var bulkStreams int32
+		if pressure == 0 {
+			bulkStreams = waiter.bulkStreams.Load()
+			if recent == 0 && bulkStreams == 0 {
+				return waiter
+			}
 		}
 		if next == nil || pressure < bestPressure || (pressure == bestPressure &&
 			(recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))) {

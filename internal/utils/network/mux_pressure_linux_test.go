@@ -116,25 +116,37 @@ func TestTCPMuxPressureQueueReserveScalesWithinBounds(t *testing.T) {
 	}
 }
 
-func TestWSMuxPressureDetectsOutstandingFastRetransmissionWithoutBacklog(t *testing.T) {
+func TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog(t *testing.T) {
+	now := time.Now()
 	for _, info := range []unix.TCPInfo{
 		{Unacked: 4, Lost: 1},
 		{Unacked: 4, Retrans: 1},
 	} {
-		if pressure, queued := wsMuxPressureFromInfo(&info); pressure != 1 || queued {
-			t.Fatalf("fast recovery should be a weak signal: pressure %d, queued %t", pressure, queued)
+		var recovery wsMuxLossRecovery
+		if pressure, queued := recovery.pressure(&info, now); pressure != 0 || queued {
+			t.Fatalf("first recovery sample changed the route: pressure %d, queued %t", pressure, queued)
+		}
+		if pressure, queued := recovery.pressure(&info, now.Add(50*time.Millisecond)); pressure != 1 || queued {
+			t.Fatalf("persistent fast recovery should be a weak signal: pressure %d, queued %t", pressure, queued)
 		}
 		if pressure, _ := tcpMuxPressureFromInfo(&info); pressure != 0 {
 			t.Fatalf("TCP Forward changed its queue estimate: %d", pressure)
 		}
-	}
-	backlog := unix.TCPInfo{Unacked: 4, Lost: 1, Notsent_bytes: 100_000, Delivery_rate: 1_000_000}
-	if pressure, queued := wsMuxPressureFromInfo(&backlog); pressure != tcpMuxQueuePressure(&backlog) || !queued {
-		t.Fatalf("fast recovery displaced the measured backlog: pressure %d, queued %t", pressure, queued)
-	}
-	recovered := unix.TCPInfo{Unacked: 4, Total_retrans: 20}
-	if pressure, queued := wsMuxPressureFromInfo(&recovered); pressure != 0 || queued {
-		t.Fatalf("past retransmissions penalized a recovered socket: pressure %d, queued %t", pressure, queued)
+		backlog := unix.TCPInfo{Unacked: 4, Lost: 1, Notsent_bytes: 100_000, Delivery_rate: 1_000_000}
+		if pressure, queued := recovery.pressure(&backlog, now.Add(100*time.Millisecond)); pressure != tcpMuxQueuePressure(&backlog) || !queued {
+			t.Fatalf("fast recovery displaced measured backlog: pressure %d, queued %t", pressure, queued)
+		}
+		next := now.Add(time.Second)
+		if pressure, _ := recovery.pressure(&info, next); pressure != 0 {
+			t.Fatalf("old observation confirmed a new burst of loss: %d", pressure)
+		}
+		recovered := unix.TCPInfo{Unacked: 4, Total_retrans: 20}
+		if pressure, queued := recovery.pressure(&recovered, next.Add(50*time.Millisecond)); pressure != 0 || queued {
+			t.Fatalf("past retransmissions penalized a recovered socket: pressure %d, queued %t", pressure, queued)
+		}
+		if pressure, _ := recovery.pressure(&info, next.Add(100*time.Millisecond)); pressure != 0 {
+			t.Fatalf("recovered socket retained its prior recovery sample: %d", pressure)
+		}
 	}
 }
 

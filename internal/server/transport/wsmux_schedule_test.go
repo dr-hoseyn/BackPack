@@ -159,6 +159,17 @@ func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
 	q.wait(sibling)
 	q.push(LocalTCPConn{timeCreated: 3}, nil)
 	takeScheduledWSMux(t, q, crowded, 3)
+
+	// With equal non-zero pressure, preserve readiness after the existing
+	// recent-frame preference.
+	crowded.bulkStreams.Store(3)
+	crowded.pressure = func() int { return 8 }
+	sibling.pressure = crowded.pressure
+	q.leave(sibling)
+	q.wait(crowded)
+	q.wait(sibling)
+	q.push(LocalTCPConn{timeCreated: 4}, nil)
+	takeScheduledWSMux(t, q, crowded, 4)
 }
 
 func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
