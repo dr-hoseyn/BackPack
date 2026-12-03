@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -61,29 +62,29 @@ func TestWSSMuxCarrierFlappingCannotKeepWarmupDialing(t *testing.T) {
 		defer cancel()
 		var open, pending, taken int32
 		lost, ready := make(chan struct{}, 1), make(chan struct{}, 1)
-		attempts := 0
+		var attempts atomic.Int32
 		go poolSizer{
 			ctx: ctx, log: silentLogger(), size: 2, maxSize: 2, mux: true,
 			open: &open, pending: &pending, taken: &taken, sessionLost: lost, sessionReady: ready,
 			spawn: func(fn func()) { fn() },
-			dial:  func() { attempts++ },
+			dial:  func() { attempts.Add(1) },
 		}.maintain()
 		synctest.Wait()
 		lost <- struct{}{}
 		synctest.Wait()
-		before := attempts
+		before := attempts.Load()
 		for range 8 {
 			ready <- struct{}{}
 			lost <- struct{}{}
 			synctest.Wait()
 		}
-		if attempts != before {
-			t.Fatalf("repeated carrier events launched %d extra dials before the next tick", attempts-before)
+		if extra := attempts.Load() - before; extra != 0 {
+			t.Fatalf("repeated carrier events launched %d extra dials before the next tick", extra)
 		}
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if attempts != before+2 {
-			t.Fatalf("the next tick launched %d repairs, want 2", attempts-before)
+		if repairs := attempts.Load() - before; repairs != 2 {
+			t.Fatalf("the next tick launched %d repairs, want 2", repairs)
 		}
 	})
 }
