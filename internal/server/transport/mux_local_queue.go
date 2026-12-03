@@ -252,6 +252,11 @@ func (q *muxLocalQueue) notifyBalanced() {
 		var choice muxCarrierChoice
 		if i != nil {
 			choice = chooseReadyCarrier(candidates, &interactive)
+			// A recently active bulk stream can outlive the frame-level
+			// hint. Let a quieter ordinary carrier serve this user.
+			if interactive && choice.waiter != nil && choice.waiter.bulkStreams.Load() > 0 {
+				choice = muxCarrierChoice{}
+			}
 		}
 		if choice.waiter == nil {
 			choice = chooseReadyCarrier(candidates, nil)
@@ -320,9 +325,7 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		if waiter.pressure != nil {
 			pressure = waiter.pressure()
 		}
-		// An interactive carrier can still be carrying an active bulk
-		// stream after its short frame-level hint expires.
-		if preferred != nil && (pressure != 0 || (*preferred && waiter.bulkStreams.Load() > 0)) {
+		if preferred != nil && pressure != 0 {
 			continue
 		}
 		recent := 0
