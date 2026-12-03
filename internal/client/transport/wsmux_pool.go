@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,7 +16,10 @@ import (
 // pool limit is reached. Pool maintenance only repairs the pool's target.
 func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func() {
 	canDial := c.dataDialGate()
-	var waiting atomic.Bool
+	var pending wssMuxCapacityWaiter
+	waitForSlot := func(deadline time.Time) func() {
+		return c.waitForTunnelDial(ctx, deadline, canDial)
+	}
 	return func() {
 		atomic.AddInt32(&c.loadConnections, 1)
 		if !canDial() {
@@ -27,9 +31,8 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 				return
 			}
 			finish := c.reserveTunnelDial()
-			if finish == nil && waiting.CompareAndSwap(false, true) {
-				finish = c.waitForTunnelDial(ctx, deadline, canDial)
-				waiting.Store(false)
+			if finish == nil {
+				finish, deadline = pending.wait(deadline, waitForSlot)
 			}
 			if finish != nil {
 				if ctx.Err() != nil || !time.Now().Before(deadline) {
@@ -40,6 +43,39 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 				c.dialReservedTunnel(finish)
 			}
 		})
+	}
+}
+
+type wssMuxCapacityWaiter struct {
+	mu       sync.Mutex
+	deadline time.Time
+}
+
+// wait coalesces demands that could not reserve immediately. A newer request
+// keeps its own deadline if the only waiter is still blocked at the old one.
+func (w *wssMuxCapacityWaiter) wait(deadline time.Time, reserve func(time.Time) func()) (func(), time.Time) {
+	w.mu.Lock()
+	if !w.deadline.IsZero() {
+		if deadline.After(w.deadline) {
+			w.deadline = deadline
+		}
+		w.mu.Unlock()
+		return nil, time.Time{}
+	}
+	w.deadline = deadline
+	w.mu.Unlock()
+
+	for {
+		finish := reserve(deadline)
+		w.mu.Lock()
+		latest := w.deadline
+		if finish != nil || !latest.After(deadline) {
+			w.deadline = time.Time{}
+			w.mu.Unlock()
+			return finish, latest
+		}
+		deadline = latest
+		w.mu.Unlock()
 	}
 }
 
