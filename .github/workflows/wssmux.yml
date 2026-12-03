@@ -6,8 +6,8 @@ permissions:
   contents: read
 
 jobs:
-  socket-checks:
-    name: Linux socket and framed stream on ${{ matrix.os }}
+  sockets:
+    name: Adaptive sockets on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -16,11 +16,87 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: de9a6d1db569cdad430d732b87923420917f2abc
+          ref: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
       - run: |
           uname -r
-          go test -race ./internal/utils/network             -run '^(TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$|TestWSMuxBacklog)'             -v -count=8 -timeout 2m
+          go test -race ./internal/utils/network \
+            -run '^(TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$|TestWSMuxBacklog)' \
+            -v -count=8 -timeout 2m
+  wan:
+    name: Same binary at ${{ matrix.rtt }} ms, ${{ matrix.workers }} workers, loss ${{ matrix.loss }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rtt: 120
+            workers: 16
+            loss: '0%'
+          - rtt: 150
+            workers: 8
+            loss: '0%'
+          - rtt: 200
+            workers: 16
+            loss: '0%'
+          - rtt: 150
+            workers: 16
+            loss: '0.1%'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      CANDIDATE: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
+      WAN_RTT: ${{ matrix.rtt }}
+      WAN_WORKERS: ${{ matrix.workers }}
+      WAN_LOSS: ${{ matrix.loss }}
+      GOMAXPROCS: '4'
+      BP_RESOURCE_BENCHMARK: '1'
+      BP_RESOURCE_WAN: '1'
+      BP_WSSMUX_THROUGHPUT: '1'
+      BP_RESOURCE_IDLE_CONNECTIONS: '1000'
+      BP_RESOURCE_ROUNDS: '4'
+      BP_RESOURCE_TARGET_MBPS: '800'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build once for both comparison arms
+        run: |
+          set -euo pipefail
+          path="$RUNNER_TEMP/candidate"
+          git worktree add --detach "$path" "$CANDIDATE"
+          python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS" "$WAN_LOSS"
+          if [[ "$WAN_WORKERS" == 8 ]]; then echo 'BP_RESOURCE_ROUNDS=8' >> "$GITHUB_ENV"; fi
+          (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-wan" ./internal/e2e)
+      - name: Run three paired trials with tuning off and on
+        run: |
+          set -euo pipefail
+          mkdir results
+          if ! command -v ethtool >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ethtool
+          fi
+          sudo modprobe ifb
+          for pair in 1 2 3; do
+            order="candidate baseline"
+            if (( pair % 2 == 0 )); then order="baseline candidate"; fi
+            for kind in $order; do
+              tuning=0
+              if [[ "$kind" == candidate ]]; then tuning=1; fi
+              sudo --preserve-env=GOMAXPROCS,BP_RESOURCE_BENCHMARK,BP_RESOURCE_WAN,BP_WSSMUX_THROUGHPUT,BP_RESOURCE_IDLE_CONNECTIONS,BP_RESOURCE_ROUNDS,BP_RESOURCE_TARGET_MBPS \
+                unshare --net -- bash -euc 'ulimit -n 16384; ip link set lo up; exec env BP_WSSMUX_LIMIT_TCP_BACKLOG="$2" "$1" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 4m' _ "$RUNNER_TEMP/wssmux-wan" "$tuning" \
+                | tee "results/$pair-$kind.log"
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pr130-same-binary-${{ matrix.rtt }}ms-${{ matrix.workers }}workers
+          path: results/
+          retention-days: 14
