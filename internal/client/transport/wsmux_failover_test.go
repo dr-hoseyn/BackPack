@@ -276,7 +276,20 @@ func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
 	testWSSMuxSlowRoute(t, 2, 1, 180*time.Millisecond, 0, 380*time.Millisecond)
 }
 
+func TestWSSMuxSlowBackupRemainsEligibleAfterBothQuickAttemptsTimeOut(t *testing.T) {
+	testWSSMuxSlowRouteWithin(t, 2, 1, 1050*time.Millisecond, 2, 0, 3*time.Second)
+}
+
+func TestWSSMuxOneUpgradeSlotKeepsFullContinuationBudget(t *testing.T) {
+	testWSSMuxSlowRouteWithin(t, 2, 0, 1700*time.Millisecond, 1, 0, 4*time.Second)
+}
+
 func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
+	t.Helper()
+	testWSSMuxSlowRouteWithin(t, routeCount, healthyIndex, delay, freeSlots, releaseAfter, time.Second)
+}
+
+func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter, dialTimeout time.Duration) {
 	t.Helper()
 	const token = "slow-primary-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
@@ -313,7 +326,7 @@ func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.
 	routes = slices.Insert(routes, healthyIndex, healthyAddr)
 	client := &WsMuxTransport{config: &WsMuxConfig{
 		Endpoints: network.NewEndpoints(routes[0], routes[1:]...),
-		Token:     token, Mode: config.WSSMUX, DialTimeOut: time.Second,
+		Token:     token, Mode: config.WSSMUX, DialTimeOut: dialTimeout,
 	}}
 	client.logger = logrus.New()
 	client.upgradeSlots = make(chan struct{}, client.maxPendingDials())

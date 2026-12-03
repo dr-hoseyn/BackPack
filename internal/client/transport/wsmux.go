@@ -385,8 +385,10 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	// move the control preference.
 	var err error
 	attempts := 0
-	var slowRoute string
-	var slowStarted time.Time
+	var slowRoutes [maxAttempts]string
+	var slowStarted [maxAttempts]time.Time
+	slowCount := 0
+	collectTimeouts := cfg.Mode == config.WSSMUX
 	quickAttempt := func(addr string, remaining int) time.Duration {
 		if cfg.Mode == config.WSSMUX {
 			budget := c.dataRoutes.quickBudget(addr, timeout, cfg.DialTimeOut)
@@ -404,8 +406,10 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			c.dataRoutes.recordResult(addr, start, dialErr, false)
 		}
 		var timeoutErr net.Error
-		if slowRoute == "" && !start.IsZero() && errors.As(dialErr, &timeoutErr) && timeoutErr.Timeout() {
-			slowRoute, slowStarted = addr, start
+		if collectTimeouts && slowCount < len(slowRoutes) && !start.IsZero() &&
+			errors.As(dialErr, &timeoutErr) && timeoutErr.Timeout() {
+			slowRoutes[slowCount], slowStarted[slowCount] = addr, start
+			slowCount++
 		}
 		if dialErr != nil {
 			c.logger.Debugf("tunnel endpoint %s failed: %v", addr, dialErr)
@@ -496,11 +500,35 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		conn := try(first, func() time.Duration { return timeout }, time.Time{})
 		return conn, err
 	}
-	if cfg.Mode == config.WSSMUX && ctx.Err() == nil && slowRoute != "" {
+	if slowCount > 0 && ctx.Err() == nil {
+		collectTimeouts = false
 		deadline, _ := ctx.Deadline()
-		if time.Until(deadline) > 0 {
-			conn := try(slowRoute, func() time.Duration { return time.Until(deadline) }, slowStarted)
-			if conn != nil {
+		remainingBudget := func(_ string, count int) time.Duration {
+			return time.Until(deadline) / time.Duration(count)
+		}
+		routes := slowRoutes[:slowCount]
+		raced := false
+		// A quick timeout identifies a candidate for another attempt. Give
+		// the preferred candidate and the backups separate upgrade slots
+		// when possible so a stalled route cannot consume the entire round.
+		if len(routes) > 1 {
+			if release, ok := c.reserveUpgradePair(); ok {
+				raced = true
+				conn, _ := raceWSMuxDataRoutes(ctx, routes[0], routes[1:], remainingBudget(routes[0], 1), 0,
+					func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions, started *time.Time) (*websocket.Conn, error) {
+						return dialUpgrade(ctx, addr, 1, budget, options, started, slowStarted[slices.Index(routes, addr)])
+					}, remainingBudget, mux, record)
+				release()
+				if conn != nil {
+					return conn, nil
+				}
+			}
+		}
+		if !raced {
+			// A single slot still gives the first timed-out route the full
+			// remaining window, so a viable preferred route has time to recover.
+			budget := func() time.Duration { return time.Until(deadline) }
+			if conn := try(routes[0], budget, slowStarted[0]); conn != nil {
 				return conn, nil
 			}
 		}

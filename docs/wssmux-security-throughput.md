@@ -262,8 +262,11 @@ sockets bypass the impaired qdisc.
 
 With two or more configured addresses, a WSS Mux data-dial round shares the
 configured `dial_timeout`. It tries up to three routes with an initial quick
-budget of up to 800 ms, adjusted for observed handshake times, then gives one
-route that timed out any remaining budget. A short round can start a backup
+budget of up to 800 ms, adjusted for observed handshake times. When multiple
+routes time out and two upgrade slots are available, the client gives one
+continuation to the first timed-out route and uses the other slot to continue
+the other timed-out routes. With one available slot, the first timed-out
+route can use the full remaining budget. A short round can start a backup
 while the preferred dial is still pending when both upgrade slots are
 available. The backup slot advances through eligible routes within the round
 deadline while the preferred dial keeps its own timeout. With one available
