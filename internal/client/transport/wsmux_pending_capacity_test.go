@@ -1,0 +1,123 @@
+package transport
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/gorilla/websocket"
+	"github.com/xtaci/smux"
+)
+
+func TestWSSMuxCapacityRequestWaitsForAPendingDialSlot(t *testing.T) {
+	const token = "pending-capacity-test-token"
+	incoming := make(chan struct{}, 40)
+	allowUpgrade := make(chan struct{}, 2)
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		incoming <- struct{}{}
+		select {
+		case <-allowUpgrade:
+		case <-r.Context().Done():
+			return
+		}
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			http.Error(w, "proof unavailable", http.StatusInternalServerError)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		conn, err := upgrader.Upgrade(w, r, headers)
+		if err == nil {
+			defer conn.Close()
+			_, _ = io.Copy(io.Discard, network.WSMuxStream(conn))
+		}
+	}))
+	defer peer.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	cfg := smux.DefaultConfig()
+	client := NewWSMuxClient(ctx, &WsMuxConfig{
+		Endpoints: network.NewEndpoints(peer.Listener.Addr().String()), Token: token,
+		Mode: config.WSSMUX, DialTimeOut: 4 * time.Second, ConnPoolSize: 1, MaxSessions: 32,
+		MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
+	}, silentLogger())
+	defer func() { cancel(); client.WaitStopped() }()
+	for range client.maxPendingDials() {
+		client.state.Go(client.tunnelDialer)
+	}
+	for i := range client.maxPendingDials() {
+		select {
+		case <-incoming:
+		case <-ctx.Done():
+			t.Fatalf("only %d data upgrades reached the fixture", i)
+		}
+	}
+
+	asked := client.control().asked
+	for range 8 {
+		asked()
+	}
+	select {
+	case <-incoming:
+		t.Fatal("request started a dial while the pending limit was full")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	allowUpgrade <- struct{}{}
+	select {
+	case <-incoming:
+	case <-time.After(time.Second):
+		t.Fatal("capacity request was lost when the pending slot became free")
+	}
+	allowUpgrade <- struct{}{}
+	select {
+	case <-incoming:
+		t.Fatal("requests blocked on the same pending limit were not coalesced")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestWSSMuxPendingCapacityWaitStopsAtItsDeadlineOrCancellation(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		cancelNow bool
+	}{
+		{name: "deadline"},
+		{name: "control canceled", cancelNow: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1}, silentLogger())
+				client.dialingConnections = int32(client.maxPendingDials())
+				deadline := time.Now().Add(time.Second)
+				done := make(chan func(), 1)
+				go func() { done <- client.waitForTunnelDial(ctx, deadline, func() bool { return true }) }()
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("gave up before a slot could become available")
+				default:
+				}
+				if tt.cancelNow {
+					cancel()
+				} else {
+					time.Sleep(time.Second)
+				}
+				if finish := <-done; finish != nil {
+					finish()
+					t.Fatal("expired capacity request reserved a dial")
+				}
+			})
+		})
+	}
+}

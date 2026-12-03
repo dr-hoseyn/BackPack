@@ -4,10 +4,59 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"sync/atomic"
 	"time"
 
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/shirou/gopsutil/v4/process"
 )
+
+// wssMuxPendingCapacityRequests keeps one capacity request while every
+// pending dial slot is occupied. Pool maintenance independently repairs the
+// floor and may leave an extra request unanswered.
+func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func() {
+	canDial := c.dataDialGate()
+	var waiting atomic.Bool
+	return func() {
+		atomic.AddInt32(&c.loadConnections, 1)
+		if !canDial() {
+			return
+		}
+		deadline := time.Now().Add(controlwire.ForwardPairingTimeout)
+		c.state.Go(func() {
+			if ctx.Err() != nil || !time.Now().Before(deadline) {
+				return
+			}
+			finish := c.reserveTunnelDial()
+			if finish == nil && waiting.CompareAndSwap(false, true) {
+				finish = c.waitForTunnelDial(ctx, deadline, canDial)
+				waiting.Store(false)
+			}
+			if finish != nil {
+				c.dialReservedTunnel(finish)
+			}
+		})
+	}
+}
+
+func (c *WsMuxTransport) waitForTunnelDial(ctx context.Context, deadline time.Time, canDial func() bool) func() {
+	wait, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	for wait.Err() == nil && canDial() {
+		if finish := c.reserveTunnelDial(); finish != nil {
+			return finish
+		}
+		if int(atomic.LoadInt32(&c.poolConnections)) >= c.poolLimit() {
+			return nil
+		}
+		select {
+		case <-wait.Done():
+			return nil
+		case <-c.poolDialFinished:
+		}
+	}
+	return nil
+}
 
 // The pool loop owns this state. A single burst or one noisy TCP sample
 // cannot raise the long-lived repair target.

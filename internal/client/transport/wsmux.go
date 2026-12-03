@@ -32,6 +32,7 @@ type WsMuxTransport struct {
 	sessions         muxPoolSessions
 	poolLost         chan struct{}
 	poolReady        chan struct{}
+	poolDialFinished chan struct{}
 	dataRoutes       wsMuxDataRoutes
 	tracePort        int
 	confirmAdmission bool
@@ -88,6 +89,7 @@ func NewWSMuxClient(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.
 
 	if cfg.Mode == config.WSSMUX {
 		client.poolReady = make(chan struct{}, 1)
+		client.poolDialFinished = make(chan struct{}, 1)
 		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
 		client.confirmAdmission = os.Getenv("BP_WSSMUX_CONFIRM_ADMISSION") == "1"
 		if port, err := strconv.ParseUint(os.Getenv("BP_WSSMUX_TRACE_BACKEND_PORT"), 10, 16); err == nil {
@@ -111,6 +113,7 @@ func (c *WsMuxTransport) Restart() {
 		drain(c.poolLost)
 		if c.poolReady != nil {
 			drain(c.poolReady)
+			drain(c.poolDialFinished)
 		}
 		c.dataRoutes.reset()
 	}, c.Start)
@@ -237,13 +240,7 @@ func (c *WsMuxTransport) control() controlLoop {
 	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, c.Restart)
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
-		canDial := c.dataDialGate()
-		loop.asked = func() {
-			atomic.AddInt32(&c.loadConnections, 1)
-			if canDial() {
-				c.state.Go(c.tunnelDialer)
-			}
-		}
+		loop.asked = c.wssMuxPendingCapacityRequests(loop.ctx)
 	}
 	return loop
 }
@@ -253,10 +250,28 @@ func (c *WsMuxTransport) dataDialGate() func() bool {
 	return func() bool { return c.dataRoutes.anyAvailable(endpoints, time.Now()) }
 }
 
+func (c *WsMuxTransport) reserveTunnelDial() func() {
+	finish, _ := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
+	return finish
+}
+
 func (c *WsMuxTransport) tunnelDialer() {
-	ready, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
-	if !ok {
-		return
+	if finish := c.reserveTunnelDial(); finish != nil {
+		c.dialReservedTunnel(finish)
+	}
+}
+
+func (c *WsMuxTransport) dialReservedTunnel(finish func()) {
+	ready := func() {
+		if finish == nil {
+			return
+		}
+		finish()
+		finish = nil
+		select {
+		case c.poolDialFinished <- struct{}{}:
+		default:
+		}
 	}
 	defer ready()
 
