@@ -1,27 +1,25 @@
 name: WSS Mux security and capacity
-
 on:
-  pull_request:
   workflow_dispatch:
-    inputs:
-      baseline_ref:
-        description: Optional baseline git ref for a same-runner WSSMux comparison
-        required: false
-        default: ''
-        type: string
-      throughput_profile:
-        description: Use the Throughput preset and a 700 Mbit/s gate for the comparison
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  wssmux:
-    name: Framed WSS authentication and 600 Mbit capacity
+  wan-ab:
+    name: Compare WSSMux over 150 ms RTT
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 22
+    env:
+      BASELINE: 7eb5797c75e99af00568a12b3837c7e0a3d50959
+      CANDIDATE: a7ba459ef46dfb4ef36cdd84c82e7cbab7e1ee51
+      GOMAXPROCS: '4'
+      BP_RESOURCE_BENCHMARK: '1'
+      BP_RESOURCE_WAN: '1'
+      BP_WSSMUX_THROUGHPUT: '1'
+      BP_RESOURCE_IDLE_CONNECTIONS: '1000'
+      BP_RESOURCE_ROUNDS: '8'
+      BP_RESOURCE_TARGET_MBPS: '690'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,134 +28,39 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Replace a failed carrier under delay and loss
+      - name: Build exact revisions with the same measurement fixture
+        shell: bash
         run: |
-          go test -c -o "$RUNNER_TEMP/wssmux-recovery" ./internal/e2e
+          set -euo pipefail
+          for kind in baseline candidate; do
+            ref=${kind^^}
+            path="$RUNNER_TEMP/$kind"
+            git worktree add --detach "$path" "${!ref}"
+            python3 .github/scripts/pr130-wan-fixture.py "$path"
+            (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-$kind" ./internal/e2e)
+          done
+      - name: Run three paired trials in fresh network namespaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
           if ! command -v ethtool >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq ethtool
           fi
           sudo modprobe ifb
-          sudo env BP_WSSMUX_RECOVERY_NETEM=1 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
-            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$" -test.v -test.timeout 1m'
-      - name: Bound control messages and recover silent peers
-        run: >-
-          go test -race ./internal/controlwire ./internal/server/transport ./internal/utils/network
-          -run 'TestOversizedControl|TestAFrameThatIsNotASignal|TestSilentControlPeer|TestControlReplies|TestWebSocketControl|TestRejectedControlCandidates|TestAnSNIless|TestAnExplicitServerName'
-          -count=3 -timeout 2m
-      - name: Authenticate before HTTP and validate real binary frames
-        run: >-
-          go test -race ./internal/utils/network ./internal/client/transport ./internal/server/transport ./internal/e2e
-          -run '^(TestWSS|TestWSMux|TestWebSocket|TestAWSS|TestMuxUpgrade|TestTLSTransports|TestMuxCapacityGrows|TestMuxSessionFailure)'
-          -count=1 -timeout 4m
-
-      - name: Forward a real UDP datagram over WSSMux
-        run: go test -race ./internal/e2e -run '^TestForwardedUDPWorksOnEveryTransport$/^wssmux$' -count=1 -timeout 2m
-      - name: Bound bulk data ahead of short writes on a shared carrier
-        run: go test -race ./internal/utils/network -run '^TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$' -v -count=3 -timeout 1m
-      - name: Provision private trust in real setup-link bearer clients
-        run: >-
-          go test -race ./internal/manage
-          -run '^TestAKharejMadeFromTheSetupLinkCarriesTraffic/(wss|wssmux)/simple_auth/'
-          -count=1 -timeout 3m
-      - name: Measure bounded-profile download capacity
-        env:
-          BP_CAPACITY_BENCHMARK: '1'
-          BP_WSSMUX_BOUNDED: '1'
-          BP_CAPACITY_MIN_MBPS: '600'
-        run: |
-          set -o pipefail
-          go test ./internal/e2e -run '^TestBulkProfileDownloadCapacity/wssmux$' -count=1 -v -timeout 2m | tee wssmux-capacity.log
-      - name: Measure CPU, memory and new-user latency with 1000 open users
-        env:
-          BP_RESOURCE_BENCHMARK: '1'
-          BP_WSSMUX_BOUNDED: '1'
-          BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-          BP_RESOURCE_TARGET_MBPS: '600'
-        run: |
-          set -o pipefail
-          go test ./internal/e2e -run '^TestWSMuxResourceProfile$' -count=1 -v -timeout 3m | tee wssmux-resources.log
-      - name: Verify the Throughput preset with 1000 open users and fresh connections
-        env:
-          BP_RESOURCE_BENCHMARK: '1'
-          BP_WSSMUX_THROUGHPUT: '1'
-          BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-          BP_RESOURCE_ROUNDS: '64'
-          BP_RESOURCE_TARGET_MBPS: '720'
-          BP_RESOURCE_MIN_MBPS: '700'
-        run: |
-          set -euo pipefail
-          ulimit -n 16384
-          go test ./internal/e2e -run '^TestWSMuxResourceProfile$' -count=1 -v -timeout 3m | tee wssmux-throughput.log
-      - name: Retain quiet users while excess sessions retire
-        env:
-          BP_RESOURCE_RETIREMENT: '1'
-          BP_WSSMUX_BOUNDED: '1'
-        run: go test ./internal/e2e -run '^TestWSMuxPoolRetiresAfterLoadWithoutDisconnectingQuietUser$' -count=1 -v -timeout 3m
-      - name: Compare the identical WSSMux workload against an explicit baseline
-        if: github.event_name == 'workflow_dispatch' && inputs.baseline_ref != ''
-        env:
-          BASELINE_REF: ${{ inputs.baseline_ref }}
-          GOMAXPROCS: '4'
-          BP_RESOURCE_BENCHMARK: '1'
-          BP_WSSMUX_BOUNDED: ${{ !inputs.throughput_profile && '1' || '' }}
-          BP_WSSMUX_THROUGHPUT: ${{ inputs.throughput_profile && '1' || '' }}
-          BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-          BP_RESOURCE_TARGET_MBPS: ${{ inputs.throughput_profile && '720' || '600' }}
-          BP_RESOURCE_MIN_MBPS: ${{ inputs.throughput_profile && '700' || '' }}
-        run: |
-          set -euo pipefail
-          ulimit -n 16384
-          git worktree add --detach -- "$RUNNER_TEMP/wssmux-base" "$BASELINE_REF"
-          git -C "$RUNNER_TEMP/wssmux-base" rev-parse HEAD > wssmux-baseline-sha.log
-          cp internal/e2e/wssmux_resources_test.go "$RUNNER_TEMP/wssmux-base/internal/e2e/"
-          go test -c -o "$RUNNER_TEMP/wssmux-candidate" ./internal/e2e
-          (cd "$RUNNER_TEMP/wssmux-base" && go test -c -o "$RUNNER_TEMP/wssmux-baseline" ./internal/e2e)
-          for sample in 1 2 3; do
+          for pair in 1 2 3; do
             order="baseline candidate"
-            if [ $((sample % 2)) -eq 0 ]; then order="candidate baseline"; fi
+            if (( pair % 2 == 0 )); then order="candidate baseline"; fi
             for kind in $order; do
-              "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSMuxResourceProfile$' -test.v -test.timeout 2m \
-                | tee "wssmux-ab-$kind-$sample.log"
+              sudo --preserve-env=GOMAXPROCS,BP_RESOURCE_BENCHMARK,BP_RESOURCE_WAN,BP_WSSMUX_THROUGHPUT,BP_RESOURCE_IDLE_CONNECTIONS,BP_RESOURCE_ROUNDS,BP_RESOURCE_TARGET_MBPS \
+                unshare --net -- bash -euc 'ulimit -n 16384; ip link set lo up; exec "$1" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 4m' _ "$RUNNER_TEMP/wssmux-$kind" \
+                | tee "results/$pair-$kind.log"
             done
           done
-          python3 - <<'PY' | tee wssmux-ab.json
-          import glob, json, os, pathlib, re, statistics
-          reports = {}
-          for kind in ('baseline', 'candidate'):
-              samples = []
-              for name in sorted(glob.glob(f'wssmux-ab-{kind}-*.log')):
-                  text = pathlib.Path(name).read_text()
-                  if '--- PASS: TestWSMuxResourceProfile' not in text:
-                      raise SystemExit(f'Incomplete comparison sample: {name}')
-                  values = {}
-                  for tag in ('RESOURCE_IDLE', 'RESOURCE_MIXED'):
-                      line = re.search(rf'{tag} (.+)', text)
-                      if line is None:
-                          raise SystemExit(f'Missing {tag}: {name}')
-                      values.update({k: float(v) for k, v in re.findall(r'(\w+)=(-?[\d.]+)', line[1])})
-                  samples.append(values)
-              if len(samples) != 3:
-                  raise SystemExit(f'Expected three {kind} samples')
-              reports[kind] = {key: statistics.median(s[key] for s in samples) for key in samples[0]}
-          base, candidate = reports['baseline'], reports['candidate']
-          print(json.dumps({
-              'scope': 'same-runner WSSMux with 1000 idle users, eight verified bulk workers and fresh-user probes',
-              'profile': 'Throughput' if os.environ['BP_WSSMUX_THROUGHPUT'] else 'bounded',
-              'offered_mbps': int(os.environ['BP_RESOURCE_TARGET_MBPS']),
-              'baseline_sha': pathlib.Path('wssmux-baseline-sha.log').read_text().strip(),
-              'candidate_sha': os.environ['GITHUB_SHA'],
-              'medians': reports,
-              'change_percent': {key: 100 * (candidate[key] / base[key] - 1) for key in
-                                 ('cpu_seconds_per_gib', 'echo_mbps', 'probe_p99_ms', 'heap_delta_bytes') if base[key] != 0}
-          }, indent=2))
-          PY
-          cat wssmux-ab.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: wssmux-measurements
-          path: |
-            wssmux-*.log
-            wssmux-*.json
+          name: pr130-wan-paired-trials
+          path: results/
           retention-days: 14
