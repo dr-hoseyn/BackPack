@@ -444,7 +444,10 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 		m.add(m.streams, -1)
 	}
 
-	// Attempt to request a new connection
+	// When there is no control peer for this carrier, there is nothing to repair.
+	if m.reqNewConn == nil {
+		return
+	}
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:
