@@ -83,14 +83,23 @@ func readMuxTCPInfo(conn net.Conn) *unix.TCPInfo {
 }
 
 func tcpMuxSocketPressure(conn net.Conn) (int, bool) {
-	return tcpMuxPressureFromInfo(readMuxTCPInfo(conn))
+	return tcpMuxPressureFromInfo(readMuxTCPInfo(conn), false)
 }
 
-func tcpMuxPressureFromInfo(info *unix.TCPInfo) (int, bool) {
-	if info != nil {
-		return tcpMuxQueuePressure(info), info.Notsent_bytes != 0 || tcpMuxRetransmissionStalled(info)
+func tcpMuxPressureFromInfo(info *unix.TCPInfo, wssMux bool) (int, bool) {
+	if info == nil {
+		return 0, false
 	}
-	return 0, false
+	// An unused TCP window costs more on a high-RTT path. Bound the scale
+	// so a badly queued carrier can still yield even on a very slow route.
+	stepUS := min(max(int(info.Min_rtt/2), 5_000), 50_000)
+	// With roughly a bulk frame already queued, use finer WSSMux pressure
+	// buckets so moderate queue delay can steer an admission on a high-RTT path.
+	if wssMux && info.Notsent_bytes >= 32<<10 {
+		stepUS = min(stepUS, 10_000)
+	}
+	step := time.Duration(stepUS) * time.Microsecond
+	return min(int(tcpMuxQueueDelay(info)/step), 64), info.Notsent_bytes != 0 || tcpMuxRetransmissionStalled(info)
 }
 
 // newTCPMuxPressureReader captures the socket and callback once per carrier.
@@ -106,6 +115,7 @@ func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
 	}
 
 	var info *unix.TCPInfo
+	var recovery wsMuxLossRecovery
 	read := func(fd uintptr) {
 		sampled, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
 		if err == nil {
@@ -117,11 +127,37 @@ func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
 		sampled := info
 		info = nil
 		if err != nil {
+			recovery = wsMuxLossRecovery{}
 			return 0, false
 		}
 		// Release the socket reference before calculating the pressure.
-		return tcpMuxPressureFromInfo(sampled)
+		return recovery.pressure(sampled, time.Now())
 	}
+}
+
+type wsMuxLossRecovery struct {
+	lastSeen time.Time
+}
+
+// TCP_CA_Recovery is the fast-recovery state in Linux's UAPI tcp.h.
+const tcpCARecovery = 3
+
+func (r *wsMuxLossRecovery) pressure(info *unix.TCPInfo, now time.Time) (int, bool) {
+	pressure, queued := tcpMuxPressureFromInfo(info, true)
+	// Retrans counts outstanding retransmitted segments. Use it as evidence
+	// of fast recovery only while the kernel reports TCP_CA_Recovery.
+	// Lost counts segments still marked lost. Retransmits, the RTO retry
+	// count, is already handled by tcpMuxRetransmissionStalled.
+	if info != nil && info.Unacked > 0 &&
+		(info.Lost > 0 || (info.Ca_state == tcpCARecovery && info.Retrans > 0)) {
+		if !r.lastSeen.IsZero() && now.Sub(r.lastSeen) <= 200*time.Millisecond {
+			pressure = max(pressure, 1)
+		}
+		r.lastSeen = now
+	} else {
+		r.lastSeen = time.Time{}
+	}
+	return pressure, queued
 }
 
 func sampleMuxTCP(conn net.Conn) MuxTCPSnapshot {
@@ -132,13 +168,6 @@ func sampleMuxTCP(conn net.Conn) MuxTCPSnapshot {
 		}
 	}
 	return MuxTCPSnapshot{}
-}
-
-func tcpMuxQueuePressure(info *unix.TCPInfo) int {
-	// An unused TCP window costs more on a high-RTT path. Bound the scale
-	// so a badly queued carrier can still yield even on a very slow route.
-	step := time.Duration(min(max(int(info.Min_rtt/2), 5_000), 50_000)) * time.Microsecond
-	return min(int(tcpMuxQueueDelay(info)/step), 64)
 }
 
 func tcpMuxQueueDelay(info *unix.TCPInfo) time.Duration {

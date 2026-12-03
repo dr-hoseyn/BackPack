@@ -244,6 +244,24 @@ the Upgrade; Connection Test sends a verified echo through the forwarded TCP
 entry and reports whether TCP connected before an echo failed. For a first
 reply breakdown, use the existing admission trace described above.
 
+New WSS Mux streams prefer ready carriers with lower send pressure. Linux
+uses two fresh samples with marked loss or outstanding retransmissions in
+TCP fast recovery to apply a small minimum pressure score. The kernel's
+retransmission-timeout retry count feeds the existing stall detector.
+When at least 32 KiB is waiting in the Linux send queue, WSS Mux uses
+pressure buckets of at most 10 ms so moderate queue delay can steer new
+streams away from busy carriers on a high-RTT path.
+The scheduler also applies a bounded penalty for recent bulk in either
+direction, since the local kernel can only report its own send queue.
+With otherwise equal scores, it prefers lower send pressure, then less
+recent bulk activity and fewer active bulk streams. A relay counts as one
+bulk stream after carrying 256 KiB in either direction. The count expires
+one second after the last such block or when the relay ends.
+A carrier with available slots can still serve
+users when its peers are full or unavailable. Each established stream stays
+on its original data carrier, and the control connection has its own TCP
+socket. Loss can still block delivery within an affected TCP connection.
+
 To drain selected incoming carriers during planned maintenance, set
 `BP_WSSMUX_DRAIN_PEERS` in the WSS Mux server process environment to the absolute
 path of a local operator-controlled file. List the established data-carrier
@@ -299,8 +317,9 @@ and a cooling pool allows at most one early recovery probe at a time.
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
 One physical carrier is preferred for that listener when healthy. Ordinary
-listeners use a healthy ordinary carrier first and can borrow the reserved one
-when no healthy ordinary carrier is ready. The two request classes share the
+listeners use a healthy ordinary carrier first, including one carrying bulk
+traffic, and can borrow the reserved one when no healthy ordinary carrier is
+ready. The two request classes share the
 queue limit. Bulk leaves space for one interactive request when the queue has
 at least two slots, and a waiting bulk request gets a turn after at most three
 interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.
