@@ -1,11 +1,28 @@
 # WSS Mux resource use
 
-## Idle relay buffers
+## Adaptive TCP relay buffers
 
-WSSMux starts each relay direction with a pooled 4 KiB buffer. A full read
-grows it to 16 KiB and then to 64 KiB as traffic warrants. Short reads are
-forwarded immediately. Bulk reads into WSSMux still observe the frame sizing
-described below.
+WSSMux starts each TCP relay direction with a pooled 4 KiB copy buffer. Full
+reads can grow it to 16 KiB and then 64 KiB. Repeated small reads step it down.
+A write taking 50 ms or more pauses growth for 250 ms. Raw TCP directions
+return to 4 KiB after about a second without data. Mux-stream reads keep their
+flow-control deadlines. A mux direction that was busy sheds its large buffer
+at the next safe copy boundary after it resumes.
+
+The two directions share budgets with the other relay workers on their
+physical session. Buffers above 4 KiB can occupy up to 2 MiB per physical
+session and 32 MiB across WSSMux sessions in one process. Without growth
+credit, streams continue copying with their current buffers. Near Go's
+`GOMEMLIMIT`, active copies step down to 4 KiB and let the GC reclaim their
+large buffers. Resizing happens after forwarding the current chunk, so
+short reads, byte order and half-closes are preserved. Bulk reads into
+WSSMux still observe the frame sizing described below.
+
+The budget covers checked-out enlarged TCP copy buffers. The mandatory 4 KiB
+buffers scale with open streams. Pooled free buffers are reusable by the
+process and reclaimed by GC. Smux queues, TLS and socket memory are governed
+separately. Smux allocates receive payload storage as data arrives, under the
+`mux_recievebuffer` session limit and the `mux_streambuffer` version 2 window.
 
 ## Short-connection announcements
 

@@ -1,0 +1,164 @@
+package handlers
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestWSMuxRelayBudgetIsSharedAndBounded(t *testing.T) {
+	budgets := make([]MuxRelayBufferBudget, 24)
+	var workers sync.WaitGroup
+	for i := range budgets {
+		for range 4 {
+			workers.Go(func() {
+				for budgets[i].reserve(relayBufferSize) {
+				}
+			})
+		}
+	}
+	workers.Wait()
+	for i := range budgets {
+		if got := budgets[i].grown.Load(); got > muxRelaySessionGrowthLimit {
+			t.Errorf("session %d reserved %d bytes", i, got)
+		}
+	}
+	if got := muxRelayProcessGrowth.Load(); got != muxRelayProcessGrowthLimit {
+		t.Errorf("process reserved %d bytes, want %d", got, muxRelayProcessGrowthLimit)
+	}
+	for i := range budgets {
+		for budgets[i].grown.Load() > 0 {
+			budgets[i].release(relayBufferSize)
+		}
+	}
+	if got := muxRelayProcessGrowth.Load(); got != 0 {
+		t.Fatalf("process retained %d bytes of growth credit", got)
+	}
+}
+
+func TestWSMuxRelayRespondsToTrafficCongestionAndPressure(t *testing.T) {
+	var budget MuxRelayBufferBudget
+	buffer := newMuxRelayCopyBuffer(&budget)
+	defer buffer.release()
+	now := time.Now()
+	step := func(n int, writeTime time.Duration, pressure bool, want int) {
+		t.Helper()
+		buffer.tuneMuxBuffer(n, len(*buffer.p), now, now.Add(writeTime), pressure)
+		now = now.Add(writeTime + time.Millisecond)
+		if got := len(*buffer.p); got != want {
+			t.Fatalf("buffer after read of %d and write of %v = %d, want %d", n, writeTime, got, want)
+		}
+		expected := int64(0)
+		if want > quietMuxRelayBufferSize {
+			expected = int64(want)
+		}
+		if got := budget.grown.Load(); got != expected {
+			t.Fatalf("session charged %d, want %d", got, expected)
+		}
+	}
+	step(127, 0, false, quietMuxRelayBufferSize)
+	step(quietMuxRelayBufferSize, muxRelaySlowWrite, false, quietMuxRelayBufferSize)
+	step(quietMuxRelayBufferSize, 0, false, quietMuxRelayBufferSize)
+	now = now.Add(muxRelayGrowthRetry)
+	step(quietMuxRelayBufferSize, 0, false, smallRelayBufferSize)
+	step(smallRelayBufferSize, 0, false, relayBufferSize)
+	for range muxRelayQuietReads - 1 {
+		step(1024, 0, false, relayBufferSize)
+	}
+	step(1024, 0, false, smallRelayBufferSize)
+	step(smallRelayBufferSize, 0, true, quietMuxRelayBufferSize)
+	step(quietMuxRelayBufferSize, 0, true, quietMuxRelayBufferSize)
+	now = now.Add(muxRelayGrowthRetry)
+	step(quietMuxRelayBufferSize, 0, false, smallRelayBufferSize)
+	now = now.Add(muxRelayIdle)
+	step(127, 0, false, quietMuxRelayBufferSize)
+}
+
+func TestWSMuxRelayForwardsWithoutSessionGrowthCredit(t *testing.T) {
+	var budget MuxRelayBufferBudget
+	for range muxRelaySessionGrowthLimit / relayBufferSize {
+		if !budget.reserve(relayBufferSize) {
+			t.Fatal("could not fill session growth budget")
+		}
+		t.Cleanup(func() { budget.release(relayBufferSize) })
+	}
+	want := bytes.Repeat([]byte("forward at minimum"), 8192)
+	from, to := &sizedReadConn{data: want}, &completedWriteConn{}
+	transferDataFramed(from, to, quietLogger(), nil, 0, false, 32752, &budget)
+	for _, readSize := range from.sizes {
+		if readSize != quietMuxRelayBufferSize {
+			t.Fatalf("relay read %d bytes without growth credit", readSize)
+		}
+	}
+	if !bytes.Equal(to.received, want) {
+		t.Fatal("relay changed data while the session had no growth credit")
+	}
+}
+
+func TestWSMuxRelayReclaimsIdleTCPBufferAndResumesSameStream(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			sender, receiver := muxRelaySource(t, version)
+			source, peer := muxTCPDestination(t)
+			var budget MuxRelayBufferBudget
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				TCPConnectionHandler(t.Context(), false, source, sender, quietLogger(), nil, 0, false,
+					RelayReadFrames{From: 32752, Budget: &budget})
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			if err := receiver.SetReadDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.SetWriteDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			body := make([]byte, 512<<10)
+			for i := range body {
+				body[i] = byte(i % 251)
+			}
+			written := make(chan error, 1)
+			go func() { _, err := peer.Write(body); written <- err }()
+			got := make([]byte, len(body))
+			if _, err := io.ReadFull(receiver, got); err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("bulk payload changed: %v", err)
+			}
+			if err := <-written; err != nil {
+				t.Fatal(err)
+			}
+			if got := budget.grown.Load(); got == 0 {
+				t.Fatal("bulk relay did not grow")
+			}
+			for limit := time.Now().Add(3 * muxRelayIdle); budget.grown.Load() != 0; {
+				if time.Now().After(limit) {
+					t.Fatal("idle relay kept its large buffer")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			tail := []byte("same stream after idle")
+			if _, err := peer.Write(tail); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(receiver)
+			if err != nil || !bytes.Equal(got, tail) {
+				t.Fatalf("resumed payload = %q, err = %v", got, err)
+			}
+			if err := receiver.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("relay remained active after TCP half-close")
+			}
+		})
+	}
+}

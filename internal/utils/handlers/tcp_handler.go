@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/traffic"
@@ -14,11 +15,11 @@ import (
 )
 
 // RelayReadFrames aligns large source reads to whole destination frames.
-// Supplying a frame size also selects the smaller WSSMux starting buffer
-// in both directions. A short read always leaves immediately.
+// WSSMux also supplies its session's buffer budget for both directions.
 type RelayReadFrames struct {
-	From int // from -> to
-	To   int // to -> from
+	From   int // from -> to
+	To     int // to -> from
+	Budget *MuxRelayBufferBudget
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
@@ -45,12 +46,11 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	if len(frames) != 0 {
 		sizes = frames[0]
 	}
-	mux := sizes.From > 0 || sizes.To > 0
 	go func() {
-		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, mux)
+		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget)
 		done <- struct{}{}
 	}()
-	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, mux)
+	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, sizes.Budget)
 	done <- struct{}{}
 
 	if halfCloser(from) != nil && halfCloser(to) != nil {
@@ -96,10 +96,10 @@ func awaitRelay(ctx context.Context, done <-chan struct{}, ends ...io.Closer) {
 // Linux — falls through to the buffered copy, which is also where the fast
 // path lands if the kernel declines it.
 func transferData(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) {
-	transferDataFramed(from, to, logger, usage, remotePort, sniffer, 0, false)
+	transferDataFramed(from, to, logger, usage, remotePort, sniffer, 0, nil)
 }
 
-func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, mux bool) {
+func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, budget *MuxRelayBufferBudget) {
 	if spliceTransfer(from, to, logger, usage, remotePort, sniffer) {
 		countSpliced()
 		return
@@ -107,14 +107,17 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	countBuffered()
 
 	var buf relayCopyBuffer
-	if mux {
-		buf = newMuxRelayCopyBuffer()
+	if budget != nil {
+		buf = newMuxRelayCopyBuffer(budget)
+		buf.mux.tcp, _ = from.(*net.TCPConn)
 	} else {
 		buf = newRelayCopyBuffer()
 	}
 	buf.frameSize = frameSize
 	if copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer) {
 		buf.release()
+	} else if budget != nil {
+		budget.release(len(*buf.p))
 	}
 }
 
@@ -128,13 +131,27 @@ func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Log
 }
 
 func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) bool {
+	mux := buffer.mux.budget != nil
+	if mux {
+		defer buffer.mux.disarmIdleRead()
+	}
 	for {
 		buf := *buffer.p
 		if buffer.frameSize > 0 && len(buf) >= buffer.frameSize {
 			buf = buf[:len(buf)/buffer.frameSize*buffer.frameSize]
 		}
-		// Read data from the source connection
+		if mux && buffer.mux.tcp != nil && len(*buffer.p) > quietMuxRelayBufferSize {
+			buffer.mux.armIdleRead(buffer.mux.lastWrite)
+		}
 		r, err := from.Read(buf)
+		if mux && buffer.mux.idleRead(r, err) {
+			buffer.replaceMuxBuffer(quietMuxRelayBufferSize, !muxRelayMemoryPressure(time.Now()))
+			continue
+		}
+		var readDone time.Time
+		if mux && r > 0 {
+			readDone = time.Now()
+		}
 		// A Read is allowed to return bytes and an error together, and io.Reader
 		// says plainly that the bytes come first: process them, then the error.
 		// Returning here on the error threw away whatever it had just read, so a
@@ -160,7 +177,10 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 			finishDirection(from, to, err)
 			return true
 		}
-		if r == len(buf) {
+		if mux && r > 0 {
+			writeDone := time.Now()
+			buffer.tuneMuxBuffer(r, len(buf), readDone, writeDone, muxRelayMemoryPressure(writeDone))
+		} else if r == len(buf) {
 			buffer.grow(len(*buffer.p))
 		}
 	}
