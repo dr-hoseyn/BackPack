@@ -59,7 +59,8 @@ func readEngine(t *testing.T, side, name string) string {
 		}
 		b = append(append(b, '\n'), more...)
 	}
-	return string(b)
+	// Match the same Go source in LF and CRLF working trees.
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
 }
 
 // The engine list has to be the real one. A new engine that the dispatch knows
