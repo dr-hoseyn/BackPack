@@ -372,8 +372,9 @@ const (
 	muxRTTMinPercent     = 25
 )
 
-// Only let a materially faster sibling displace the normal choice when it
-// preserves the carrier class and does not increase pressure or bulk contention.
+// Keep the normal carrier class and TCP pressure limit even if a sibling
+// is substantially faster. Let a single bulk relay share a faster socket,
+// but do not steer into multiple bulk relays above the normal choice's load.
 func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
 	if preferred.waiter == nil || preferred.waiter.rtt == nil {
 		return preferred
@@ -409,7 +410,7 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		}
 		bulkStreams := waiter.bulkStreams.Load()
 		recentBulk := waiter.bulk != nil && waiter.bulk()
-		if bulkStreams > preferred.bulkStreams || (recentBulk && !preferred.recentBulk) {
+		if bulkStreams > max(1, preferred.bulkStreams) {
 			continue
 		}
 		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&

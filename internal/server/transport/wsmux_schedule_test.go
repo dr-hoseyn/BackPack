@@ -519,7 +519,7 @@ func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
 }
 
 // The RTT fallback retains readiness order unless a faster ready socket
-// has comparable pressure and bulk activity.
+// has comparable pressure and room alongside existing bulk traffic.
 func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 	slow := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 200 * time.Millisecond }}
 	observed := 160 * time.Millisecond
@@ -543,13 +543,13 @@ func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 		t.Fatal("the RTT fallback bypassed TCP pressure")
 	}
 	pressure, bulk = 0, true
-	if got := rankReadyCarrier(carriers).waiter; got != slow {
-		t.Fatal("the RTT fallback bypassed recent bulk traffic")
-	}
-	bulk = false
 	fast.bulkStreams.Store(1)
+	if got := rankReadyCarrier(carriers).waiter; got != fast {
+		t.Fatal("a single bulk relay disqualified a faster idle TCP send queue")
+	}
+	fast.bulkStreams.Store(2)
 	if got := rankReadyCarrier(carriers).waiter; got != slow {
-		t.Fatal("the RTT fallback bypassed an active bulk stream")
+		t.Fatal("the RTT fallback steered into multiple bulk relays")
 	}
 	fast.bulkStreams.Store(0)
 	fast.interactive = true

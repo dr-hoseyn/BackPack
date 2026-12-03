@@ -264,7 +264,9 @@ Set `BP_WSSMUX_RTT_PREFERENCE=1` on a Linux WSSMux server to try RTT-aware
 admission. The default uses the congestion and readiness scheduler described
 above. The experiment prefers a ready sibling in the same carrier class
 when its cached RTT is at least 25 ms and 25% below the normal choice and
-its send pressure and bulk activity are no higher.
+its send pressure is no higher. One active bulk relay may share the
+faster carrier. Above that, the faster carrier must carry no more bulk
+relays than the normal choice.
 
 The asymmetric workflow uses identical traffic on main and the candidate,
 with RTT disabled and enabled on the same candidate binary. It verifies
