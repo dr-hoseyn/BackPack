@@ -119,9 +119,9 @@ type muxSession struct {
 	proxyProtocol bool
 	sniffer       bool
 	interactive   bool
-	relayFrame    int // WSSMux send frame size; zero for other carriers
+	relayFrame    int           // WSSMux send frame size; zero for other carriers
 	halfClose     time.Duration // opt-in half-closed relay stall timeout; 0 = off
-	tracePort     int // optional loopback WSSMux admission trace
+	tracePort     int           // optional loopback WSSMux admission trace
 
 	limits       *limiter
 	log          *logrus.Logger

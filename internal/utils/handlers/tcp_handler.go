@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"sync/atomic"
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
@@ -27,51 +26,9 @@ type RelayReadFrames struct {
 	// direction. It exists because a half-closed stream whose far peer vanished
 	// without a FIN otherwise blocks in Read (or in a Write the peer never
 	// drains) for the life of the tunnel, holding the socket and whatever the
-	// kernel has buffered for it until a full restart. Any byte relayed in
-	// either direction resets the window, so an active transfer with one side
-	// still open is never cut.
+	// kernel has buffered for it until a full restart. Successful writes
+	// reset the idle window.
 	HalfClose time.Duration
-}
-
-// halfCloseGuard bounds a stalled half-open relay. It is shared by both copy
-// directions of one connection. arm sets a deadline on both ends the moment
-// one direction half-closes; each byte relayed afterwards pushes the deadline
-// out again, so only a relay that moves nothing for the whole idle window is
-// torn down. A nil guard is inert, which is the configured-off default.
-type halfCloseGuard struct {
-	idle  time.Duration
-	a, b  net.Conn
-	armed atomic.Bool
-}
-
-func (g *halfCloseGuard) arm() {
-	if g == nil || !g.armed.CompareAndSwap(false, true) {
-		return
-	}
-	g.setDeadline(time.Now().Add(g.idle))
-}
-
-func (g *halfCloseGuard) extend() {
-	if g == nil || !g.armed.Load() {
-		return
-	}
-	g.setDeadline(time.Now().Add(g.idle))
-}
-
-func (g *halfCloseGuard) setDeadline(t time.Time) {
-	_ = g.a.SetDeadline(t)
-	_ = g.b.SetDeadline(t)
-}
-
-// stalled reports whether err is the deadline this guard armed firing on a
-// relay that has made no progress — i.e. a genuinely stuck half-open stream,
-// not an ordinary close.
-func (g *halfCloseGuard) stalled(err error) bool {
-	if g == nil || !g.armed.Load() || err == nil {
-		return false
-	}
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
@@ -102,7 +59,11 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	// which is the same condition that selects the directional await below.
 	var guard *halfCloseGuard
 	if sizes.HalfClose > 0 && halfCloser(from) != nil && halfCloser(to) != nil {
-		guard = &halfCloseGuard{idle: sizes.HalfClose, a: from, b: to}
+		guard = &halfCloseGuard{idle: sizes.HalfClose, onIdle: func() {
+			logger.Trace("half-closed relay idle timeout: closing both ends")
+			expireHalfClosedRelay(from, to)
+		}}
+		defer guard.stop()
 	}
 	go func() {
 		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget, guard)
@@ -158,7 +119,7 @@ func transferData(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traf
 }
 
 func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, budget *MuxRelayBufferBudget, guard *halfCloseGuard) {
-	if spliceTransfer(from, to, logger, usage, remotePort, sniffer) {
+	if guard == nil && spliceTransfer(from, to, logger, usage, remotePort, sniffer) {
 		countSpliced()
 		return
 	}
@@ -223,23 +184,11 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		// bug anybody has seen, and it stays latent only for as long as nobody
 		// puts a different reader here.
 		if r > 0 {
-			if !writeAll(from, to, buf[:r], logger, usage, remotePort, sniffer) {
+			if !writeAll(from, to, buf[:r], logger, buffer.guard) {
 				return false
 			}
-			// Progress in this direction pushes the half-close deadline out, so
-			// an active transfer with one side already closed is never cut.
-			buffer.guard.extend()
 		}
 		if err != nil {
-			if buffer.guard.stalled(err) {
-				// The surviving half of a half-closed relay moved nothing for
-				// the whole idle window — the far peer is gone. Close both ends
-				// instead of holding the socket and its buffered data.
-				logger.Trace("half-closed relay idle timeout: closing both ends")
-				from.Close()
-				to.Close()
-				return true
-			}
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				logger.Trace("reader stream closed or EOF received")
 			} else {
@@ -259,11 +208,18 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 
 // writeAll puts one read's worth of bytes on the far side, reporting false when
 // the pair has been closed and the caller should stop.
-func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) bool {
+func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, guard *halfCloseGuard) bool {
 	totalWritten := 0
 	for totalWritten < len(data) {
-		// Write data to the destination connection
-		w, err := to.Write(data[totalWritten:])
+		chunk := data[totalWritten:]
+		if guard != nil && len(chunk) > halfCloseWriteSize {
+			// A smux Write can send some frames and then wait on flow control
+			// for the rest. Bound each call so a slow reader can make visible
+			// progress without needing to drain an entire large relay buffer.
+			// This also bounds a write already in flight when the FIN arrives.
+			chunk = chunk[:halfCloseWriteSize]
+		}
+		w, err := to.Write(chunk)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				logger.Trace("writer stream closed or EOF received")
@@ -280,6 +236,7 @@ func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, usage *traf
 			return false
 		}
 		totalWritten += w
+		guard.progress()
 	}
 
 	// Avoid boxing byte counts when tracing is disabled.

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,5 +132,32 @@ func TestTCPFWDXMPPRejectsUnusableBufferLimits(t *testing.T) {
 				t.Fatalf("server=%t fallback=%t: valid windows rejected: %v", server, fallback, err)
 			}
 		}
+	}
+}
+
+func TestCheckRejectsAnInvalidHalfCloseTimeout(t *testing.T) {
+	for _, role := range []string{"server", "client"} {
+		t.Run(role, func(t *testing.T) {
+			addrKey := "bind_addr"
+			if role == "client" {
+				addrKey = "remote_addr"
+			}
+			path := filepath.Join(t.TempDir(), "wsmux.toml")
+			for _, seconds := range []int64{0, 90, -1, 9223372037} {
+				body := fmt.Sprintf("[%s]\n%s = %q\ntransport = %q\ntoken = %q\nhalf_close_timeout = %d\n",
+					role, addrKey, "127.0.0.1:8443", "wsmux", "a-long-enough-token-for-a-test", seconds)
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				err := CheckConfigFile(path)
+				if seconds == 0 || seconds == 90 {
+					if err != nil {
+						t.Fatalf("half_close_timeout = %d was refused: %v", seconds, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "half_close_timeout") {
+					t.Fatalf("half_close_timeout = %d was not refused by name: %v", seconds, err)
+				}
+			}
+		})
 	}
 }

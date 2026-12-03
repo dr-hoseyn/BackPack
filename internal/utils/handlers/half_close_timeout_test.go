@@ -1,13 +1,17 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"testing"
 	"time"
 
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/sirupsen/logrus"
+	"github.com/xtaci/smux"
 )
 
 // dialPair returns the two ends of one loopback TCP connection. Both are
@@ -31,6 +35,7 @@ func dialPair(t *testing.T, ln net.Listener) (dialed, accepted net.Conn) {
 	if a.err != nil {
 		t.Fatalf("accept: %v", a.err)
 	}
+	t.Cleanup(func() { d.Close(); a.c.Close() })
 	return d, a.c
 }
 
@@ -138,4 +143,168 @@ func TestHalfCloseTimeoutKeepsActiveRelayAlive(t *testing.T) {
 		t.Fatalf("active relay lost data: delivered %d of 32 bytes", n)
 	}
 	userPeer.Close()
+}
+
+func newHalfCloseMuxPair(t *testing.T, recvWindow int) (*smux.Session, *smux.Session, *smux.Stream, *smux.Stream) {
+	t.Helper()
+	left, right := net.Pipe()
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	cfg.MaxStreamBuffer = recvWindow
+	client, err := smux.Client(left, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	server, err := smux.Server(right, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	remote, local := openHalfCloseMuxStream(t, client, server)
+	return client, server, remote, local
+}
+
+func openHalfCloseMuxStream(t *testing.T, client, server *smux.Session) (*smux.Stream, *smux.Stream) {
+	t.Helper()
+	remote, err := client.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := server.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	remote.SetDeadline(deadline)
+	return remote, local
+}
+
+func startHalfCloseMuxRelay(t *testing.T, local *smux.Stream, frames RelayReadFrames) (net.Conn, <-chan struct{}) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	peer, tcp := dialPair(t, listener)
+	peer.SetDeadline(time.Now().Add(8 * time.Second))
+	finished := make(chan struct{})
+	go func() {
+		TCPConnectionHandler(t.Context(), false, metrics.CountedConn(local), tcp, quietHandlerLogger(), nil, 0, false, frames)
+		close(finished)
+	}()
+	return peer, finished
+}
+
+func halfCloseMuxRequest(t *testing.T, remote *smux.Stream, peer net.Conn) {
+	t.Helper()
+	if err := remote.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("TCP peer missed directional EOF: %v", err)
+	}
+}
+
+func TestHalfCloseTimeoutSurvivesWSSMuxBufferShrink(t *testing.T) {
+	_, _, remote, local := newHalfCloseMuxPair(t, 64<<10)
+	var budget MuxRelayBufferBudget
+	const timeout = 2 * time.Second
+	peer, finished := startHalfCloseMuxRelay(t, local, RelayReadFrames{
+		To: 32752, Budget: &budget, HalfClose: timeout,
+	})
+	halfCloseMuxRequest(t, remote, peer)
+
+	payload := bytes.Repeat([]byte{0x42}, 64<<10)
+	if _, err := peer.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, len(payload))
+	if _, err := io.ReadFull(remote, reply); err != nil || !bytes.Equal(reply, payload) {
+		t.Fatalf("relayed reply did not match: %v", err)
+	}
+	// The production WSSMux relay installs a TCP read probe for the enlarged
+	// buffer. Its one-second expiry must leave the relay's idle timer intact.
+	for end := time.Now().Add(300 * time.Millisecond); budget.grown.Load() == 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if budget.grown.Load() == 0 {
+		t.Fatal("the test did not grow the relay buffer")
+	}
+	select {
+	case <-finished:
+		if budget.grown.Load() != 0 {
+			t.Fatal("timeout did not release the session buffer budget")
+		}
+	case <-time.After(timeout + time.Second):
+		t.Fatal("relay stayed open after the adaptive TCP read probe")
+	}
+}
+
+func TestHalfCloseTimeoutAllowsProgressUnderMuxFlowControl(t *testing.T) {
+	_, _, remote, local := newHalfCloseMuxPair(t, 4096)
+	peer, _ := startHalfCloseMuxRelay(t, local, RelayReadFrames{HalfClose: time.Second})
+	primeHalfCloseMuxWindow(t, remote, peer)
+	halfCloseMuxRequest(t, remote, peer)
+
+	payload := bytes.Repeat([]byte{0x42}, 16<<10)
+	if _, err := peer.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, len(payload))
+	for off := 0; off < len(reply); off += 2048 {
+		if off > 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if n, err := io.ReadFull(remote, reply[off:off+2048]); err != nil {
+			t.Fatalf("relay delivered %d of %d bytes: %v", off+n, len(reply), err)
+		}
+	}
+	if !bytes.Equal(reply, payload) {
+		t.Fatal("relayed reply did not match")
+	}
+}
+
+func TestHalfCloseTimeoutClosesStalledMuxWrite(t *testing.T) {
+	client, server, remote, local := newHalfCloseMuxPair(t, 4096)
+	peer, finished := startHalfCloseMuxRelay(t, local, RelayReadFrames{HalfClose: 500 * time.Millisecond})
+	primeHalfCloseMuxWindow(t, remote, peer)
+	halfCloseMuxRequest(t, remote, peer)
+
+	payload := bytes.Repeat([]byte{0x42}, 16<<10)
+	if _, err := peer.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	// Never drain more data on this stream: after one window the surviving
+	// copy blocks writing to smux instead of waiting in the TCP read.
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay stayed open with a blocked smux write")
+	}
+	drained, err := io.ReadAll(remote)
+	if err != nil || len(drained) != 4096 || !bytes.Equal(drained, payload[:4096]) {
+		t.Fatalf("expected exactly one receive window before EOF, got %d bytes: %v", len(drained), err)
+	}
+	sibling, siblingPeer := openHalfCloseMuxStream(t, client, server)
+	if _, err := siblingPeer.Write([]byte("ok")); err != nil {
+		t.Fatalf("idle timeout broke the parent session: %v", err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(sibling, buf); err != nil || string(buf) != "ok" {
+		t.Fatalf("sibling stream did not get its reply: %q, %v", buf, err)
+	}
+}
+
+func primeHalfCloseMuxWindow(t *testing.T, remote *smux.Stream, peer net.Conn) {
+	t.Helper()
+	// The first read makes smux advertise the configured receive window.
+	if _, err := peer.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(remote, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -101,6 +101,7 @@ type Spec struct {
 	MuxFrameSize      int
 	MuxRecvBuffer     int
 	MuxStreamBuffer   int
+	HalfCloseTimeout  int
 
 	// KCP transport (reliable ARQ over UDP). Filled from the preset; only
 	// written to the config when the transport is kcp.
@@ -333,6 +334,9 @@ func (s Spec) Render() string {
 			p("mux_recievebuffer = %d\n", s.MuxRecvBuffer)
 			p("mux_streambuffer = %d\n", s.MuxStreamBuffer)
 		}
+		if s.HalfCloseTimeout != 0 {
+			p("half_close_timeout = %d\n", s.HalfCloseTimeout)
+		}
 		if supportsProxyProtocol(s.Transport) {
 			p("proxy_protocol = %t\n", s.ProxyProtocol)
 		}
@@ -444,6 +448,9 @@ func (s Spec) Render() string {
 		p("mux_framesize = %d\n", s.MuxFrameSize)
 		p("mux_recievebuffer = %d\n", s.MuxRecvBuffer)
 		p("mux_streambuffer = %d\n", s.MuxStreamBuffer)
+	}
+	if s.HalfCloseTimeout != 0 {
+		p("half_close_timeout = %d\n", s.HalfCloseTimeout)
 	}
 	p("sniffer = %t\n", s.Sniffer)
 	s.writeHelpers(&b)

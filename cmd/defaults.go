@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/app"
@@ -228,6 +230,12 @@ func warnIgnoredProxyProtocol(cfg *config.Config) {
 func validateConfig(cfg *config.Config) error {
 	if err := checkWSSPrivateToken(cfg); err != nil {
 		return err
+	}
+	const maxHalfCloseSeconds = math.MaxInt64 / int64(time.Second)
+	for _, timeout := range []int{cfg.Server.HalfCloseTimeout, cfg.Client.HalfCloseTimeout} {
+		if timeout < 0 || int64(timeout) > maxHalfCloseSeconds {
+			return fmt.Errorf("half_close_timeout must be between 0 and %d seconds", maxHalfCloseSeconds)
+		}
 	}
 	if cfg.Server.WSSMuxMaxSessions < 0 || cfg.Server.WSSMuxMaxSessions > 65536 {
 		return fmt.Errorf("server wssmux_max_sessions must be between 0 and 65536")
