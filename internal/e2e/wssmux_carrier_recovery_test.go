@@ -42,13 +42,20 @@ func TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic(t *testing.T) {
 		setupWSMuxNetem(t, pathPort)
 	}
 	client := baseClientConfig("wssmux", path.addr, token, nil)
-	const poolSize = 8
+	poolSize := 8
+	if raw := os.Getenv("BP_WSSMUX_RECOVERY_POOL"); raw != "" {
+		var err error
+		poolSize, err = strconv.Atoi(raw)
+		if err != nil || poolSize < 2 || poolSize > 128 {
+			t.Fatalf("invalid recovery pool size %q", raw)
+		}
+	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
 	tun := runPair(t, server, client, entryPort, tunnelPort)
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
-	waitWSSMuxRecoveryCondition(t, 5*time.Second, "initial WSSMux pool", func() bool {
+	waitWSSMuxRecoveryCondition(t, 10*time.Second, "initial WSSMux pool", func() bool {
 		return len(path.transferred()) == poolSize+1 // including the control carrier
 	})
 

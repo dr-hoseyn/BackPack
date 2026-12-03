@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -193,7 +194,10 @@ func (m muxSession) run(session *smux.Session) {
 	var waiter *muxQueueWaiter
 	var bulkStreams *atomic.Int32
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		if m.local.traceStages {
+			m.local.registerTraceCarrier(waiter, m.traceCarrier)
+		}
 		if m.relayFrame > 0 {
 			bulkStreams = &waiter.bulkStreams
 		}
@@ -248,7 +252,12 @@ func (m muxSession) run(session *smux.Session) {
 			continue
 
 		case <-ready:
-			incomingConn, ok := m.local.popForSession(waiter, session.CloseChan())
+			var selection muxTraceSelection
+			var diagnostics *muxTraceSelection
+			if m.tracePort != 0 {
+				diagnostics = &selection
+			}
+			incomingConn, ok := m.local.popForAdmission(waiter, session.CloseChan(), diagnostics)
 			if !ok {
 				<-counter
 				continue
@@ -258,8 +267,23 @@ func (m muxSession) run(session *smux.Session) {
 				<-counter
 				continue
 			}
+			var trace *muxAdmissionTrace
+			if incomingConn.pairing != nil && incomingConn.pairing.trace != nil {
+				attempt := *incomingConn.pairing.trace
+				attempt.selected = selection.at
+				attempt.queueUS = max(0, selection.at.UnixMicro()-attempt.accepted.UnixMicro())
+				attempt.selection = selection
+				attempt.sampleCarrier(m.traceCarrier)
+				if m.local.traceStages {
+					attempt.stage("selected", selection.at, selection.carriers)
+				}
+				trace = &attempt
+			}
 			if expired(incomingConn) {
 				if incomingConn.pairing.claim() {
+					if trace != nil && m.local.traceStages {
+						trace.stage("expired", time.Now(), selection.carriers)
+					}
 					m.dropLocal(incomingConn)
 				}
 				<-counter
@@ -277,13 +301,18 @@ func (m muxSession) run(session *smux.Session) {
 					m.dropLocal(incomingConn)
 				})
 			}
-			trace := startMuxAdmissionTrace(incomingConn, m.tracePort, idleSince)
-			if trace != nil {
-				trace.sampleCarrier(m.traceCarrier)
+			var stream *smux.Stream
+			var err error
+			if m.ctx.Err() != nil || session.IsClosed() {
+				err = io.ErrClosedPipe
+			} else {
+				stream, err = session.OpenStream()
 			}
-			stream, err := session.OpenStream()
 			if trace != nil {
 				trace.opened = time.Now()
+				if err != nil && m.local.traceStages {
+					trace.stage(muxTraceWriteFailure(err), trace.opened, selection.carriers)
+				}
 			}
 			claimed := incomingConn.pairing.claim()
 			if timer != nil {
@@ -308,7 +337,21 @@ func (m muxSession) run(session *smux.Session) {
 				m.failed(&incomingConn, err)
 				return
 			}
+			// The owner can be replaced while the SYN is being written.
+			// Retry until the target is announced, while the user is still
+			// owned locally and no application data has entered the stream.
+			if m.ctx.Err() != nil || session.IsClosed() {
+				if trace != nil && m.local.traceStages {
+					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
+				}
+				retired = true
+				m.failed(&incomingConn, io.ErrClosedPipe)
+				return
+			}
 			if expired(incomingConn) {
+				if trace != nil && m.local.traceStages {
+					trace.stage("expired", time.Now(), selection.carriers)
+				}
 				m.dropLocal(incomingConn)
 				<-counter
 				stream.Close()
@@ -318,6 +361,9 @@ func (m muxSession) run(session *smux.Session) {
 			// Send the target port over the tunnel connection
 			_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
 			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
+				if trace != nil && m.local.traceStages {
+					trace.stage(muxTraceWriteFailure(err), time.Now(), selection.carriers)
+				}
 				m.log.Tracef("failed to send address over stream: %v", err)
 				// Give back the mux slot this attempt took. It was not given
 				// back, so a session that failed this way MuxCon times stopped
@@ -341,8 +387,12 @@ func (m muxSession) run(session *smux.Session) {
 			_ = stream.SetWriteDeadline(time.Time{})
 			incomingConn.pairing = nil
 			if trace != nil {
+				announced := time.Now()
+				if m.local.traceStages {
+					trace.stage("announced", announced, selection.carriers)
+				}
 				incomingConn.conn = &muxAdmissionReply{
-					Conn: incomingConn.conn, trace: *trace, announced: time.Now(), output: os.Stderr,
+					Conn: incomingConn.conn, trace: *trace, announced: announced, output: os.Stderr,
 					carrier: m.traceCarrier, streamID: stream.ID(),
 				}
 			}

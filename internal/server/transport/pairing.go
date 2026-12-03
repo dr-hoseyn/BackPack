@@ -47,6 +47,7 @@ func nowMillis() int64 { return time.Now().UnixMilli() }
 // queuedMuxPairing owns a socket's deadline from queue admission through
 // stream opening. Only one of expiry, pairing or generation drain takes it.
 type queuedMuxPairing struct {
+	trace         *muxAdmissionTrace
 	mu            sync.Mutex
 	timer         *time.Timer
 	released      bool // the deadline or another carrier owns the local socket
@@ -146,12 +147,29 @@ func (p *queuedMuxPairing) claim() bool {
 // full. Dropping one client is the cost; the alternative is dropping all of
 // them until somebody restarts the service.
 func requeueLocal(queue *muxLocalQueue, conn LocalTCPConn, lim *limiter, logger *logrus.Logger) bool {
+	var trace *muxAdmissionTrace
+	if conn.pairing != nil {
+		trace = conn.pairing.trace
+	}
 	if expired(conn) {
+		if trace != nil && queue.traceStages {
+			trace.stage("expired", time.Now(), queue.traceCounts())
+		}
 		drop(conn, lim, logger)
 		return false
 	}
+	var retryAt time.Time
+	if trace != nil && queue.traceStages {
+		retryAt = time.Now()
+	}
 	if queue.push(conn, nil) {
+		if trace != nil && queue.traceStages {
+			trace.stage("requeued", retryAt, queue.traceCounts())
+		}
 		return true
+	}
+	if trace != nil && queue.traceStages {
+		trace.stage("rejected", time.Now(), queue.traceCounts())
 	}
 	if conn.conn != nil {
 		logger.Debugf("the local queue cannot accept a retry from %s", conn.conn.RemoteAddr())

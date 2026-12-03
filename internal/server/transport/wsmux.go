@@ -167,6 +167,11 @@ func (s *WsMuxTransport) startAfterRestart(ctx context.Context) {
 // newGen builds one generation's channels and usage monitor.
 func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	queue := newBalancedMuxLocalQueue(s.config.ChannelSize)
+	queue.tracePort = s.tracePort
+	queue.traceStages = queue.tracePort != 0 && os.Getenv("BP_WSSMUX_TRACE_STAGES") != "0"
+	if queue.traceStages {
+		queue.traceCarriers = make(map[*muxQueueWaiter]struct{})
+	}
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
 	var drain *wsMuxDrain
 	var interactiveSlots chan struct{}
@@ -182,8 +187,10 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		}
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
 			drain = &wsMuxDrain{}
-			drain.reload(path, s.logger)
-			go drain.watch(ctx, path, s.logger)
+			if peers, ok := readWSMuxDrain(path, s.logger); ok {
+				drain.store(peers)
+			}
+			go drain.watch(ctx, path, s.logger, queue)
 		}
 	}
 	var slots chan struct{}
