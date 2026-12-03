@@ -19,11 +19,9 @@ import (
 // certDir is where auto-generated self-signed certificates live.
 const certDir = app.ConfigDir + "/certs"
 
-// EnsureSelfSignedCert generates (or reuses) a self-signed certificate/key pair
-// for a tunnel, used by the wss/wssmux transports. host may be a domain or IP
-// to embed as a SAN; it is optional because tunnel clients skip verification
-// (InsecureSkipVerify) — encryption works regardless of the name on the cert.
-// It returns the on-disk cert and key paths.
+// EnsureSelfSignedCert generates or reuses a tunnel's managed certificate and
+// key and returns their on-disk paths. An optional host adds a DNS name or IP
+// address to the certificate's subject alternative names.
 func EnsureSelfSignedCert(name, host string) (certPath, keyPath string, err error) {
 	certPath = certDir + "/" + name + ".crt"
 	keyPath = certDir + "/" + name + ".key"
