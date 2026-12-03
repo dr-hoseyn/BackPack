@@ -340,7 +340,8 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		}
 		if best.waiter == nil || score < bestScore || (score == bestScore && (pressure < best.pressure ||
 			(pressure == best.pressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
-			next, bestScore, bestRecent, bestBulkStreams = waiter, score, pressure, recent, bulkStreams
+			best = muxCarrierChoice{waiter: waiter, pressure: pressure}
+			bestScore, bestRecent, bestBulkStreams = score, recent, bulkStreams
 		}
 	}
 	return best
