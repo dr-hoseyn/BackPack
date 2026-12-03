@@ -11,9 +11,8 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
-// wssMuxPendingCapacityRequests keeps one capacity request while every
-// pending dial slot is occupied. Pool maintenance independently repairs the
-// floor and may leave an extra request unanswered.
+// wssMuxPendingCapacityRequests keeps one request while the pending or live
+// pool limit is reached. Pool maintenance only repairs the pool's target.
 func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func() {
 	canDial := c.dataDialGate()
 	var waiting atomic.Bool
@@ -33,6 +32,11 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 				waiting.Store(false)
 			}
 			if finish != nil {
+				if ctx.Err() != nil || !time.Now().Before(deadline) {
+					finish()
+					c.notifyPoolSlotRelease()
+					return
+				}
 				c.dialReservedTunnel(finish)
 			}
 		})
@@ -42,17 +46,14 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 func (c *WsMuxTransport) waitForTunnelDial(ctx context.Context, deadline time.Time, canDial func() bool) func() {
 	wait, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	for wait.Err() == nil && canDial() {
+	for wait.Err() == nil && time.Now().Before(deadline) && canDial() {
 		if finish := c.reserveTunnelDial(); finish != nil {
 			return finish
-		}
-		if int(atomic.LoadInt32(&c.poolConnections)) >= c.poolLimit() {
-			return nil
 		}
 		select {
 		case <-wait.Done():
 			return nil
-		case <-c.poolDialFinished:
+		case <-c.poolSlotReleased:
 		}
 	}
 	return nil

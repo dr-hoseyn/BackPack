@@ -32,7 +32,7 @@ type WsMuxTransport struct {
 	sessions         muxPoolSessions
 	poolLost         chan struct{}
 	poolReady        chan struct{}
-	poolDialFinished chan struct{}
+	poolSlotReleased chan struct{}
 	dataRoutes       wsMuxDataRoutes
 	tracePort        int
 	confirmAdmission bool
@@ -89,7 +89,7 @@ func NewWSMuxClient(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.
 
 	if cfg.Mode == config.WSSMUX {
 		client.poolReady = make(chan struct{}, 1)
-		client.poolDialFinished = make(chan struct{}, 1)
+		client.poolSlotReleased = make(chan struct{}, 1)
 		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
 		client.confirmAdmission = os.Getenv("BP_WSSMUX_CONFIRM_ADMISSION") == "1"
 		if port, err := strconv.ParseUint(os.Getenv("BP_WSSMUX_TRACE_BACKEND_PORT"), 10, 16); err == nil {
@@ -113,7 +113,7 @@ func (c *WsMuxTransport) Restart() {
 		drain(c.poolLost)
 		if c.poolReady != nil {
 			drain(c.poolReady)
-			drain(c.poolDialFinished)
+			drain(c.poolSlotReleased)
 		}
 		c.dataRoutes.reset()
 	}, c.Start)
@@ -255,6 +255,13 @@ func (c *WsMuxTransport) reserveTunnelDial() func() {
 	return finish
 }
 
+func (c *WsMuxTransport) notifyPoolSlotRelease() {
+	select {
+	case c.poolSlotReleased <- struct{}{}:
+	default:
+	}
+}
+
 func (c *WsMuxTransport) tunnelDialer() {
 	if finish := c.reserveTunnelDial(); finish != nil {
 		c.dialReservedTunnel(finish)
@@ -268,10 +275,7 @@ func (c *WsMuxTransport) dialReservedTunnel(finish func()) {
 		}
 		finish()
 		finish = nil
-		select {
-		case c.poolDialFinished <- struct{}{}:
-		default:
-		}
+		c.notifyPoolSlotRelease()
 	}
 	defer ready()
 
@@ -600,6 +604,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	established := false
 	defer func() {
 		atomic.AddInt32(&c.poolConnections, -1)
+		c.notifyPoolSlotRelease()
 		if established && c.state.Ctx().Err() == nil {
 			select {
 			case c.poolLost <- struct{}{}:

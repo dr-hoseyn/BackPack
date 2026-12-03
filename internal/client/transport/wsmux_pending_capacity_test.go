@@ -89,8 +89,10 @@ func TestWSSMuxPendingCapacityWaitStopsAtItsDeadlineOrCancellation(t *testing.T)
 	for _, tt := range []struct {
 		name      string
 		cancelNow bool
+		liveFull  bool
 	}{
-		{name: "deadline"},
+		{name: "pending limit deadline"},
+		{name: "live limit deadline", liveFull: true},
 		{name: "control canceled", cancelNow: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,7 +100,11 @@ func TestWSSMuxPendingCapacityWaitStopsAtItsDeadlineOrCancellation(t *testing.T)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1}, silentLogger())
-				client.dialingConnections = int32(client.maxPendingDials())
+				if tt.liveFull {
+					client.poolConnections = int32(client.poolLimit())
+				} else {
+					client.dialingConnections = int32(client.maxPendingDials())
+				}
 				deadline := time.Now().Add(time.Second)
 				done := make(chan func(), 1)
 				go func() { done <- client.waitForTunnelDial(ctx, deadline, func() bool { return true }) }()
