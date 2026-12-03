@@ -595,18 +595,19 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	// SMUX server
 	cfg := *c.smuxConfig
 	cfg.Version = mux.NegotiatedVersion
-	session, err := network.NewWatchedMuxSession(network.WSMuxStream(tunnelConn), &cfg, smux.Server)
+	wire := network.WSMuxStream(tunnelConn)
+	var carrier net.Conn
+	if c.config.Mode == config.WSSMUX {
+		carrier = tunnelConn.NetConn()
+	}
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
 	}
 
 	established = true
-	var socket net.Conn
-	if c.config.Mode == config.WSSMUX {
-		socket = tunnelConn.NetConn()
-	}
-	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, socket)()
+	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, carrier)()
 	backend := c.backend()
 	if c.tracePort != 0 {
 		backend.tracePort = c.tracePort
