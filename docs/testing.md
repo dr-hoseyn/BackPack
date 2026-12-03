@@ -72,6 +72,8 @@ network-loss, relay-worker and scale workflows for high-capacity, stressed
 or WAN-like profiles. Shared-runner timings are diagnostic, and the existing
 allocation and performance gates continue to enforce their established budgets.
 
+See the [repository test audit](testing-audit.md) for the package map and recorded results.
+
 ## Reading CI timings
 
 Use a run on the same commit and runner image as the reference where possible.

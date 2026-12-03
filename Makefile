@@ -116,4 +116,10 @@ TEST_TARGETS := $(addprefix test-,$(TEST_TIERS))
 $(TEST_TARGETS): test-%:
 	bash tools/testing/check.sh $*
 
-check: test-fast test-test test-race test-coverage test-audit
+# Keep fixture mutation and timing checks sequential even under make -j.
+check:
+	$(MAKE) test-fast
+	$(MAKE) test-test
+	$(MAKE) test-race
+	$(MAKE) test-coverage
+	$(MAKE) test-audit
