@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"sync"
@@ -185,14 +186,13 @@ func (fw *udpForwarder) reap(ctx context.Context) {
 			fw.mu.Lock()
 			var stale []*udpFlow
 			for _, f := range fw.flows {
-				if f.lastSeen.Load() < cutoff {
+				if seen := f.lastSeen.Load(); seen != udpFlowClosing && seen < cutoff {
 					stale = append(stale, f)
 				}
 			}
 			fw.mu.Unlock()
 			for _, f := range stale {
-				fw.logger.Debugf("closing idle UDP flow from %s", f.peer)
-				f.Close()
+				f.closeIfIdle(cutoff)
 			}
 		}
 	}
@@ -272,11 +272,30 @@ func newUDPFlow(fw *udpForwarder, peer netip.AddrPort) *udpFlow {
 		in:   make(chan []byte, udpFlowQueue),
 		done: make(chan struct{}),
 	}
-	f.touch()
+	f.lastSeen.Store(time.Now().UnixNano())
 	return f
 }
 
-func (f *udpFlow) touch() { f.lastSeen.Store(time.Now().UnixNano()) }
+const udpFlowClosing = math.MinInt64
+
+// Claim retirement only while the observed activity is still current.
+func (f *udpFlow) closeIfIdle(cutoff int64) {
+	seen := f.lastSeen.Load()
+	if seen != udpFlowClosing && seen < cutoff && f.lastSeen.CompareAndSwap(seen, udpFlowClosing) {
+		f.fwd.logger.Debugf("closing idle UDP flow from %s", f.peer)
+		f.Close()
+	}
+}
+
+func (f *udpFlow) touch() bool {
+	now := time.Now().UnixNano()
+	for seen := f.lastSeen.Load(); seen != udpFlowClosing; seen = f.lastSeen.Load() {
+		if now <= seen || f.lastSeen.CompareAndSwap(seen, now) {
+			return true
+		}
+	}
+	return false
+}
 
 // deliver queues a datagram for the tunnel. A full queue means the tunnel is
 // not keeping up; dropping is what a congested UDP path does anyway, and it is
@@ -284,12 +303,9 @@ func (f *udpFlow) touch() { f.lastSeen.Store(time.Now().UnixNano()) }
 func (f *udpFlow) deliver(payload []byte) {
 	f.queueMu.Lock()
 	defer f.queueMu.Unlock()
-	select {
-	case <-f.done:
+	if !f.touch() {
 		return
-	default:
 	}
-	f.touch()
 	if len(f.in) == cap(f.in) {
 		return
 	}
@@ -403,16 +419,17 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 // send puts one datagram back on the wire, from the forwarded port itself so
 // the source sees the reply coming from the address it sent to.
 func (f *udpFlow) send(payload []byte) error {
-	if _, err := f.fwd.conn.WriteToUDPAddrPort(payload, f.key); err != nil {
-		return err
+	if !f.touch() {
+		return net.ErrClosed
 	}
-	f.touch()
-	return nil
+	_, err := f.fwd.conn.WriteToUDPAddrPort(payload, f.key)
+	return err
 }
 
 func (f *udpFlow) Close() error {
 	f.once.Do(func() {
 		f.queueMu.Lock()
+		f.lastSeen.Store(udpFlowClosing)
 		close(f.done)
 		f.queueMu.Unlock()
 		f.readMu.Lock()
