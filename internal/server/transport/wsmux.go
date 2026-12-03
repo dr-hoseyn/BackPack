@@ -197,7 +197,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	if s.config.Mode == config.WSSMUX && s.config.MaxSessions > 0 {
 		slots = make(chan struct{}, s.config.MaxSessions)
 	}
-	return &wsMuxGen{
+	g := &wsMuxGen{
 		admissionSlots:   slots,
 		interactiveSlots: interactiveSlots,
 		ctx:              ctx,
@@ -207,6 +207,16 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		reqNewConnChan:   make(chan struct{}, s.config.ChannelSize),
 		usageMonitor:     s.usageMonitor(ctx),
 	}
+	if s.config.Mode == config.WSSMUX {
+		metrics.RegisterWSMuxAdmission(ctx, func() metrics.WSMuxAdmissionStats {
+			return metrics.WSMuxAdmissionStats{
+				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
+				OpenRetries: g.openRetries.Load(), Rejected: g.admissionRejected.Load(),
+				MaxCarriers: cap(g.admissionSlots), Reserved: len(g.admissionSlots),
+			}
+		})
+	}
+	return g
 }
 
 // control is this generation's control loop, bound to the control channel
@@ -474,23 +484,11 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 }
 
 func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
-	var report <-chan time.Time
-	if s.config.Mode == config.WSSMUX {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		report = ticker.C
-	}
 	for {
 		select {
 		case <-g.ctx.Done():
 			return
 
-		case <-report:
-			metrics.ReportWSMuxAdmission(metrics.WSMuxAdmissionStats{
-				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
-				OpenRetries: g.openRetries.Load(), Rejected: g.admissionRejected.Load(),
-				MaxCarriers: cap(g.admissionSlots), Reserved: len(g.admissionSlots),
-			})
 		case session := <-g.tunnelChannel:
 			// +1 for session counter
 			if !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
