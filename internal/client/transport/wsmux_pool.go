@@ -25,7 +25,7 @@ func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
 			if ctx.Err() != nil || !time.Now().Before(expires) {
 				return
 			}
-			if c.dataRoutes.anyAvailable(endpoints, time.Now()) && !errors.Is(c.dialPoolTunnel(), errWSMuxUpgradeDeferred) {
+			if c.dataRoutes.anyAvailable(endpoints, time.Now()) && !errors.Is(c.dialPoolTunnel(expires), errWSMuxUpgradeDeferred) {
 				return
 			}
 			wait, cancel := context.WithDeadline(ctx, expires)
@@ -33,7 +33,7 @@ func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
 			for waiting.CompareAndSwap(false, true) {
 				ready := c.dataRoutes.waitAvailable(wait, endpoints)
 				waiting.Store(false)
-				if !ready || !errors.Is(c.dialPoolTunnel(), errWSMuxUpgradeDeferred) {
+				if !ready || !errors.Is(c.dialPoolTunnel(expires), errWSMuxUpgradeDeferred) {
 					return
 				}
 			}

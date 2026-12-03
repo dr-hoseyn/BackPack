@@ -248,10 +248,10 @@ func (c *WsMuxTransport) dataDialGate() func() bool {
 }
 
 func (c *WsMuxTransport) tunnelDialer() {
-	c.dialPoolTunnel()
+	c.dialPoolTunnel(time.Time{})
 }
 
-func (c *WsMuxTransport) dialPoolTunnel() error {
+func (c *WsMuxTransport) dialPoolTunnel(startBy time.Time) error {
 	ready, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
 	if !ok {
 		return nil
@@ -263,9 +263,9 @@ func (c *WsMuxTransport) dialPoolTunnel() error {
 	mux := network.WSMuxOptions{
 		Version: c.config.MuxVersion, PoolSize: c.config.ConnPoolSize, LocalIdle: c.config.Mode == config.WSSMUX, ConfirmAdmission: c.confirmAdmission,
 	}
-	tunnelWSConn, err := c.dialTunnel(c.state.Ctx(), &mux)
+	tunnelWSConn, err := c.dialTunnelBefore(c.state.Ctx(), &mux, startBy)
 	if err != nil {
-		if !errors.Is(err, network.ErrWSMuxCapacity) && !errors.Is(err, errWSMuxCooldown) {
+		if !errors.Is(err, network.ErrWSMuxCapacity) && !errors.Is(err, errWSMuxCooldown) && !errors.Is(err, errWSMuxUpgradeExpired) {
 			c.logger.Errorf("tunnel server dialer: %v", err)
 		}
 		return err
@@ -316,9 +316,18 @@ func (c *WsMuxTransport) reserveUpgradePair() (release func(), ok bool) {
 	}
 }
 
-var errWSMuxUpgradeDeferred = errors.New("wssmux upgrade deferred before dialing")
+var (
+	errWSMuxUpgradeDeferred = errors.New("wssmux upgrade deferred before dialing")
+	errWSMuxUpgradeExpired  = errors.New("wssmux capacity request expired before dialing")
+)
 
-func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptions) (_ *websocket.Conn, resultErr error) {
+func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptions) (*websocket.Conn, error) {
+	return c.dialTunnelBefore(ctx, mux, time.Time{})
+}
+
+// startBy limits capacity requests while queued for their first upgrade. An
+// upgrade that already started keeps its normal handshake and failover budget.
+func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMuxOptions, startBy time.Time) (_ *websocket.Conn, resultErr error) {
 	const maxAttempts = 3
 	cfg := c.config
 	options := *mux
@@ -337,7 +346,11 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			return nil, ctx.Err()
 		}
 		// Record the actual handshake start after waiting for an upgrade slot.
-		*started = time.Now()
+		now := time.Now()
+		if !startBy.IsZero() && !attempted.Load() && !now.Before(startBy) {
+			return nil, errWSMuxUpgradeExpired
+		}
+		*started = now
 		if cfg.Mode == config.WSSMUX {
 			// Check after acquiring an upgrade slot. A failure from another
 			// dial may have opened this circuit while we waited.
@@ -352,11 +365,17 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	}
 	dial := func(ctx context.Context, addr string, attempts int, budget func() time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (*websocket.Conn, error) {
 		if c.upgradeSlots != nil {
+			wait := ctx
+			if !startBy.IsZero() && !attempted.Load() {
+				var cancel context.CancelFunc
+				wait, cancel = context.WithDeadlineCause(ctx, startBy, errWSMuxUpgradeExpired)
+				defer cancel()
+			}
 			select {
 			case c.upgradeSlots <- struct{}{}:
 				defer func() { <-c.upgradeSlots }()
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-wait.Done():
+				return nil, context.Cause(wait)
 			}
 		}
 		timeout := budget()

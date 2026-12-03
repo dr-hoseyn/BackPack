@@ -1,0 +1,102 @@
+package transport
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
+	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/gorilla/websocket"
+)
+
+func TestWSSMuxCapacityRequestExpiresWhileWaitingForTLSUpgradeSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const addr = "missing-port"
+		client := NewWSMuxClient(t.Context(), &WsMuxConfig{Mode: config.WSSMUX,
+			Endpoints: network.NewEndpoints(addr), EdgeIP: "127.0.0.1",
+			ConnPoolSize: 1, MaxSessions: 4, DialTimeOut: 10 * time.Second}, silentLogger())
+		defer func() { client.state.Stop(); client.state.Wait() }()
+		for range cap(client.upgradeSlots) {
+			client.upgradeSlots <- struct{}{}
+		}
+
+		client.control().asked()
+		synctest.Wait()
+		if got := atomic.LoadInt32(&client.dialingConnections); got != 1 {
+			t.Fatalf("queued request reserved %d pending dials, want 1", got)
+		}
+		time.Sleep(controlwire.ForwardPairingTimeout + time.Millisecond)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&client.dialingConnections); got != 0 {
+			t.Fatalf("expired request kept %d pending dials reserved", got)
+		}
+
+		<-client.upgradeSlots
+		synctest.Wait()
+		if routes := client.dataRoutes.snapshot([]string{addr}); len(routes) != 0 {
+			t.Fatalf("expired request attempted an upgrade after a slot became free: %+v", routes)
+		}
+	})
+}
+
+func TestWSSMuxStartedUpgradeKeepsItsHandshakeBudget(t *testing.T) {
+	const token = "upgrade-start-deadline-test-token"
+	started, respond := make(chan struct{}, 1), make(chan struct{})
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-respond:
+		case <-r.Context().Done():
+			return
+		}
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			http.Error(w, "proof unavailable", http.StatusInternalServerError)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			conn.Close()
+		}
+	}))
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+		Endpoints: network.NewEndpoints(peer.Listener.Addr().String()), Token: token,
+		ConnPoolSize: 1, DialTimeOut: 3 * time.Second}, silentLogger())
+	startBy := time.Now().Add(700 * time.Millisecond)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := client.dialTunnelBefore(ctx, &network.WSMuxOptions{}, startBy)
+		if err == nil {
+			conn.Close()
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("upgrade never reached the peer: %v", err)
+	case <-ctx.Done():
+		t.Fatal("upgrade never reached the peer")
+	}
+	time.Sleep(time.Until(startBy) + 10*time.Millisecond)
+	close(respond)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("slot wait deadline interrupted a started upgrade: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("started upgrade did not finish")
+	}
+}
