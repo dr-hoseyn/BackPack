@@ -3,6 +3,7 @@ package transport
 import (
 	"container/list"
 	"context"
+ "os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -235,6 +236,8 @@ func (q *muxLocalQueue) notify() {
 // A configured class gets first choice of its own healthy carriers. Ordinary
 // work can use an ordinary carrier with recent bulk before borrowing the
 // interactive one. Return nil if the class needs an unrestricted search.
+var wanBulkTies = os.Getenv("BP_WAN_BULK_TIES") != ""
+
 func (q *muxLocalQueue) chooseReadyCarrier(preferred *bool) *muxQueueWaiter {
 	var next, draining *muxQueueWaiter
 	var bestPressure, bestRecent int
@@ -264,9 +267,9 @@ func (q *muxLocalQueue) chooseReadyCarrier(preferred *bool) *muxQueueWaiter {
 			recent = 1
 		}
 		var bulkStreams int32
-		if pressure == 0 {
+		if pressure == 0 || wanBulkTies {
 			bulkStreams = waiter.bulkStreams.Load()
-			if recent == 0 && bulkStreams == 0 {
+			if pressure == 0 && recent == 0 && bulkStreams == 0 {
 				return waiter
 			}
 		}

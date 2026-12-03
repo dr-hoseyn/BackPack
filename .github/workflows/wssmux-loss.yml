@@ -1,117 +1,48 @@
-name: WSS Mux lossy-path investigation
+name: WSS Mux queue pressure experiment
 on:
   workflow_dispatch:
-    inputs:
-      baseline_ref:
-        description: Full baseline commit SHA required for sampling_gate, optional ref for relay comparison
-        default: ''
-        type: string
-      previous_ref:
-        description: Previous direct-frame relay reference
-        default: eb850d3844f612dd62fad4bdc0d1228549affd0b
-        type: string
-      sampling_gate:
-        description: Compare only candidate and baseline at 1% loss with sampler regression thresholds
-        default: false
-        type: boolean
-      mode:
-        description: Negotiated mux mode
-        default: pinned2
-        type: choice
-        options: [pinned2, auto1]
 permissions:
   contents: read
-concurrency:
-  group: wssmux-loss-${{ github.ref }}-${{ inputs.mode }}
-  cancel-in-progress: true
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      GOMAXPROCS: '4'
-      BASELINE_REF: ${{ inputs.baseline_ref || (!inputs.sampling_gate && 'b2a6ebf66ed263b2cfb7887fc938378afe5872dc') || '' }}
-      PREVIOUS_REF: ${{ inputs.previous_ref }}
-      SAMPLING_GATE: ${{ inputs.sampling_gate }}
-      BP_RESOURCE_NETEM_LOSS_PERCENT: ${{ inputs.sampling_gate && '1' || '0.1' }}
-      MUX_MODE: ${{ inputs.mode }}
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: wan, seed: 42}
+          - {mode: wan, seed: 43}
+          - {mode: wan, seed: 44}
+          - {mode: loss, seed: 42}
+          - {mode: loss, seed: 43}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Validate sampler baseline
-        if: inputs.sampling_gate
-        run: |
-          if [[ ! "$BASELINE_REF" =~ ^[[:xdigit:]]{40}$ ]]; then
-            echo "::error::sampling_gate requires baseline_ref to be a full commit SHA"
-            exit 1
-          fi
-          if [[ $(git cat-file -t "$BASELINE_REF" 2>/dev/null) != commit ]]; then
-            echo "::error::baseline_ref must identify a commit in the checkout"
-            exit 1
-          fi
-          if [[ "${BASELINE_REF,,}" == "$(git rev-parse HEAD)" ]]; then
-            echo "::error::baseline_ref must differ from the candidate commit"
-            exit 1
-          fi
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: Test adaptive buffers and actual mux-to-TCP relays
-        run: |
-          go test ./internal/utils/handlers -run '^Test(AdaptiveRelay|MuxReceive)' -count=5 -timeout 2m
-          go test -race ./internal/utils/handlers -run '^Test(AdaptiveRelay|MuxReceive)' -count=3 -timeout 2m
-      - name: Build revisions with the identical measurement
+      - name: Build identical test fixture on both revisions
         run: |
           set -euo pipefail
-          refs=(baseline)
-          if [ "$SAMPLING_GATE" != true ]; then refs+=(previous); fi
-          for kind in "${refs[@]}"; do
-            ref="$BASELINE_REF"
-            if [ "$kind" = previous ]; then ref="$PREVIOUS_REF"; fi
-            git worktree add --detach -- "$RUNNER_TEMP/$kind" "$ref"
-            git -C "$RUNNER_TEMP/$kind" rev-parse HEAD > "$RUNNER_TEMP/loss-$kind-sha.txt"
-            cp internal/e2e/wssmux_resources_test.go "$RUNNER_TEMP/$kind/internal/e2e/"
-            (cd "$RUNNER_TEMP/$kind" && go test -c -o "$RUNNER_TEMP/loss-$kind" ./internal/e2e)
-          done
-          git rev-parse HEAD > "$RUNNER_TEMP/loss-candidate-sha.txt"
-          go test -c -o "$RUNNER_TEMP/loss-candidate" ./internal/e2e
+          git worktree add --detach "$RUNNER_TEMP/main" 7eb5797c75e99af00568a12b3837c7e0a3d50959
+          cp internal/e2e/wan_test.go "$RUNNER_TEMP/main/internal/e2e/"
+          cp internal/server/transport/wan_stats.go "$RUNNER_TEMP/main/internal/server/transport/"
+          (cd "$RUNNER_TEMP/main" && go test -c -o "$RUNNER_TEMP/baseline.test" ./internal/e2e)
+          go test -c -o "$RUNNER_TEMP/candidate.test" ./internal/e2e
           sudo apt-get update -qq
           sudo apt-get install -y -qq iproute2 ethtool
           sudo modprobe ifb
-      - name: Rotate independent processes with five paired loss seeds
-        run: |
-          set -euo pipefail
-          auto=""
-          if [ "$MUX_MODE" = auto1 ]; then auto=1; fi
-          for sample in 1 2 3 4 5; do
-            case "$sample" in
-              1|4) order="baseline previous candidate" ;;
-              2|5) order="candidate baseline previous" ;;
-              3) order="previous candidate baseline" ;;
-            esac
-            if [ "$SAMPLING_GATE" = true ]; then
-              order="baseline candidate"
-              if (( sample % 2 == 0 )); then order="candidate baseline"; fi
-            fi
-            for kind in $order; do
-              sudo env GOMAXPROCS=4 BP_RESOURCE_BENCHMARK=1 BP_RESOURCE_IDLE_CONNECTIONS=16 \
-                BP_RESOURCE_ROUNDS=8 BP_RESOURCE_NETEM=1 BP_RESOURCE_NETEM_SEED="$((41+sample))" \
-                BP_RESOURCE_NETEM_LOSS_PERCENT="$BP_RESOURCE_NETEM_LOSS_PERCENT" \
-                BP_RESOURCE_MUX_AUTO="$auto" BIN="$RUNNER_TEMP/loss-$kind" \
-                unshare --net -- bash -eu -c 'ip link set lo up; ulimit -n 16384; exec "$BIN" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 3m' \
-                | tee "$RUNNER_TEMP/loss-$kind-$sample.txt"
-            done
-          done
-          python3 .github/scripts/compare-wssmux-loss.py "$RUNNER_TEMP" | tee "$RUNNER_TEMP/loss-comparison.json"
+      - name: Run paired samples
+        env:
+          MODE: ${{ matrix.mode }}
+          SEED: ${{ matrix.seed }}
+          BENCHMARK_PATH: ${{ runner.temp }}
+        run: sudo env RUNNER_TEMP="$BENCHMARK_PATH" bash .github/scripts/pr129-queue-screen.sh "$MODE" "$SEED"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: wssmux-loss-${{ inputs.mode }}
-          path: ${{ runner.temp }}/loss-*.txt
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: wssmux-loss-${{ inputs.mode }}-comparison
-          path: ${{ runner.temp }}/loss-comparison.json
+          name: queue-screen-${{ matrix.mode }}-${{ matrix.seed }}
+          path: ${{ runner.temp }}/results

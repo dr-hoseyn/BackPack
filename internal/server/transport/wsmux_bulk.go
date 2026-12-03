@@ -51,6 +51,7 @@ func (s *wssMuxBulkStream) observe(total *int, n int) {
 	s.lastBulk = time.Now()
 	if s.expiry == nil {
 		s.active.Add(1)
+		wanTimerStart()
 		s.expiry = time.AfterFunc(wssMuxBulkIdleTime, s.expire)
 	}
 }
@@ -62,11 +63,13 @@ func (s *wssMuxBulkStream) expire() {
 		return // relay already released its count
 	}
 	if remaining := wssMuxBulkIdleTime - time.Since(s.lastBulk); remaining > 0 {
+		wanRescheduled.Add(1)
 		s.expiry.Reset(remaining)
 		return
 	}
 	s.expiry = nil
 	s.active.Add(-1)
+	wanActive.Add(-1)
 }
 
 func (s *wssMuxBulkStream) release() {
@@ -76,5 +79,6 @@ func (s *wssMuxBulkStream) release() {
 		s.expiry.Stop()
 		s.expiry = nil
 		s.active.Add(-1)
+	wanActive.Add(-1)
 	}
 }
