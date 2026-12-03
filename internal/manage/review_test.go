@@ -2,6 +2,7 @@ package manage
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -63,12 +64,19 @@ func TestSafeTLSPlanningDoesNotGenerateCertificates(t *testing.T) {
 }
 
 func TestWSSPrivateTokenIsCheckedBySettingsReview(t *testing.T) {
-	withTempConfigDir(t)
+	f, err := os.CreateTemp(app.ConfigDir, "wss-review-*.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(f.Name()) })
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	spec := TunnelSpec{
-		Name: "wss-review", Role: "client", Transport: "tcp",
+		Name: strings.TrimSuffix(filepath.Base(f.Name()), ".toml"), Role: "client", Transport: "tcp",
 		RemoteAddr: "example.test:443", Token: "backpack",
 	}
-	if err := os.WriteFile(app.ConfigPath(spec.Name), []byte(spec.Render()), app.TunnelConfigMode); err != nil {
+	if err := os.WriteFile(f.Name(), []byte(spec.Render()), app.TunnelConfigMode); err != nil {
 		t.Fatal(err)
 	}
 	const want = "client WSS requires a private token"
