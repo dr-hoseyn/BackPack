@@ -223,6 +223,10 @@ func (s *ConnTestSetup) signal() {
 }
 
 func (s *ConnTestSetup) Start(r ConnTestSetupRequest) error {
+	return s.start(context.Background(), r)
+}
+
+func (s *ConnTestSetup) start(ctx context.Context, r ConnTestSetupRequest) error {
 	if r.ID == "" || len(r.ID) > 64 || len(r.Ports) > 1024 {
 		return fmt.Errorf("a setup request ID and at most 1024 bytes of ports are required")
 	}
@@ -247,6 +251,9 @@ func (s *ConnTestSetup) Start(r ConnTestSetupRequest) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.request != nil {
 		if *s.request == r {
 			return nil
@@ -605,6 +612,13 @@ func ctRunSetupPeer(parent context.Context, a connTestAddr, ops ctSetupOps, upda
 
 // StartConnTestSetupFromKharej submits the same request as the Iran panel.
 func StartConnTestSetupFromKharej(raw string, r ConnTestSetupRequest) error {
+	return startConnTestSetupFromKharej(context.Background(), raw, r)
+}
+
+func startConnTestSetupFromKharej(ctx context.Context, raw string, r ConnTestSetupRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a, err := parseConnTestLink(raw)
 	if err != nil {
 		return err
@@ -612,7 +626,7 @@ func StartConnTestSetupFromKharej(raw string, r ConnTestSetupRequest) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("automatic setup creates services on both servers; run Backpack as root")
 	}
-	reply, err := ctAskContext(context.Background(), a.Host, a.Coord, "setup-start "+a.Tok+" "+ctSetupEncode(r))
+	reply, err := ctAskContext(ctx, a.Host, a.Coord, "setup-start "+a.Tok+" "+ctSetupEncode(r))
 	if err != nil {
 		return err
 	}
