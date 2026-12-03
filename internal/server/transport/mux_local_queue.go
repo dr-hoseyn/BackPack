@@ -26,7 +26,8 @@ type muxLocalQueue struct {
 	readyWaiters     []*muxQueueWaiter // readiness order for WebSocket carriers
 	selected         *muxQueueWaiter
 	readyVersion     uint64
-	readyInvalidated uint64 // removals and drain changes invalidate an in-flight ranking
+	readyInvalidated uint64 // queue version of the most recent removal or drain update
+	lastDrainVersion uint64
 	ranking          bool
 	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
 	lastUse          uint64
@@ -53,6 +54,7 @@ type muxQueueWaiter struct {
 	done        <-chan struct{}
 	ownerDone   <-chan struct{}
 	lastUse     uint64
+	readySince  uint64 // queue version when added to readyWaiters, or zero when absent
 	warm        bool
 	interactive bool
 	pressure    func() int
@@ -241,7 +243,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 	q.ranking = true
 	defer func() { q.ranking = false }()
 	for !q.closed && q.depth() != 0 && len(q.readyWaiters) != 0 {
-		version, invalidated := q.readyVersion, q.readyInvalidated
+		version := q.readyVersion
 		i := q.interactive
 		interactive := i != nil && i.next(q.entries.Len())
 		// Copy the contiguous ready set in one operation under the lock.
@@ -264,10 +266,11 @@ func (q *muxLocalQueue) notifyBalanced() {
 		if q.closed || q.depth() == 0 {
 			return
 		}
-		// Appends preserve the snapshot's readiness order. A valid choice
-		// can commit against that snapshot and the new carrier joins the next
-		// decision. Removals can move a waiter to the tail if it rejoins.
-		if invalidated != q.readyInvalidated || (i != nil && interactive != i.next(q.entries.Len())) ||
+		// Other waiters can arrive or depart without changing the order of
+		// the candidates still present. A winner that rejoined is at the
+		// tail and must compete again using its new readiness position.
+		if (q.readyInvalidated > version && (next == nil || q.lastDrainVersion > version ||
+			next.readySince == 0 || next.readySince > version)) || (i != nil && interactive != i.next(q.entries.Len())) ||
 			(next == nil && version != q.readyVersion) || (next != nil && next.unavailable()) {
 			continue
 		}
@@ -295,7 +298,8 @@ func (q *muxLocalQueue) applyDrain(update func()) {
 	defer q.mu.Unlock()
 	update()
 	q.readyVersion++
-	q.readyInvalidated++
+	q.readyInvalidated = q.readyVersion
+	q.lastDrainVersion = q.readyVersion
 	q.notify()
 }
 
@@ -421,6 +425,7 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 		q.waiters[waiter] = struct{}{}
 		if q.balanced {
 			q.readyVersion++
+			waiter.readySince = q.readyVersion
 			q.readyWaiters = append(q.readyWaiters, waiter)
 		}
 	}
@@ -432,7 +437,8 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 func (q *muxLocalQueue) removeWaiter(waiter *muxQueueWaiter) {
 	if _, exists := q.waiters[waiter]; exists && q.balanced {
 		q.readyVersion++
-		q.readyInvalidated++
+		q.readyInvalidated = q.readyVersion
+		waiter.readySince = 0
 		index := slices.Index(q.readyWaiters, waiter)
 		q.readyWaiters = slices.Delete(q.readyWaiters, index, index+1)
 	}
