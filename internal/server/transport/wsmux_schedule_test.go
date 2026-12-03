@@ -589,7 +589,7 @@ func TestWSMuxDrainAfterNotificationPreservesFIFO(t *testing.T) {
 }
 
 func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
-	for _, change := range []string{"add", "remove selected", "cancel owner", "drain selected"} {
+	for _, change := range []string{"add", "remove unrelated", "remove selected", "cancel owner", "drain selected"} {
 		t.Run(change, func(t *testing.T) {
 			q := newBalancedMuxLocalQueue(3)
 			started, release, pushed := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -607,6 +607,9 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 			second, third := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			q.wait(first)
 			q.wait(second)
+			if change == "remove unrelated" {
+				q.wait(third)
+			}
 			go func() {
 				q.push(LocalTCPConn{timeCreated: 1}, nil)
 				close(pushed)
@@ -615,6 +618,8 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 			switch change {
 			case "add":
 				q.wait(third)
+			case "remove unrelated":
+				q.leave(second)
 			case "remove selected":
 				q.leave(first)
 			case "cancel owner":
@@ -624,6 +629,15 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 			}
 			close(release)
 			<-pushed
+			if change == "remove unrelated" {
+				takeScheduledWSMux(t, q, first, 1)
+				if calls.Load() != 1 {
+					t.Fatalf("unrelated departure forced %d rank passes, want one", calls.Load())
+				}
+				q.push(LocalTCPConn{timeCreated: 2}, nil)
+				takeScheduledWSMux(t, q, third, 2)
+				return
+			}
 			if change == "add" {
 				takeScheduledWSMux(t, q, first, 1)
 				if calls.Load() != 1 {

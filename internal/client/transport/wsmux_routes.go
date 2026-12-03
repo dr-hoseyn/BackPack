@@ -91,7 +91,7 @@ func (r *wsMuxDataRoutes) begin(addr string, now, retryOf time.Time) (probe bool
 	return true, nil
 }
 
-func (r *wsMuxDataRoutes) finish(addr string, started time.Time, probe bool, err error) {
+func (r *wsMuxDataRoutes) finish(addr string, started, retryOf time.Time, probe bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if probe {
@@ -102,7 +102,7 @@ func (r *wsMuxDataRoutes) finish(addr string, started time.Time, probe bool, err
 	// A winning sibling or a canceled generation provides no evidence
 	// about this endpoint. Release the probe so the next round can try it.
 	if !errors.Is(err, context.Canceled) {
-		r.recordLocked(addr, started, err, true, probe)
+		r.recordLocked(addr, started, retryOf, err, true, probe)
 	}
 }
 
@@ -130,10 +130,10 @@ var errWSMuxCooldown = errors.New("websocket mux data route is cooling down or b
 func (r *wsMuxDataRoutes) recordResult(addr string, started time.Time, err error, adaptive bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recordLocked(addr, started, err, adaptive, false)
+	r.recordLocked(addr, started, time.Time{}, err, adaptive, false)
 }
 
-func (r *wsMuxDataRoutes) recordLocked(addr string, started time.Time, err error, adaptive, probe bool) {
+func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, err error, adaptive, probe bool) {
 	if r.routes == nil {
 		r.routes = make(map[string]wsMuxDataRoute)
 	}
@@ -151,6 +151,7 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started time.Time, err error
 	inFlightFailure := adaptive && err != nil && !probe &&
 		(!state.retryAt.IsZero() || !state.fullUntil.IsZero()) && started.Before(state.lastFailureAt)
 	if !started.Before(state.started) && !inFlightFailure {
+		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
 		state.started = started
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}
@@ -172,8 +173,12 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started time.Time, err error
 			state.failureStreak = 0
 			state.fullUntil = now.Add(wsMuxDataRetryDelay + rand.N(time.Second))
 		case err != nil && adaptive:
-			delay := min(wsMuxDataRetryDelay<<state.failureStreak, 30*time.Second)
-			state.failureStreak = min(state.failureStreak+1, 4)
+			// A continuation uses the original round's remaining budget.
+			// Restart the cooldown when it ends, with one backoff step per round.
+			if !sameRound {
+				state.failureStreak = min(state.failureStreak+1, 5)
+			}
+			delay := min(wsMuxDataRetryDelay<<(state.failureStreak-1), 30*time.Second)
 			state.retryAt = now.Add(delay - rand.N(delay/4))
 		case err != nil:
 			state.retryAt = now.Add(wsMuxDataRetryDelay)

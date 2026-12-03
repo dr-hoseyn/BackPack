@@ -334,7 +334,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			if admitErr != nil {
 				return nil, admitErr
 			}
-			defer func() { c.dataRoutes.finish(addr, *started, probe, err) }()
+			defer func() { c.dataRoutes.finish(addr, *started, retryOf, probe, err) }()
 		}
 		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 2*1024*1024, 2*1024*1024, cfg.MSS, cfg.WSS, options)
 	}
