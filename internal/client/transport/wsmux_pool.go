@@ -11,7 +11,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
-// Coalesce capacity requests blocked by a short route cooldown. Floor repair
+// Coalesce capacity requests blocked by a route cooldown or probe. Floor repair
 // still owns the configured pool size, so a full floor cannot cover a lost
 // request for an extra carrier.
 func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
@@ -24,26 +24,16 @@ func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
 			c.state.Go(c.tunnelDialer)
 			return
 		}
-		if waiting.Load() {
-			return
-		}
-		retryAt := c.dataRoutes.nextEligible(endpoints, now)
-		expires := now.Add(controlwire.ForwardPairingTimeout)
-		if retryAt.IsZero() || !retryAt.Before(expires) || !waiting.CompareAndSwap(false, true) {
+		if !waiting.CompareAndSwap(false, true) {
 			return
 		}
 		c.state.Go(func() {
-			timer := time.NewTimer(time.Until(retryAt))
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				waiting.Store(false)
-			case <-timer.C:
-				waiting.Store(false)
-				now := time.Now()
-				if ctx.Err() == nil && now.Before(expires) && c.dataRoutes.anyAvailable(endpoints, now) {
-					c.tunnelDialer()
-				}
+			wait, cancel := context.WithDeadline(ctx, now.Add(controlwire.ForwardPairingTimeout))
+			defer cancel()
+			ready := c.dataRoutes.waitAvailable(wait, endpoints)
+			waiting.Store(false)
+			if ready {
+				c.tunnelDialer()
 			}
 		})
 	}
