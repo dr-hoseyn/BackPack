@@ -79,7 +79,7 @@ func ctProbeHTTPS(parent context.Context, spec TunnelSpec) string {
 				return result
 			}
 			var verification *tls.CertificateVerificationError
-			if errors.As(err, &verification) {
+			if errors.As(err, &verification) || ctALPNRejected(err) {
 				return result
 			}
 		} else {
@@ -88,6 +88,14 @@ func ctProbeHTTPS(parent context.Context, spec TunnelSpec) string {
 		ctSleep(ctx, 100*time.Millisecond)
 	}
 	return result
+}
+
+func ctALPNRejected(err error) bool {
+	const noApplicationProtocol = tls.AlertError(120) // RFC 7301
+	// TLS over TCP exposes the peer alert through net.OpError and keeps
+	// the alert type private. Match the standard alert's text at that layer.
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "remote error" && op.Err.Error() == noApplicationProtocol.Error()
 }
 
 func ctValidHTTPSProbe(tr, probe string) bool {

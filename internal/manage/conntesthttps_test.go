@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,5 +211,41 @@ func TestTLSPreflightCannotTurnFailedTunnelIntoSuccess(t *testing.T) {
 	}
 	if strings.Contains(ConnTestTable([]ConnTestResult{{Kind: "reverse", Transport: "tcp", Status: ctDown}}), "HTTPS path checks") {
 		t.Fatal("ordinary transports received HTTPS notes")
+	}
+}
+
+func TestHTTPSPreflightDoesNotRetryAnExplicitALPNRejection(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		version uint16
+	}{{"TLS12", tls.VersionTLS12}, {"TLS13", tls.VersionTLS13}} {
+		t.Run(tt.name, func(t *testing.T) {
+			var handshakes atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			server.TLS = &tls.Config{
+				MinVersion: tt.version, MaxVersion: tt.version, NextProtos: []string{"http/1.1"},
+				GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+					handshakes.Add(1)
+					return nil, nil
+				},
+			}
+			server.StartTLS()
+			defer server.Close()
+			ca := filepath.Join(t.TempDir(), "ca.pem")
+			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			x := config.XrayClientConfig{
+				Mode: "xhttp", Server: server.Listener.Addr().String(), ServerName: server.Certificate().DNSNames[0], CAFile: ca,
+			}
+			if got := ctProbeHTTPS(ctx, TunnelSpec{XrayClient: x}); got != "tls-failed" {
+				t.Fatalf("explicit ALPN rejection returned %s", got)
+			}
+			if got := handshakes.Load(); got != 1 {
+				t.Fatalf("explicit ALPN rejection received %d attempts, want 1", got)
+			}
+		})
 	}
 }
