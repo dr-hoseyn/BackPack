@@ -189,6 +189,21 @@ func TestMuxQueueWakesWorkersForEachPendingRequestInOrder(t *testing.T) {
 }
 
 func TestWSMuxRetriesAStalledOpenOnAnAvailableSibling(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		waitUntilFirstCheck bool
+	}{
+		{name: "ready at first retry"},
+		{name: "ready after first retry", waitUntilFirstCheck: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testWSMuxRetriesAStalledOpenOnAnAvailableSibling(t, tt.waitUntilFirstCheck)
+		})
+	}
+}
+
+func testWSMuxRetriesAStalledOpenOnAnAvailableSibling(t *testing.T, waitUntilFirstCheck bool) {
+	t.Helper()
 	cfg := smux.DefaultConfig()
 	cfg.KeepAliveDisabled = true
 	cfg.Version = 2
@@ -212,7 +227,6 @@ func TestWSMuxRetriesAStalledOpenOnAnAvailableSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
-	peer.SetDeadline(time.Now().Add(time.Second))
 
 	local, user := net.Pipe()
 	defer user.Close()
@@ -229,20 +243,39 @@ func TestWSMuxRetriesAStalledOpenOnAnAvailableSibling(t *testing.T) {
 		log: quietLogger(), streams: &streams, sessions: &sessions,
 	}
 	forward := portForwarder{muxQueue: queue, expireQueued: loop.dropLocal}
-	firstDone := make(chan struct{})
-	go func() { defer close(firstDone); loop.run(first) }()
 	const target = "127.0.0.1:8081"
 	if !forward.offer(LocalTCPConn{conn: local, remoteAddr: target, timeCreated: nowMillis()}) {
 		t.Fatal("could not queue user")
 	}
+	queue.mu.Lock()
+	pairing := queue.entries.Front().Value.(LocalTCPConn).pairing
+	queue.mu.Unlock()
+	firstDone := make(chan struct{})
+	go func() { defer close(firstDone); loop.run(first) }()
 	select {
 	case <-stalled.started:
 	case <-time.After(time.Second):
 		t.Fatal("the first carrier did not start opening a stream")
 	}
 
+	if waitUntilFirstCheck {
+		deadline := time.Now().Add(time.Second)
+		for {
+			pairing.mu.Lock()
+			checked := !pairing.checkSlowOpen
+			pairing.mu.Unlock()
+			if checked {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the stalled open never checked for a sibling")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
 	healthyDone := make(chan struct{})
 	go func() { defer close(healthyDone); loop.run(healthy) }()
+	peer.SetDeadline(time.Now().Add(time.Second))
 	stream, err := peer.AcceptStream()
 	if err != nil {
 		t.Fatalf("healthy carrier did not receive the request: %v", err)
