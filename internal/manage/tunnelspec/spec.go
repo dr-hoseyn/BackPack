@@ -325,13 +325,13 @@ func (s Spec) Render() string {
 		}
 		if isMux(s.Transport) {
 			p("mux_con = %d\n", s.MuxCon)
-			if s.Transport == "wssmux" && s.WSSMuxMaxSessions > 0 {
-				p("wssmux_max_sessions = %d\n", s.WSSMuxMaxSessions)
-			}
 			p("mux_version = %d\n", s.MuxVersion)
 			p("mux_framesize = %d\n", s.MuxFrameSize)
 			p("mux_recievebuffer = %d\n", s.MuxRecvBuffer)
 			p("mux_streambuffer = %d\n", s.MuxStreamBuffer)
+		}
+		if s.WSSMuxMaxSessions > 0 && (s.Transport == "wssmux" || slices.Contains(s.FallbackTransports, "wssmux")) {
+			p("wssmux_max_sessions = %d\n", s.WSSMuxMaxSessions)
 		}
 		if supportsProxyProtocol(s.Transport) {
 			p("proxy_protocol = %t\n", s.ProxyProtocol)
@@ -419,7 +419,7 @@ func (s Spec) Render() string {
 			p("wss_http11_only = true\n")
 		}
 	}
-	if (s.Transport == "wsmux" || s.Transport == "wssmux") && s.WSMuxMaxSessions > 0 {
+	if s.WSMuxMaxSessions > 0 && (s.Transport == "wsmux" || s.Transport == "wssmux" || s.hasWSMuxFallback()) {
 		p("wsmux_max_sessions = %d\n", s.WSMuxMaxSessions)
 	}
 
@@ -506,6 +506,10 @@ func (s Spec) writeHelpers(b *strings.Builder) {
 		b.WriteString("\n[client.xray]\n")
 		_ = toml.NewEncoder(b).Encode(s.XrayClient)
 	}
+}
+
+func (s Spec) hasWSMuxFallback() bool {
+	return slices.Contains(s.FallbackTransports, "wsmux") || slices.Contains(s.FallbackTransports, "wssmux")
 }
 
 // A nested Realm table must stay underneath this role's sing table. Encoding

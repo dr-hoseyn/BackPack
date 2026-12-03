@@ -78,6 +78,10 @@ func presetLabel(value string) string {
 // every stream window. The receive buffer is shared by a physical session.
 func ApplyPreset(s *Spec, preset string) {
 	defer func() {
+		if s.Role != "server" && s.WSMuxMaxSessions > 0 && s.hasWSMuxFallback() {
+			// The fallback uses the same warm pool as the primary transport.
+			s.ConnectionPool = min(s.ConnectionPool, s.WSMuxMaxSessions)
+		}
 		short := s.ShortClient.Enabled()
 		for _, p := range s.ClientPaths {
 			short = short || p.Short.Enabled()
