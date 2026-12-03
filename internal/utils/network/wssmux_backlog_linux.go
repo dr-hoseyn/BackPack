@@ -107,10 +107,9 @@ func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
 	if info.Busy_time < busy || info.Rwnd_limited < receiveLimited || info.Bytes_acked < acked {
 		return false
 	}
-	// A zero window without a probe is ambiguous on older kernels.
-	// Receive-window-limited time and no ACK progress can confirm it.
+	// A small or missing window field alone is insufficient. The timing
+	// counters below must also confirm persistent receive-window pressure.
 	if info.Snd_wnd > wssMuxUnsentLimit/2 ||
-		(info.Snd_wnd == 0 && info.Probes == 0 && info.Bytes_acked != acked) ||
 		info.Lost != 0 || info.Retrans != 0 || info.Retransmits != 0 {
 		return false
 	}
@@ -125,5 +124,7 @@ func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
 	if info.Bytes_acked-acked >= uint64(elapsed.Microseconds())*fastBytesPerSecond/1_000_000 {
 		return false
 	}
-	return t.limited || info.Notsent_bytes >= wssMuxUnsentLimit
+	// The writer may wake just below the limit between frames. Leave one
+	// maximum smux frame of margin when observing the queue at that point.
+	return t.limited || info.Notsent_bytes >= wssMuxUnsentLimit-(64<<10)
 }
