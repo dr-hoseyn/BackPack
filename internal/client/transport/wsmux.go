@@ -583,7 +583,12 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 
 func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.WSMuxOptions) {
 	established := false
+	var carrierClosed chan struct{}
 	defer func() {
+		if established && carrierClosed != nil {
+			// smux wakes AcceptStream before its Close finishes closing the wire.
+			<-carrierClosed
+		}
 		atomic.AddInt32(&c.poolConnections, -1)
 		if established && c.state.Ctx().Err() == nil {
 			select {
@@ -598,10 +603,13 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	cfg.Version = mux.NegotiatedVersion
 	wire := network.WSMuxStream(tunnelConn)
 	var carrier net.Conn
+	var onClose func()
 	if c.config.Mode == config.WSSMUX {
 		carrier = tunnelConn.NetConn()
+		carrierClosed = make(chan struct{})
+		onClose = func() { close(carrierClosed) }
 	}
-	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, nil)
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, onClose)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
