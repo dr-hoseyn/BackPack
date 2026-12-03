@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
@@ -20,6 +21,57 @@ type RelayReadFrames struct {
 	From   int // from -> to
 	To     int // to -> from
 	Budget *MuxRelayBufferBudget
+	// HalfClose bounds how long a half-closed relay may make no progress in
+	// either direction before both ends are closed. Zero (the default) keeps
+	// the previous behaviour of waiting indefinitely for the surviving
+	// direction. It exists because a half-closed stream whose far peer vanished
+	// without a FIN otherwise blocks in Read (or in a Write the peer never
+	// drains) for the life of the tunnel, holding the socket and whatever the
+	// kernel has buffered for it until a full restart. Any byte relayed in
+	// either direction resets the window, so an active transfer with one side
+	// still open is never cut.
+	HalfClose time.Duration
+}
+
+// halfCloseGuard bounds a stalled half-open relay. It is shared by both copy
+// directions of one connection. arm sets a deadline on both ends the moment
+// one direction half-closes; each byte relayed afterwards pushes the deadline
+// out again, so only a relay that moves nothing for the whole idle window is
+// torn down. A nil guard is inert, which is the configured-off default.
+type halfCloseGuard struct {
+	idle  time.Duration
+	a, b  net.Conn
+	armed atomic.Bool
+}
+
+func (g *halfCloseGuard) arm() {
+	if g == nil || !g.armed.CompareAndSwap(false, true) {
+		return
+	}
+	g.setDeadline(time.Now().Add(g.idle))
+}
+
+func (g *halfCloseGuard) extend() {
+	if g == nil || !g.armed.Load() {
+		return
+	}
+	g.setDeadline(time.Now().Add(g.idle))
+}
+
+func (g *halfCloseGuard) setDeadline(t time.Time) {
+	_ = g.a.SetDeadline(t)
+	_ = g.b.SetDeadline(t)
+}
+
+// stalled reports whether err is the deadline this guard armed firing on a
+// relay that has made no progress — i.e. a genuinely stuck half-open stream,
+// not an ordinary close.
+func (g *halfCloseGuard) stalled(err error) bool {
+	if g == nil || !g.armed.Load() || err == nil {
+		return false
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
@@ -46,11 +98,17 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	if len(frames) != 0 {
 		sizes = frames[0]
 	}
+	// A half-close timeout only applies where both ends carry directional EOF,
+	// which is the same condition that selects the directional await below.
+	var guard *halfCloseGuard
+	if sizes.HalfClose > 0 && halfCloser(from) != nil && halfCloser(to) != nil {
+		guard = &halfCloseGuard{idle: sizes.HalfClose, a: from, b: to}
+	}
 	go func() {
-		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget)
+		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget, guard)
 		done <- struct{}{}
 	}()
-	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, sizes.Budget)
+	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, sizes.Budget, guard)
 	done <- struct{}{}
 
 	if halfCloser(from) != nil && halfCloser(to) != nil {
@@ -96,10 +154,10 @@ func awaitRelay(ctx context.Context, done <-chan struct{}, ends ...io.Closer) {
 // Linux — falls through to the buffered copy, which is also where the fast
 // path lands if the kernel declines it.
 func transferData(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) {
-	transferDataFramed(from, to, logger, usage, remotePort, sniffer, 0, nil)
+	transferDataFramed(from, to, logger, usage, remotePort, sniffer, 0, nil, nil)
 }
 
-func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, budget *MuxRelayBufferBudget) {
+func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, budget *MuxRelayBufferBudget, guard *halfCloseGuard) {
 	if spliceTransfer(from, to, logger, usage, remotePort, sniffer) {
 		countSpliced()
 		return
@@ -114,6 +172,7 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 		buf = newRelayCopyBuffer()
 	}
 	buf.frameSize = frameSize
+	buf.guard = guard
 	if copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer) {
 		buf.release()
 	} else if budget != nil {
@@ -167,14 +226,26 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 			if !writeAll(from, to, buf[:r], logger, usage, remotePort, sniffer) {
 				return false
 			}
+			// Progress in this direction pushes the half-close deadline out, so
+			// an active transfer with one side already closed is never cut.
+			buffer.guard.extend()
 		}
 		if err != nil {
+			if buffer.guard.stalled(err) {
+				// The surviving half of a half-closed relay moved nothing for
+				// the whole idle window — the far peer is gone. Close both ends
+				// instead of holding the socket and its buffered data.
+				logger.Trace("half-closed relay idle timeout: closing both ends")
+				from.Close()
+				to.Close()
+				return true
+			}
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				logger.Trace("reader stream closed or EOF received")
 			} else {
 				logger.Trace("unable to read from the connection: ", err)
 			}
-			finishDirection(from, to, err)
+			finishDirection(from, to, err, buffer.guard)
 			return true
 		}
 		if mux && r > 0 {
@@ -263,7 +334,7 @@ func spliceTransfer(from net.Conn, to net.Conn, logger *logrus.Logger, usage *tr
 		logger.Trace("zero-copy transfer ended: ", err)
 	}
 
-	finishDirection(from, to, err)
+	finishDirection(from, to, err, nil)
 	return true
 }
 
@@ -304,9 +375,13 @@ func halfCloser(c net.Conn) interface{ CloseWrite() error } {
 		return nil
 	}
 }
-func finishDirection(from, to net.Conn, err error) {
+func finishDirection(from, to net.Conn, err error, guard *halfCloseGuard) {
 	if (err == nil || errors.Is(err, io.EOF)) && halfCloser(from) != nil {
 		if conn := halfCloser(to); conn != nil && conn.CloseWrite() == nil {
+			// One direction is done but the other stays open for the peer's
+			// reply. Arm the stall timeout (no-op when unconfigured) so a reply
+			// that never comes cannot pin the connection open forever.
+			guard.arm()
 			return
 		}
 	}

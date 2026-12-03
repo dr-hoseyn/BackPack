@@ -111,7 +111,7 @@ func TestWSMuxRelayForwardsWithoutSessionGrowthCredit(t *testing.T) {
 	}
 	want := bytes.Repeat([]byte("forward at minimum"), 8192)
 	from, to := &sizedReadConn{data: want}, &completedWriteConn{}
-	transferDataFramed(from, to, quietLogger(), nil, 0, false, 32752, &budget)
+	transferDataFramed(from, to, quietLogger(), nil, 0, false, 32752, &budget, nil)
 	for _, readSize := range from.sizes {
 		if readSize != quietMuxRelayBufferSize {
 			t.Fatalf("relay read %d bytes without growth credit", readSize)

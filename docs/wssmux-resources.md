@@ -204,6 +204,28 @@ Lowering the limit below live demand increases collection work; lowering GOGC
 also trades CPU for RAM. Preserve runtime defaults unless a same-load profile
 and a p99/throughput comparison justify a per-service setting.
 
+## Bounding a half-closed relay
+
+When one direction of a forwarded TCP stream finishes, the relay propagates the
+close to the far side and keeps the other direction open for the reply — correct
+TCP half-close behaviour. If that far peer then vanishes without a FIN (a user
+whose connection dropped uncleanly, or a backend that stops draining), the
+surviving direction can block in `Read` — or in a `Write` the peer never drains —
+for the life of the tunnel. The socket and whatever the kernel has buffered for
+it stay resident until the whole tunnel restarts. Under load this shows up as a
+growing pile of `FIN_WAIT2`/half-open sockets on the kharej side and steadily
+rising TCP memory, relieved only by the periodic restart.
+
+`half_close_timeout` (seconds) bounds it. Once one direction has half-closed,
+the relay is given this long to move at least one byte in either direction; if
+nothing moves for the whole window, both ends are closed. Any progress resets
+the window, so an active transfer with one side already closed — a large
+download whose client has finished its request — is never cut. It is off by
+default (`0`), preserving the previous wait-forever behaviour, and applies to
+the WS Mux / WSS Mux relay path. Set it a little above the longest legitimate
+idle gap you expect on a half-open stream (for example `90`, matching the
+default keepalive period) on deployments that see the half-open pile-up.
+
 ## خلاصهٔ فارسی
 
 <div dir="rtl">

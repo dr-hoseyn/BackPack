@@ -371,6 +371,11 @@ type ServerConfig struct {
 	// MaxStreamBuffer is the per-stream receive window, in bytes. Filled from a
 	// preset.
 	MaxStreamBuffer int `toml:"mux_streambuffer"`
+	// HalfCloseTimeout bounds how many seconds a half-closed mux relay may make
+	// no progress before both ends are closed. 0 (default) waits indefinitely,
+	// matching the previous behaviour. Set it where half-open streams whose far
+	// peer vanished without a FIN pile up and hold memory until a restart.
+	HalfCloseTimeout int `toml:"half_close_timeout"`
 	// Sniffer is accepted for older configurations and has no runtime effect.
 	Sniffer bool `toml:"sniffer"`
 	// SnifferLog is a legacy compatibility field; no per-port usage log is written.
@@ -562,6 +567,11 @@ type ClientConfig struct {
 	// MaxStreamBuffer is the per-stream receive window, in bytes. Filled from a
 	// preset.
 	MaxStreamBuffer int `toml:"mux_streambuffer"`
+	// HalfCloseTimeout bounds how many seconds a half-closed mux relay may make
+	// no progress before both ends are closed. 0 (default) waits indefinitely,
+	// matching the previous behaviour. Set it where half-open streams whose far
+	// peer vanished without a FIN pile up and hold memory until a restart.
+	HalfCloseTimeout int `toml:"half_close_timeout"`
 	// Sniffer is accepted for older configurations and has no runtime effect.
 	Sniffer bool `toml:"sniffer"`
 	// SnifferLog is a legacy compatibility field; no per-port usage log is written.
