@@ -129,11 +129,12 @@ func TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog(t *tes
 		if pressure, queued := recovery.pressure(&info, now.Add(50*time.Millisecond)); pressure != 1 || queued {
 			t.Fatalf("persistent fast recovery should be a weak signal: pressure %d, queued %t", pressure, queued)
 		}
-		if pressure, _ := tcpMuxPressureFromInfo(&info); pressure != 0 {
+		if pressure, _ := tcpMuxPressureFromInfo(&info, false); pressure != 0 {
 			t.Fatalf("TCP Forward changed its queue estimate: %d", pressure)
 		}
 		backlog := unix.TCPInfo{Unacked: 4, Lost: 1, Notsent_bytes: 100_000, Delivery_rate: 1_000_000}
-		if pressure, queued := recovery.pressure(&backlog, now.Add(100*time.Millisecond)); pressure != tcpMuxQueuePressure(&backlog) || !queued {
+		backlogPressure, _ := tcpMuxPressureFromInfo(&backlog, true)
+		if pressure, queued := recovery.pressure(&backlog, now.Add(100*time.Millisecond)); pressure != backlogPressure || !queued {
 			t.Fatalf("fast recovery displaced measured backlog: pressure %d, queued %t", pressure, queued)
 		}
 		next := now.Add(time.Second)
@@ -165,18 +166,40 @@ func TestWSMuxPressureIgnoresRetransOutsideFastRecovery(t *testing.T) {
 	}
 }
 
+func TestWSMuxPressureDistinguishesModerateQueueDelayOnHighRTTPath(t *testing.T) {
+	info := unix.TCPInfo{Rtt: 80_000, Min_rtt: 80_000, Delivery_rate: 2_000_000, Notsent_bytes: 64 << 10}
+	var recovery wsMuxLossRecovery
+	now := time.Now()
+	if got, queued := recovery.pressure(&info, now); got != 3 || !queued {
+		t.Fatalf("WSSMux pressure = %d, queued = %t with 32 ms of queued data", got, queued)
+	}
+	if got, queued := tcpMuxPressureFromInfo(&info, false); got != 0 || !queued {
+		t.Fatalf("TCP Forward pressure = %d, queued = %t with the same queue", got, queued)
+	}
+	info.Notsent_bytes = 16 << 10
+	info.Delivery_rate = 800_000
+	if got, queued := recovery.pressure(&info, now); got != 0 || !queued {
+		t.Fatalf("small send queue changed WSSMux pressure = %d, queued = %t", got, queued)
+	}
+	info.Notsent_bytes = 64 << 10
+	info.Rtt, info.Min_rtt = 10_000, 10_000
+	if got, _ := recovery.pressure(&info, now); got != 16 {
+		t.Fatalf("low-RTT WSSMux pressure lost resolution = %d", got)
+	}
+}
+
 func TestTCPMuxPressureKeepsWarmCapacityThroughOrdinaryRTTJitter(t *testing.T) {
 	info := unix.TCPInfo{Rtt: 100_000, Min_rtt: 100_000, Delivery_rate: 1_000_000}
 	info.Notsent_bytes = 50_000
-	if got := tcpMuxQueuePressure(&info); got >= 16 {
+	if got, _ := tcpMuxPressureFromInfo(&info, false); got >= 16 {
 		t.Fatalf("one ordinary RTT sent work onto a cold spare: %d", got)
 	}
 	info.Notsent_bytes = 900_000
-	if got := tcpMuxQueuePressure(&info); got <= 16 {
+	if got, _ := tcpMuxPressureFromInfo(&info, false); got <= 16 {
 		t.Fatalf("sustained backlog could not yield to a spare: %d", got)
 	}
 	info.Rtt, info.Min_rtt = 500_000, 500_000
-	if got := tcpMuxQueuePressure(&info); got <= 16 {
+	if got, _ := tcpMuxPressureFromInfo(&info, false); got <= 16 {
 		t.Fatalf("a high-RTT carrier could never yield to a spare: %d", got)
 	}
 }

@@ -233,6 +233,9 @@ New WSS Mux streams prefer ready carriers with lower send pressure. Linux
 uses two fresh samples with marked loss or outstanding retransmissions in
 TCP fast recovery to apply a small minimum pressure score. The kernel's
 retransmission-timeout retry count feeds the existing stall detector.
+When at least 32 KiB is waiting in the Linux send queue, WSS Mux uses
+pressure buckets of at most 10 ms so moderate queue delay can steer new
+streams away from busy carriers on a high-RTT path.
 At equal pressure, recent bulk activity breaks ties. The number of open bulk
 streams also breaks ties when carriers report no pressure. A relay counts as
 one bulk stream after carrying 256 KiB in either
