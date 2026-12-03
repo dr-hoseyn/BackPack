@@ -141,6 +141,11 @@ func ApplyPreset(s *Spec, preset string) {
 	if s.Transport == string(config.TCPFWDXMPP) {
 		s.MuxVersion = 0 // use the XMPP profile's negotiated default
 	}
+	if s.Role != "server" && s.WSMuxMaxSessions > 0 &&
+		(s.Transport == string(config.WSMUX) || s.Transport == string(config.WSSMUX)) {
+		// Presets can change the warm pool within the operator's ceiling.
+		s.ConnectionPool = min(s.ConnectionPool, s.WSMuxMaxSessions)
+	}
 	ApplyKCPPreset(s, preset)
 }
 

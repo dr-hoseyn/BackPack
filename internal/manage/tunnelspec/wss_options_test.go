@@ -59,3 +59,36 @@ func TestWSSMuxServerPhysicalLimitRendersAndDecodes(t *testing.T) {
 		t.Fatalf("render lost physical or per-session stream capacity: %+v", cfg.Server)
 	}
 }
+
+func TestWSMuxPresetsRespectTheClientSessionCeiling(t *testing.T) {
+	for _, transport := range []string{"wsmux", "wssmux"} {
+		for _, tc := range []struct {
+			name, preset string
+			ceiling      int
+			pool         int
+		}{
+			{name: "balance", preset: PresetBalance, ceiling: 2, pool: 2},
+			{name: "turbo", preset: PresetTurbo, ceiling: 8, pool: 8},
+			{name: "aggressive", preset: PresetAggressive, ceiling: 16, pool: 16},
+			{name: "throughput", preset: PresetThroughput, ceiling: 8, pool: 8},
+			{name: "higher ceiling", preset: PresetThroughput, ceiling: 80, pool: 64},
+			{name: "automatic ceiling", preset: PresetThroughput, pool: 64},
+		} {
+			t.Run(transport+"/"+tc.name, func(t *testing.T) {
+				spec := Spec{Role: "client", Transport: transport, RemoteAddr: "example.com:443",
+					ConnectionPool: 1, WSMuxMaxSessions: tc.ceiling}
+				ApplyPreset(&spec, tc.preset)
+
+				var cfg config.Config
+				if _, err := toml.Decode(spec.Render(), &cfg); err != nil {
+					t.Fatal(err)
+				}
+				got := cfg.Client
+				if got.ConnectionPool != tc.pool || got.WSMuxMaxSessions != tc.ceiling {
+					t.Fatalf("rendered pool %d with ceiling %d, want %d with ceiling %d",
+						got.ConnectionPool, got.WSMuxMaxSessions, tc.pool, tc.ceiling)
+				}
+			})
+		}
+	}
+}
