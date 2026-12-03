@@ -603,12 +603,14 @@ func (s Spec) validateHelpers() error {
 
 // ValidateEdit checks the generated settings before they are reviewed or saved.
 func (s Spec) ValidateEdit() error {
-	tr := config.TransportType(s.Transport)
-	if s.Role != "server" && s.WSMuxMaxSessions > 0 && (tr == config.WSMUX || tr == config.WSSMUX) {
-		client := config.ClientConfig{
-			Transport: tr, ConnectionPool: s.ConnectionPool, WSMuxMaxSessions: s.WSMuxMaxSessions,
+	if s.Role != "server" && s.WSMuxMaxSessions > 0 {
+		// Check the settings the engine will receive, including an explicit
+		// limit retained for a fallback transport.
+		var cfg config.Config
+		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
+			return err
 		}
-		if err := client.ValidateWSMuxSessionLimit(); err != nil {
+		if err := cfg.Client.ValidateWSMuxSessionLimit(); err != nil {
 			return err
 		}
 	}
