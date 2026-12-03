@@ -375,3 +375,147 @@ func TestWSMuxBacklogAdaptsDuringFramedBulkWrites(t *testing.T) {
 	}
 	t.Fatalf("framed carrier did not adapt to receiver backpressure; TCP_INFO: %+v", readMuxTCPInfo(socket))
 }
+
+func TestWSMuxBacklogShortEchoDuringConstrainedBulk(t *testing.T) {
+	t.Setenv(wssMuxBacklogEnv, "0")
+	withoutTuning := wssMuxConstrainedShortEcho(t, 512<<10)
+	t.Setenv(wssMuxBacklogEnv, "1")
+	withTuning := wssMuxConstrainedShortEcho(t, wssMuxUnsentLimit)
+	t.Logf("shared-carrier short echo: off=%v on=%v", withoutTuning, withTuning)
+	// At the fixture's 800 KiB/s receive rate, draining 64 KiB takes
+	// about 80 ms. Keep a smaller margin for socket and scheduler jitter.
+	if withTuning+40*time.Millisecond >= withoutTuning {
+		t.Fatalf("short echo did not gain a meaningful share of a receive interval: off=%v on=%v", withoutTuning, withTuning)
+	}
+}
+
+func wssMuxConstrainedShortEcho(t *testing.T, wantLimit int) time.Duration {
+	t.Helper()
+	sender, peer, socket := wssMuxBacklogPair(t)
+	raw := setTCPMuxBacklog(socket, 512<<10)
+	if raw == nil {
+		t.Skip("TCP_NOTSENT_LOWAT is unavailable")
+	}
+
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	sending, err := NewWatchedWSMuxSession(WSMuxStream(sender), sender.NetConn(), cfg, smux.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sending.Close() })
+	paced := &pacedMuxReceiver{Conn: WSMuxStream(peer)}
+	receiving, err := NewWatchedMuxSession(paced, cfg, smux.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { receiving.Close() })
+
+	bulk, err := sending.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := sending.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bulkPeer, err := receiving.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortPeer, err := receiving.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const payload = "ping"
+	reply := make(chan error, 1)
+	go func() {
+		var buf [len(payload)]byte
+		if _, err := io.ReadFull(shortPeer, buf[:]); err != nil {
+			reply <- err
+			return
+		}
+		_, err := shortPeer.Write(buf[:])
+		reply <- err
+	}()
+	bulkWritten := make(chan error, 1)
+	bulkRead := make(chan error, 1)
+	go func() {
+		_, err := bulk.Write(make([]byte, 2<<20))
+		bulkWritten <- err
+	}()
+	go func() {
+		_, err := io.CopyN(io.Discard, bulkPeer, 2<<20)
+		bulkRead <- err
+	}()
+	timer := time.NewTimer(6 * time.Second)
+	defer timer.Stop()
+	t.Cleanup(func() {
+		sending.Close()
+		receiving.Close()
+	})
+	for end := time.Now().Add(1200 * time.Millisecond); time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	var limit int
+	var optionErr error
+	if err := raw.Control(func(fd uintptr) {
+		limit, optionErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT)
+	}); err != nil || optionErr != nil {
+		t.Fatalf("read fixture TCP_NOTSENT_LOWAT: %v, %v", err, optionErr)
+	}
+	if limit != wantLimit {
+		t.Fatalf("TCP_NOTSENT_LOWAT before short echo = %d, want %d", limit, wantLimit)
+	}
+	if err := short.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if _, err := short.Write([]byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	var got [len(payload)]byte
+	if _, err := io.ReadFull(short, got[:]); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started)
+	if string(got[:]) != payload {
+		t.Fatalf("short echo = %q, want %q", got, payload)
+	}
+	for _, result := range []<-chan error{reply, bulkWritten, bulkRead} {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-timer.C:
+			t.Fatal("bulk or short stream did not complete")
+		}
+	}
+	return elapsed
+}
+
+// Gate the receiver's application reads while the actual TCP socket, TLS,
+// WebSocket framing and smux streams all use their normal write paths.
+type pacedMuxReceiver struct {
+	net.Conn
+	remaining int
+	next      time.Time
+}
+
+func (r *pacedMuxReceiver) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.remaining == 0 {
+		if delay := time.Until(r.next); delay > 0 {
+			time.Sleep(delay)
+		}
+		r.next = time.Now().Add(20 * time.Millisecond)
+		r.remaining = 16 << 10
+	}
+	n, err := r.Conn.Read(p[:min(len(p), r.remaining)])
+	r.remaining -= n
+	return n, err
+}
