@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   wan-ab:
-    name: Compare WSSMux over 150 ms RTT
+    name: Compare WSSMux over 120 ms RTT
     runs-on: ubuntu-latest
     timeout-minutes: 22
     env:
