@@ -74,9 +74,13 @@ func (b *relayCopyBuffer) grow(n int) {
 // Failed writes may leave smux holding the slice. The caller deliberately
 // discards that buffer rather than returning it to either pool.
 func (b *relayCopyBuffer) release() {
+	b.recycle()
 	if b.mux.budget != nil {
-		b.mux.budget.release(len(*b.p))
+		b.mux.budget.release(muxRelayBufferCharge(len(*b.p)))
 	}
+}
+
+func (b *relayCopyBuffer) recycle() {
 	switch len(*b.p) {
 	case quietMuxRelayBufferSize:
 		quietMuxRelayBuffers.Put(b.p)

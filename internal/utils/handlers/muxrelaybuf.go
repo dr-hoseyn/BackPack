@@ -48,10 +48,17 @@ func (b *MuxRelayBufferBudget) reserve(n int) bool {
 }
 
 func (b *MuxRelayBufferBudget) release(n int) {
-	if n > quietMuxRelayBufferSize {
+	if n > 0 {
 		muxRelayProcessGrowth.Add(-int64(n))
 		b.grown.Add(-int64(n))
 	}
+}
+
+func muxRelayBufferCharge(size int) int {
+	if size == quietMuxRelayBufferSize {
+		return 0
+	}
+	return size
 }
 
 var muxRelayPressure = struct {
@@ -117,17 +124,16 @@ func (m *muxRelayCopyState) idleRead(n int, err error) bool {
 
 // Resize only after a complete write, or after an idle probe read no bytes.
 func (b *relayCopyBuffer) replaceMuxBuffer(size int, recycle bool) {
-	old := len(*b.p)
-	if size > quietMuxRelayBufferSize && !b.mux.budget.reserve(size) {
-		if size > old {
-			return
-		}
-		size = quietMuxRelayBufferSize
+	change := muxRelayBufferCharge(size) - muxRelayBufferCharge(len(*b.p))
+	if change > 0 && !b.mux.budget.reserve(change) {
+		return
 	}
+	// The old buffer is no longer in use before we check out the replacement.
 	if recycle {
-		b.release()
-	} else {
-		b.mux.budget.release(old)
+		b.recycle()
+	}
+	if change < 0 {
+		b.mux.budget.release(-change)
 	}
 	switch size {
 	case quietMuxRelayBufferSize:
@@ -146,11 +152,17 @@ func (b *relayCopyBuffer) tuneMuxBuffer(n, readSize int, readDone, writeDone tim
 	size := len(*b.p)
 	idle := !m.lastWrite.IsZero() && readDone.Sub(m.lastWrite) >= muxRelayIdle
 	m.lastWrite = writeDone
-	if pressure || idle {
+	if pressure {
 		if size > quietMuxRelayBufferSize {
-			b.replaceMuxBuffer(quietMuxRelayBufferSize, !pressure)
+			b.replaceMuxBuffer(quietMuxRelayBufferSize, false)
 		}
 		m.retryAfter = writeDone.Add(muxRelayGrowthRetry)
+		return
+	}
+	if idle && n < size/4 {
+		if size > quietMuxRelayBufferSize {
+			b.replaceMuxBuffer(quietMuxRelayBufferSize, true)
+		}
 		return
 	}
 	if writeDone.Sub(readDone) >= muxRelaySlowWrite {

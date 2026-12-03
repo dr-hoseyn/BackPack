@@ -40,6 +40,27 @@ func TestWSMuxRelayBudgetIsSharedAndBounded(t *testing.T) {
 	}
 }
 
+func TestWSMuxRelayResizeChargesOnlyCheckedOutBuffer(t *testing.T) {
+	var budget MuxRelayBufferBudget
+	other := muxRelaySessionGrowthLimit - relayBufferSize
+	if !budget.reserve(other) {
+		t.Fatal("could not reserve shared growth budget")
+	}
+	defer budget.release(other)
+
+	buffer := newMuxRelayCopyBuffer(&budget)
+	defer buffer.release()
+	for _, size := range []int{smallRelayBufferSize, relayBufferSize, smallRelayBufferSize, quietMuxRelayBufferSize} {
+		buffer.replaceMuxBuffer(size, true)
+		if got := len(*buffer.p); got != size {
+			t.Fatalf("resize = %d bytes, want %d", got, size)
+		}
+		if got, want := budget.grown.Load(), int64(other+muxRelayBufferCharge(size)); got != want {
+			t.Fatalf("session charged %d bytes after resize, want %d", got, want)
+		}
+	}
+}
+
 func TestWSMuxRelayRespondsToTrafficCongestionAndPressure(t *testing.T) {
 	var budget MuxRelayBufferBudget
 	buffer := newMuxRelayCopyBuffer(&budget)
@@ -74,6 +95,8 @@ func TestWSMuxRelayRespondsToTrafficCongestionAndPressure(t *testing.T) {
 	step(quietMuxRelayBufferSize, 0, true, quietMuxRelayBufferSize)
 	now = now.Add(muxRelayGrowthRetry)
 	step(quietMuxRelayBufferSize, 0, false, smallRelayBufferSize)
+	now = now.Add(muxRelayIdle)
+	step(smallRelayBufferSize, 0, false, relayBufferSize)
 	now = now.Add(muxRelayIdle)
 	step(127, 0, false, quietMuxRelayBufferSize)
 }

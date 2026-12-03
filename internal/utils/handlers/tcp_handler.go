@@ -117,7 +117,7 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	if copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer) {
 		buf.release()
 	} else if budget != nil {
-		budget.release(len(*buf.p))
+		budget.release(muxRelayBufferCharge(len(*buf.p)))
 	}
 }
 
