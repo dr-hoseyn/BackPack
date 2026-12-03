@@ -90,10 +90,12 @@ func newWSMuxBacklogTuner(conn net.Conn) func(time.Time) {
 type wssMuxBacklogTuner struct {
 	last                        time.Time
 	busy, receiveLimited, acked uint64
-	limited                     bool
+	limited, constrained        bool
 }
 
 func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
+	wasConstrained := t.constrained
+	t.constrained = false
 	last, busy, receiveLimited, acked := t.last, t.busy, t.receiveLimited, t.acked
 	if info == nil {
 		t.last = time.Time{}
@@ -126,5 +128,9 @@ func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
 	}
 	// The writer may wake just below the limit between frames. Leave one
 	// maximum smux frame of margin when observing the queue at that point.
-	return t.limited || info.Notsent_bytes >= wssMuxUnsentLimit-(64<<10)
+	t.constrained = t.limited || info.Notsent_bytes >= wssMuxUnsentLimit-(64<<10)
+	// A single interval may just capture a brief pause in a fast transfer.
+	// Require two constrained intervals to engage, and restore on the first
+	// interval that stops qualifying.
+	return t.constrained && (t.limited || wasConstrained)
 }
