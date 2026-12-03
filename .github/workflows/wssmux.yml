@@ -6,62 +6,40 @@ permissions:
   contents: read
 
 jobs:
-  wan:
-    name: Saturated 120 ms WAN with ${{ matrix.arm }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [same-binary-control, adaptive-enabled]
+  healthy-throughput:
+    name: 700 Mbit capacity with the feature switched on and off
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 12
     env:
-      CANDIDATE: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
-      WAN_RTT: '120'
-      WAN_WORKERS: '16'
-      WAN_LOSS: '0%'
-      COMPARISON_ARM: ${{ matrix.arm }}
       GOMAXPROCS: '4'
       BP_RESOURCE_BENCHMARK: '1'
-      BP_RESOURCE_WAN: '1'
       BP_WSSMUX_THROUGHPUT: '1'
       BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-      BP_RESOURCE_ROUNDS: '4'
-      BP_RESOURCE_TARGET_MBPS: '800'
+      BP_RESOURCE_ROUNDS: '64'
+      BP_RESOURCE_TARGET_MBPS: '720'
+      BP_RESOURCE_MIN_MBPS: '700'
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          ref: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build once for both comparison arms
-        run: |
-          set -euo pipefail
-          path="$RUNNER_TEMP/candidate"
-          git worktree add --detach "$path" "$CANDIDATE"
-          python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS" "$WAN_LOSS"
-          python3 .github/scripts/pr130-concurrent-probes.py "$path"
-          python3 .github/scripts/pr130-tune-trace.py "$path"
-          (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-wan" ./internal/e2e)
-      - name: Run three paired trials with tuning off and on
-        run: |
+      - run: |
           set -euo pipefail
           mkdir results
-          if ! command -v ethtool >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ethtool
-          fi
-          sudo modprobe ifb
+          ulimit -n 16384
+          go test -c -o "$RUNNER_TEMP/wssmux" ./internal/e2e
           failed=0
-          for pair in 1 2 3 4 5; do
+          for pair in 1 2 3; do
             order="candidate baseline"
             if (( pair % 2 == 0 )); then order="baseline candidate"; fi
             for kind in $order; do
               tuning=0
-              if [[ "$kind" == candidate && "$COMPARISON_ARM" == adaptive-enabled ]]; then tuning=1; fi
-              sudo --preserve-env=GOMAXPROCS,BP_RESOURCE_BENCHMARK,BP_RESOURCE_WAN,BP_WSSMUX_THROUGHPUT,BP_RESOURCE_IDLE_CONNECTIONS,BP_RESOURCE_ROUNDS,BP_RESOURCE_TARGET_MBPS \
-                unshare --net -- bash -euc 'ulimit -n 16384; ip link set lo up; exec env BP_WSSMUX_LIMIT_TCP_BACKLOG="$2" "$1" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 4m' _ "$RUNNER_TEMP/wssmux-wan" "$tuning" \
+              if [[ "$kind" == candidate ]]; then tuning=1; fi
+              env BP_WSSMUX_LIMIT_TCP_BACKLOG="$tuning" "$RUNNER_TEMP/wssmux" \
+                -test.run '^TestWSMuxResourceProfile$' -test.v -test.timeout 2m \
                 | tee "results/$pair-$kind.log" || failed=1
             done
           done
@@ -69,6 +47,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pr130-saturated-120ms-${{ matrix.arm }}
+          name: pr130-enabled-capacity
           path: results/
           retention-days: 14
