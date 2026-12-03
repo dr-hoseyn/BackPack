@@ -13,6 +13,7 @@ import (
 
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/metrics"
+	"golang.org/x/time/rate"
 )
 
 type controlledPath struct {
@@ -28,6 +29,7 @@ type controlledPath struct {
 type controlledPathConn struct {
 	stop  context.CancelFunc
 	bytes atomic.Int64
+	pace  atomic.Pointer[rate.Limiter]
 }
 
 // cut blocks new sessions and cancels every session already on this path.
@@ -104,7 +106,7 @@ func newControlledPathOn(t *testing.T, target, network, bind string) *controlled
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					io.Copy(pathTrafficWriter{remote, &p.bytes, &flow.bytes}, local)
+					io.Copy(pathTrafficWriter{Writer: remote, ctx: connCtx, bytes: &p.bytes, flow: flow}, local)
 					remote.(*net.TCPConn).CloseWrite()
 				}()
 				io.Copy(local, remote)
@@ -121,14 +123,20 @@ func newControlledPathOn(t *testing.T, target, network, bind string) *controlled
 
 type pathTrafficWriter struct {
 	io.Writer
-	bytes     *atomic.Int64
-	connBytes *atomic.Int64
+	ctx   context.Context
+	bytes *atomic.Int64
+	flow  *controlledPathConn
 }
 
 func (w pathTrafficWriter) Write(p []byte) (int, error) {
+	if limiter := w.flow.pace.Load(); limiter != nil {
+		if err := limiter.WaitN(w.ctx, len(p)); err != nil {
+			return 0, err
+		}
+	}
 	n, err := w.Writer.Write(p)
 	w.bytes.Add(int64(n))
-	w.connBytes.Add(int64(n))
+	w.flow.bytes.Add(int64(n))
 	return n, err
 }
 

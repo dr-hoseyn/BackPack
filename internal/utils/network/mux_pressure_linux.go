@@ -172,6 +172,7 @@ func sampleMuxTCP(conn net.Conn) MuxTCPSnapshot {
 	if info := readMuxTCPInfo(conn); info != nil {
 		return MuxTCPSnapshot{
 			Available: true, NotSentBytes: info.Notsent_bytes, TotalRetrans: info.Total_retrans, RTTUS: info.Rtt,
+			MinRTTUS: info.Min_rtt, QueueDelay: tcpMuxQueueDelay(info),
 		}
 	}
 	return MuxTCPSnapshot{}

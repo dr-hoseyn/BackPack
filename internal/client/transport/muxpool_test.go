@@ -77,7 +77,7 @@ func TestMuxPoolTracksRealStreamsAndLegacyRetirement(t *testing.T) {
 	}
 	defer peer.Close()
 	var pool muxPoolSessions
-	remove := pool.add(session, true, true)
+	remove := pool.add(session, true, true, nil)
 	if active, total, supported, localIdle := pool.snapshot(); active != 0 || total != 1 || !supported || !localIdle {
 		t.Fatalf("idle snapshot = %d/%d/%v", active, total, supported)
 	}
@@ -90,7 +90,7 @@ func TestMuxPoolTracksRealStreamsAndLegacyRetirement(t *testing.T) {
 	}
 	stream.Close()
 	remove()
-	remove = pool.add(session, false, false)
+	remove = pool.add(session, false, false, nil)
 	if _, _, supported, localIdle := pool.snapshot(); supported || localIdle {
 		t.Fatal("legacy peer opted into retirement")
 	}
