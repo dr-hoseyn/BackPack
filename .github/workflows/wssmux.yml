@@ -7,36 +7,20 @@ permissions:
 
 jobs:
   wan-ab:
-    name: Compare enabled adaptive WSSMux at ${{ matrix.rtt }} ms RTT with ${{ matrix.workers }} bulk workers
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - rtt: 150
-            workers: 8
-            rounds: 8
-          - rtt: 150
-            workers: 16
-            rounds: 4
-          - rtt: 120
-            workers: 16
-            rounds: 4
-          - rtt: 200
-            workers: 16
-            rounds: 4
+    name: Compare enabled WSSMux over 150 ms RTT with 0.1% packet loss
     runs-on: ubuntu-latest
     timeout-minutes: 22
     env:
       BASELINE: 7eb5797c75e99af00568a12b3837c7e0a3d50959
-      CANDIDATE: 3987fd0242d5d8681d2438ea334ae0ca8de6777c
-      WAN_RTT: ${{ matrix.rtt }}
-      WAN_WORKERS: ${{ matrix.workers }}
+      CANDIDATE: 3872a216ce56abb39fe31b4a3fb7a24119893b20
+      WAN_RTT: '150'
+      WAN_WORKERS: '16'
       GOMAXPROCS: '4'
       BP_RESOURCE_BENCHMARK: '1'
       BP_RESOURCE_WAN: '1'
       BP_WSSMUX_THROUGHPUT: '1'
       BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-      BP_RESOURCE_ROUNDS: ${{ matrix.rounds }}
+      BP_RESOURCE_ROUNDS: '4'
       BP_RESOURCE_TARGET_MBPS: '800'
     steps:
       - uses: actions/checkout@v7
@@ -54,7 +38,7 @@ jobs:
             ref=${kind^^}
             path="$RUNNER_TEMP/$kind"
             git worktree add --detach "$path" "${!ref}"
-            python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS"
+            python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS" "0.1%"
             (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-$kind" ./internal/e2e)
           done
           (cd "$RUNNER_TEMP/candidate" && go test -race ./internal/utils/network \
@@ -82,8 +66,27 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pr130-adaptive-${{ matrix.rtt }}ms-${{ matrix.workers }}workers
+          name: pr130-adaptive-loss
           path: |
             results/
             single-carrier.log
           retention-days: 14
+
+  socket-checks:
+    name: Linux socket and framed stream on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 3872a216ce56abb39fe31b4a3fb7a24119893b20
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: |
+          uname -r
+          go test -race ./internal/utils/network             -run '^(TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$|TestWSMuxBacklog)'             -v -count=8 -timeout 2m
