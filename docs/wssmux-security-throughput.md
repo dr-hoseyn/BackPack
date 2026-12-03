@@ -286,6 +286,8 @@ is unavailable, throughput supplies the load signal. The 85% CPU threshold is
 relative to the process's Go scheduler capacity. Explicit server requests can
 still open carriers for queued users within the configured session and
 in-flight upgrade limits.
+During a short cooldown, the client can coalesce a burst of server requests
+into one dial when a route becomes eligible within the pairing window.
 
 Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived
