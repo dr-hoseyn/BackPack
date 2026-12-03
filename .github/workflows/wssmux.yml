@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   wan:
-    name: Saturated 200 ms WAN with ${{ matrix.arm }}
+    name: Saturated 120 ms WAN with ${{ matrix.arm }}
     strategy:
       fail-fast: false
       matrix:
@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 18
     env:
       CANDIDATE: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
-      WAN_RTT: '200'
+      WAN_RTT: '120'
       WAN_WORKERS: '16'
       WAN_LOSS: '0%'
       COMPARISON_ARM: ${{ matrix.arm }}
@@ -42,6 +42,7 @@ jobs:
           git worktree add --detach "$path" "$CANDIDATE"
           python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS" "$WAN_LOSS"
           python3 .github/scripts/pr130-concurrent-probes.py "$path"
+          python3 .github/scripts/pr130-tune-trace.py "$path"
           (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-wan" ./internal/e2e)
       - name: Run three paired trials with tuning off and on
         run: |
@@ -68,6 +69,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pr130-saturated-${{ matrix.arm }}
+          name: pr130-saturated-120ms-${{ matrix.arm }}
           path: results/
           retention-days: 14
