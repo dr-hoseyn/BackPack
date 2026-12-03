@@ -1,0 +1,129 @@
+//go:build linux
+
+package network
+
+import (
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	wssMuxBacklogEnv            = "BP_WSSMUX_LIMIT_TCP_BACKLOG"
+	wssMuxUnsentLimit           = 256 << 10
+	wssMuxBacklogSampleInterval = 100 * time.Millisecond
+)
+
+// Read the current network namespace's default once. If it is unavailable,
+// avoid imposing a limit over an unknown operator setting.
+var systemTCPNotSentLowat = sync.OnceValue(func() uint64 {
+	raw, err := os.ReadFile("/proc/sys/net/ipv4/tcp_notsent_lowat")
+	if err != nil {
+		return 0
+	}
+	value, _ := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32)
+	return value
+})
+
+func newWSMuxBacklogTuner(conn net.Conn) func(time.Time) {
+	if conn == nil || os.Getenv(wssMuxBacklogEnv) != "1" {
+		return nil
+	}
+	socket, ok := tcpMuxPressureConn(conn).(syscall.Conn)
+	if !ok {
+		return nil
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var original int
+	var optionErr error
+	if err := raw.Control(func(fd uintptr) {
+		original, optionErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT)
+	}); err != nil || optionErr != nil {
+		return nil
+	}
+	effective := uint64(uint32(original))
+	if effective == 0 {
+		effective = systemTCPNotSentLowat()
+	}
+	if effective <= wssMuxUnsentLimit {
+		return nil
+	}
+
+	var tuner wssMuxBacklogTuner
+	var now time.Time
+	sample := func(fd uintptr) {
+		info, _ := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		next := tuner.update(info, now)
+		if next == tuner.limited {
+			return
+		}
+		value := original
+		if next {
+			value = wssMuxUnsentLimit
+		}
+		if unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, value) == nil {
+			tuner.limited = next
+		}
+	}
+	var nextSample time.Time
+	// The smux writer owns the sampler and changes the socket only between
+	// frames. Idle carriers need no sampling goroutine or timer.
+	return func(at time.Time) {
+		if at.Before(nextSample) {
+			return
+		}
+		now = at
+		nextSample = now.Add(wssMuxBacklogSampleInterval)
+		_ = raw.Control(sample)
+	}
+}
+
+type wssMuxBacklogTuner struct {
+	last                        time.Time
+	busy, receiveLimited, acked uint64
+	limited                     bool
+}
+
+func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
+	last, busy, receiveLimited, acked := t.last, t.busy, t.receiveLimited, t.acked
+	if info == nil {
+		t.last = time.Time{}
+		return false
+	}
+	t.last, t.busy, t.receiveLimited, t.acked = now, info.Busy_time, info.Rwnd_limited, info.Bytes_acked
+	elapsed := now.Sub(last)
+	if last.IsZero() || elapsed < wssMuxBacklogSampleInterval || elapsed > 500*time.Millisecond {
+		return false
+	}
+	if info.Busy_time < busy || info.Rwnd_limited < receiveLimited || info.Bytes_acked < acked {
+		return false
+	}
+	// A zero window without a probe is ambiguous on older kernels.
+	// Receive-window-limited time and no ACK progress can confirm it.
+	if info.Snd_wnd > wssMuxUnsentLimit/2 ||
+		(info.Snd_wnd == 0 && info.Probes == 0 && info.Bytes_acked != acked) ||
+		info.Lost != 0 || info.Retrans != 0 || info.Retransmits != 0 {
+		return false
+	}
+	busy = info.Busy_time - busy
+	receiveLimited = info.Rwnd_limited - receiveLimited
+	// Require receive-window pressure during most of this interval's busy
+	// time and at least 50 ms of it. A small window alone can be transient.
+	if receiveLimited < 50_000 || receiveLimited < busy/2 {
+		return false
+	}
+	const fastBytesPerSecond = 4_000_000
+	if info.Bytes_acked-acked >= uint64(elapsed.Microseconds())*fastBytesPerSecond/1_000_000 {
+		return false
+	}
+	return t.limited || info.Notsent_bytes >= wssMuxUnsentLimit
+}
