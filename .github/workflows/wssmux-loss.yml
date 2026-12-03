@@ -1,4 +1,4 @@
-name: WSS Mux queue pressure validation
+name: WSS Mux paired loss and repeatability
 on:
   workflow_dispatch:
 permissions:
@@ -11,16 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {mode: wan, seed: 50}
-          - {mode: wan, seed: 51}
-          - {mode: wan, seed: 52}
-          - {mode: wan, seed: 53}
-          - {mode: wan, seed: 54}
-          - {mode: loss, seed: 49}
-          - {mode: loss, seed: 50}
-          - {mode: loss, seed: 51}
-          - {mode: loss, seed: 52}
-          - {mode: loss, seed: 53}
+          - {mode: loss, seed: 42}
+          - {mode: loss, seed: 43}
+          - {mode: loss, seed: 44}
+          - {mode: loss, seed: 45}
+          - {mode: loss, seed: 46}
+          - {mode: loss, seed: 54}
+          - {mode: loss, seed: 55}
+          - {mode: loss, seed: 56}
+          - {mode: loss, seed: 57}
+          - {mode: loss, seed: 58}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,11 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/main" 7eb5797c75e99af00568a12b3837c7e0a3d50959
-          git worktree add --detach "$RUNNER_TEMP/current" f668d722
           cp internal/e2e/wan_test.go "$RUNNER_TEMP/main/internal/e2e/"
-          cp internal/e2e/wan_test.go "$RUNNER_TEMP/current/internal/e2e/"
-          cp internal/server/transport/wan_stats.go "$RUNNER_TEMP/current/internal/server/transport/"
-          (cd "$RUNNER_TEMP/current" && go test -c -o "$RUNNER_TEMP/current.test" ./internal/e2e)
           cp internal/server/transport/wan_stats.go "$RUNNER_TEMP/main/internal/server/transport/"
           (cd "$RUNNER_TEMP/main" && go test -c -o "$RUNNER_TEMP/baseline.test" ./internal/e2e)
           go test -c -o "$RUNNER_TEMP/candidate.test" ./internal/e2e
@@ -53,5 +49,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bidirectional-confirm-${{ matrix.mode }}-${{ matrix.seed }}
+          name: paired-loss-${{ matrix.mode }}-${{ matrix.seed }}
           path: ${{ runner.temp }}/results
