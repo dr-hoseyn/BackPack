@@ -1,6 +1,9 @@
 package network
 
-import "net"
+import (
+	"net"
+	"time"
+)
 
 // MuxTCPSnapshot contains local send-side counters for one physical carrier.
 // Available distinguishes a missing kernel sample from an empty send queue.
@@ -9,6 +12,8 @@ type MuxTCPSnapshot struct {
 	NotSentBytes uint32
 	TotalRetrans uint32
 	RTTUS        uint32
+	MinRTTUS     uint32
+	QueueDelay   time.Duration
 }
 
 // SampleMuxTCP unwraps the transport only for socket observation.

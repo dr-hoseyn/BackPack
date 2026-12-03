@@ -212,6 +212,21 @@ slot, the attempts share the remaining time sequentially. The first
 successful upgrade wins and any competing attempt is canceled.
 The control address stays in place. At most 16 WSS Mux upgrades are in flight
 at a time, including requests from pool repair and the control channel.
+A failed data route waits for a jittered exponential cooldown (up to 30
+seconds), then allows one recovery probe at a time. This applies to single
+addresses as well as fallbacks. An explicit admission-limit response uses its
+own short cooldown. Other available routes can continue to serve the pool.
+Established carriers use smux keepalives to detect a silent peer. The client
+reconciles lost capacity with the current pool target.
+
+The WSS Mux client increases that target after three consecutive one-second
+samples with all installed carriers in use and CPU headroom. It looks for
+TCP send pressure on the client (including RTT inflation when sends are queued)
+or for high throughput with sustained server demand. Where TCP information
+is unavailable, throughput supplies the load signal. The 85% CPU threshold is
+relative to the process's Go scheduler capacity. Explicit server requests can
+still open carriers for queued users within the configured session and
+in-flight upgrade limits.
 
 Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived
