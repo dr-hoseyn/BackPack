@@ -6,18 +6,16 @@ seed=$2
 root=$RUNNER_TEMP
 out="$root/results"
 mkdir -p "$out"
-order=(main current queue-floor fine-queue busy-ties fine-busy main-control)
-if ((seed % 2)); then order=(main-control fine-busy busy-ties fine-queue queue-floor current main); fi
+order=(main candidate current main-control)
+if ((seed % 2)); then order=(main-control current candidate main); fi
 if [[ $mode == loss ]]; then
     for name in "${order[@]}"; do
         binary="$root/candidate.test"
-        case $name in main|main-control) binary="$root/baseline.test";; esac
-        queue=""; ties=""
-        case $name in queue-floor) queue=floor;; fine-queue) queue=fine;; busy-ties) ties=1;; fine-busy) queue=fine; ties=1;; esac
+        case $name in main|main-control) binary="$root/baseline.test";; current) binary="$root/current.test";; esac
         set +e
         env GOMAXPROCS=4 BP_RESOURCE_BENCHMARK=1 BP_RESOURCE_IDLE_CONNECTIONS=16 BP_RESOURCE_ROUNDS=8 \
             BP_RESOURCE_NETEM=1 BP_RESOURCE_NETEM_SEED="$seed" BP_RESOURCE_NETEM_LOSS_PERCENT=1 BP_RESOURCE_MUX_AUTO=1 \
-            BP_WAN_QUEUE_EXPERIMENT="$queue" BP_WAN_BULK_TIES="$ties" BIN="$binary" \
+            BIN="$binary" \
             unshare --net -- bash -ec 'ip link set lo up; ulimit -n 16384; exec "$BIN" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 3m' \
             > "$out/$mode-$seed-$name.log" 2>&1
         status=$?
@@ -45,15 +43,12 @@ run_profile() (
     ip netns exec wssir tc qdisc add dev left root netem delay 43ms rate 750mbit limit 30000
     ip netns exec wsseu tc qdisc add dev right root netem delay 43ms rate 750mbit limit 30000
     ip netns exec wsseu ping -n -q -c 4 -i .2 -W 2 198.18.0.1
-    local token binary queue ties backend
+    local token binary backend
     token=$(openssl rand -hex 24)
-    binary="$root/candidate.test"; queue=""; ties=""
+    binary="$root/candidate.test"
     case $name in
       main|main-control) binary="$root/baseline.test";;
-      queue-floor) queue=floor;;
-      fine-queue) queue=fine;;
-      busy-ties) ties=1;;
-      fine-busy) queue=fine; ties=1;;
+      current) binary="$root/current.test";;
     esac
     local cli="$out/$mode-$seed-$name-client.log" srv="$out/$mode-$seed-$name-server.log"
     ip netns exec wsseu env GOMAXPROCS=3 BP_WAN_TOKEN="$token" BP_WAN_ROLE=client BP_WAN_REMOTE=198.18.0.1:20241 \
@@ -68,7 +63,6 @@ run_profile() (
     local status=0
     ip netns exec wssir env GOMAXPROCS=3 BP_WAN_TOKEN="$token" BP_WAN_ROLE=server BP_WAN_BACKEND="$backend" \
         BP_WAN_PORT=20241 BP_WAN_ENTRY=20242 BP_WAN_IDLE=1000 BP_WAN_SECONDS=18 BP_WAN_WORKERS=16 BP_WAN_MBPS=650 \
-        BP_WAN_QUEUE_EXPERIMENT="$queue" BP_WAN_BULK_TIES="$ties" \
         "$binary" -test.run '^TestWSMuxWANPeer$' -test.v -test.timeout 135s > "$srv" 2>&1 || status=$?
     if ((status)); then kill "$peer" 2>/dev/null || true; fi
     wait "$peer" || status=1

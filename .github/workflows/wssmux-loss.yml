@@ -1,4 +1,4 @@
-name: WSS Mux queue pressure experiment
+name: WSS Mux queue pressure validation
 on:
   workflow_dispatch:
 permissions:
@@ -11,11 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {mode: wan, seed: 42}
-          - {mode: wan, seed: 43}
-          - {mode: wan, seed: 44}
-          - {mode: loss, seed: 42}
-          - {mode: loss, seed: 43}
+          - {mode: wan, seed: 45}
+          - {mode: wan, seed: 46}
+          - {mode: wan, seed: 47}
+          - {mode: wan, seed: 48}
+          - {mode: wan, seed: 49}
+          - {mode: loss, seed: 44}
+          - {mode: loss, seed: 45}
+          - {mode: loss, seed: 46}
+          - {mode: loss, seed: 47}
+          - {mode: loss, seed: 48}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,7 +33,11 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/main" 7eb5797c75e99af00568a12b3837c7e0a3d50959
+          git worktree add --detach "$RUNNER_TEMP/current" c492ae11
           cp internal/e2e/wan_test.go "$RUNNER_TEMP/main/internal/e2e/"
+          cp internal/e2e/wan_test.go "$RUNNER_TEMP/current/internal/e2e/"
+          cp internal/server/transport/wan_stats.go "$RUNNER_TEMP/current/internal/server/transport/"
+          (cd "$RUNNER_TEMP/current" && go test -c -o "$RUNNER_TEMP/current.test" ./internal/e2e)
           cp internal/server/transport/wan_stats.go "$RUNNER_TEMP/main/internal/server/transport/"
           (cd "$RUNNER_TEMP/main" && go test -c -o "$RUNNER_TEMP/baseline.test" ./internal/e2e)
           go test -c -o "$RUNNER_TEMP/candidate.test" ./internal/e2e
@@ -44,5 +53,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: queue-screen-${{ matrix.mode }}-${{ matrix.seed }}
+          name: queue-confirm-${{ matrix.mode }}-${{ matrix.seed }}
           path: ${{ runner.temp }}/results
