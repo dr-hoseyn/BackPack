@@ -107,13 +107,15 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	c.restart(nil, func() {
-		drain(c.poolLost)
-		if c.poolReady != nil {
-			drain(c.poolReady)
-		}
-		c.dataRoutes.reset()
-	}, c.Start)
+	c.restart(nil, c.resetAfterRestart, c.Start)
+}
+
+func (c *WsMuxTransport) resetAfterRestart() {
+	drain(c.poolLost)
+	if c.poolReady != nil {
+		drain(c.poolReady)
+	}
+	c.dataRoutes.reset()
 }
 
 func (c *WsMuxTransport) channelDialer() {
@@ -234,7 +236,10 @@ func (c *WsMuxTransport) poolMaintainer() {
 // control is this generation's control loop. The websocket server listens
 // for each heartbeat to be answered.
 func (c *WsMuxTransport) control() controlLoop {
-	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, c.Restart)
+	owner := c.state.Ctx()
+	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, func() {
+		c.restartGeneration(owner, nil, c.resetAfterRestart, c.Start)
+	})
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
 		canDial := c.dataDialGate()
