@@ -37,6 +37,7 @@ type backendOpts struct {
 	// sniffer records per-port usage for the panel.
 	sniffer      bool
 	relayFrame   int // optional WSSMux destination frame size
+	relayBudget  *handlers.MuxRelayBufferBudget
 	tracePort    int // optional WSSMux loopback backend trace
 	traceCarrier net.Conn
 }
@@ -125,7 +126,8 @@ func (l *lifecycle) relay(user net.Conn, addr string, port int, o backendOpts) {
 	if trace != nil {
 		backend = trace.wrap(backend)
 	}
-	handlers.TCPConnectionHandler(o.context(l.state.Ctx()), false, metrics.CountedConn(user), backend, l.logger, l.state.Usage(), port, o.sniffer, handlers.RelayReadFrames{To: o.relayFrame})
+	handlers.TCPConnectionHandler(o.context(l.state.Ctx()), false, metrics.CountedConn(user), backend, l.logger, l.state.Usage(), port, o.sniffer,
+		handlers.RelayReadFrames{To: o.relayFrame, Budget: o.relayBudget})
 }
 
 // relayStream serves one user arriving on a stream that names its own target:

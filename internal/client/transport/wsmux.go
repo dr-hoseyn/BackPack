@@ -16,6 +16,7 @@ import (
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/metrics"
+	"github.com/backpack/backpack/internal/utils/handlers"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 
@@ -717,7 +718,12 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	// SMUX server
 	cfg := *c.smuxConfig
 	cfg.Version = mux.NegotiatedVersion
-	session, err := network.NewWatchedMuxSession(network.WSMuxStream(tunnelConn), &cfg, smux.Server)
+	wire := network.WSMuxStream(tunnelConn)
+	var carrier net.Conn
+	if c.config.Mode == config.WSSMUX {
+		carrier = tunnelConn.NetConn()
+	}
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
@@ -726,6 +732,9 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	established = true
 	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle)()
 	backend := c.backend()
+	if backend.relayFrame > 0 {
+		backend.relayBudget = new(handlers.MuxRelayBufferBudget)
+	}
 	if c.tracePort != 0 {
 		backend.tracePort = c.tracePort
 		backend.traceCarrier = tunnelConn.NetConn()

@@ -140,6 +140,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		stopBulk()
 		<-watchDone
 	}()
+	const carrierCutPhase = 2
 	cutPort := ports[1]
 	var failures []wanProbe
 	var count int
@@ -163,7 +164,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			})
 		}
 		go func() { churn.Wait(); close(done) }()
-		if phase == 2 {
+		if phase == carrierCutPhase {
 			// Remove an idle long-lived carrier during churn. Bulk stays on
 			// its original eight carriers and must keep making progress.
 			asymmetricCommand(t, "ss", "-K", "sport", "=", strconv.Itoa(tunnelPort), "dport", "=", strconv.Itoa(cutPort))
@@ -186,6 +187,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		phaseCount, phaseFailures := 0, 0
 		for i, result := range results {
 			failures = append(failures, result...)
+			for _, probe := range result {
+				if errors.Is(probe.err, errWANProbeMismatch) {
+					t.Errorf("churn probe on source port %d: %v", probe.port, probe.err)
+				}
+			}
 			phaseCount += counts[i]
 			phaseFailures += len(result)
 		}
@@ -193,6 +199,15 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		t.Logf("STRESS_PHASE admissions=%d probes=%d failures=%d", concurrency, phaseCount, phaseFailures)
 		if phaseCount == 0 {
 			t.Errorf("no churn at concurrency %d", concurrency)
+		}
+		allowedFailures := 0
+		if phase == carrierCutPhase {
+			// A fresh probe can share the carrier being cut.
+			allowedFailures = 1
+		}
+		if phaseFailures > allowedFailures {
+			t.Errorf("concurrency %d: %d of %d churn probes failed, want at most %d",
+				concurrency, phaseFailures, phaseCount, allowedFailures)
 		}
 	}
 	elapsed := time.Since(start)

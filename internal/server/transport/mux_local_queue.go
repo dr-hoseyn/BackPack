@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,6 +57,7 @@ type muxQueueWaiter struct {
 	interactive bool
 	pressure    func() int
 	bulk        func() bool
+	bulkStreams atomic.Int32
 	draining    func() bool
 }
 
@@ -249,10 +251,10 @@ func (q *muxLocalQueue) notifyBalanced() {
 
 		var choice muxCarrierChoice
 		if i != nil {
-			choice = rankInteractiveCarrier(candidates, interactive)
+			choice = chooseReadyCarrier(candidates, &interactive)
 		}
 		if choice.waiter == nil {
-			choice = chooseReadyCarrier(candidates)
+			choice = chooseReadyCarrier(candidates, nil)
 		}
 		next := choice.waiter
 		clear(candidates)
@@ -297,45 +299,51 @@ func (q *muxLocalQueue) applyDrain(update func()) {
 	q.notify()
 }
 
-// Preserve readiness order among healthy carriers. Prefer a carrier without
-// recent bulk traffic when TCP pressure ties.
-func chooseReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
+// Preserve the shared channel's readiness order among healthy carriers. Quiet
+// long-lived streams are not evidence that a TCP socket is busy; ranking their
+// count changed healthy scheduling and regressed fresh-user latency in controls.
+// TCP send pressure only observes one direction. Allow a quiet carrier with a
+// small send queue to beat a carrier carrying bulk in either direction.
+// A configured class gets first choice of its own healthy carriers. Ordinary
+// work can use an ordinary carrier with recent bulk before borrowing the
+// interactive one. Return an empty choice if the class needs an unrestricted search.
+func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrierChoice {
+	const recentBulkPenalty = 3
 	var best muxCarrierChoice
-	var bestBulk bool
+	var bestScore, bestRecent int
+	var bestBulkStreams int32
 	for _, waiter := range candidates {
-		if waiter.unavailable() {
+		if waiter.unavailable() || (preferred != nil && waiter.interactive != *preferred) {
 			continue
 		}
 		pressure := 0
 		if waiter.pressure != nil {
 			pressure = waiter.pressure()
 		}
-		bulk := waiter.bulk != nil && waiter.bulk()
-		if pressure == 0 && !bulk {
+		if preferred != nil && pressure != 0 {
+			continue
+		}
+		recent := 0
+		if waiter.bulk != nil && waiter.bulk() {
+			if preferred != nil && *preferred {
+				continue
+			}
+			recent = 1
+		}
+		bulkStreams := waiter.bulkStreams.Load()
+		if pressure == 0 && recent == 0 && bulkStreams == 0 {
 			return muxCarrierChoice{waiter: waiter, pressure: pressure}
 		}
-		if best.waiter == nil || pressure < best.pressure || (pressure == best.pressure && bestBulk && !bulk) {
-			best, bestBulk = muxCarrierChoice{waiter: waiter, pressure: pressure}, bulk
+		score := pressure
+		if recent != 0 || bulkStreams > 0 {
+			score += recentBulkPenalty
+		}
+		if best.waiter == nil || score < bestScore || (score == bestScore && (pressure < best.pressure ||
+			(pressure == best.pressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
+			next, bestScore, bestRecent, bestBulkStreams = waiter, score, pressure, recent, bulkStreams
 		}
 	}
 	return best
-}
-
-// A busy class falls back to the normal congestion-aware scheduler.
-func rankInteractiveCarrier(candidates []*muxQueueWaiter, interactive bool) muxCarrierChoice {
-	for _, waiter := range candidates {
-		if waiter.interactive != interactive || waiter.unavailable() {
-			continue
-		}
-		pressure := 0
-		if waiter.pressure != nil {
-			pressure = waiter.pressure()
-		}
-		if pressure == 0 && (waiter.bulk == nil || !waiter.bulk()) {
-			return muxCarrierChoice{waiter: waiter}
-		}
-	}
-	return muxCarrierChoice{}
 }
 
 func (q *muxLocalQueue) warmCarrier(waiter *muxQueueWaiter) {

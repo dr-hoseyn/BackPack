@@ -89,6 +89,25 @@ reputation and connection lifetime remain observable. HTTP headers and raw
 application framing inside WSS are not visible to an ordinary passive observer
 without TLS keys; a TLS terminator can inspect them.
 
+## Stream scheduling on a shared carrier
+
+smux sends queued data frames in round-robin order across ready streams.
+On Linux, reverse WSSMux uses adaptive send-queue tuning for new data
+carriers by default. Each peer tunes its own send direction. Set
+`BP_WSSMUX_LIMIT_TCP_BACKLOG=0` in a peer's process environment before
+starting it to use the system TCP queue setting for that peer.
+
+The tuner observes the socket during writes. It applies a 256 KiB
+`TCP_NOTSENT_LOWAT` threshold when the receiver window persistently limits
+a slow transfer and the unsent queue is already large. Wide or fast
+carriers keep the original setting. The tuner also restores the original
+threshold as receiver pressure clears, loss recovery begins, or its
+measurements become stale. Other platforms use their system TCP settings.
+
+The queue threshold gives smux more opportunities to interleave ready
+short streams with bulk traffic. An in-progress frame or TCP
+retransmission can still delay streams on a shared connection.
+
 ## A bounded 600 Mbit/s starting profile
 
 600 Mbit/s at 200 ms RTT has an aggregate bandwidth-delay product around 15 MB.
@@ -208,11 +227,13 @@ The duplex stress workflow uses the full trace.
 The balanced queue takes an ordered snapshot of ready carrier pointers under
 the mutex. It ranks the snapshot outside the mutex and revalidates the
 selection before handing the request to its carrier. Admission retains the
-TCP-pressure, recent-bulk and readiness ordering.
+TCP pressure, bidirectional bulk activity, interactive preference, and
+readiness ordering.
 
 The duplex stress workflow benchmarks concurrent admissions against the PR
 base. It reports queue and mutex wait p99, lock-hold p99, CPU, and TCP_INFO
-calls across 8, 32, 64 and 128 carriers.
+calls across 8, 32, 64 and 128 carriers. It measures an idle pool and a pool
+where recent bulk activity keeps every carrier in the ranking pass.
 For a manual replay, dispatch `wssmux-duplex-stress.yml` at the candidate ref
 and pass the prior baseline SHA as `baseline_ref`. The Actions summary links
 the revisions to each stress case and its logs include the smoke and sustained
@@ -223,7 +244,9 @@ The independent duplex stress test keeps 128 WSSMux carriers open for
 directions, presents 40/120 ms target RTT concurrently, and runs four
 consecutive churn phases with 8, 16, 32 and 64 workers. The workflow pairs
 GOMAXPROCS 1, 2, 4 and 8 with 0% and 0.1% packet loss. It cuts one non-bulk
-carrier while traffic is active and records replacement carriers. Each
+carrier while traffic is active and records replacement carriers. It allows
+one interrupted churn probe during the cut phase and fails on other probe
+errors or any echo mismatch. Each
 case reports process CPU, CPU per GiB of verified payload, admission and
 sampled queue-lock percentiles, peak RSS/heap/goroutines/FDs, GC pauses,
 payload throughput and verified goodput by direction. CPU includes the
@@ -264,6 +287,24 @@ ready to take a user at an exact instant. The authenticated address probe checks
 the Upgrade; Connection Test sends a verified echo through the forwarded TCP
 entry and reports whether TCP connected before an echo failed. For a first
 reply breakdown, use the existing admission trace described above.
+
+New WSS Mux streams prefer ready carriers with lower send pressure. Linux
+uses two fresh samples with marked loss or outstanding retransmissions in
+TCP fast recovery to apply a small minimum pressure score. The kernel's
+retransmission-timeout retry count feeds the existing stall detector.
+When at least 32 KiB is waiting in the Linux send queue, WSS Mux uses
+pressure buckets of at most 10 ms so moderate queue delay can steer new
+streams away from busy carriers on a high-RTT path.
+The scheduler also applies a bounded penalty for recent bulk in either
+direction, since the local kernel can only report its own send queue.
+With otherwise equal scores, it prefers lower send pressure, then less
+recent bulk activity and fewer active bulk streams. A relay counts as one
+bulk stream after carrying 256 KiB in either direction. The count expires
+one second after the last such block or when the relay ends.
+A carrier with available slots can still serve
+users when its peers are full or unavailable. Each established stream stays
+on its original data carrier, and the control connection has its own TCP
+socket. Loss can still block delivery within an affected TCP connection.
 
 To drain selected incoming carriers during planned maintenance, set
 `BP_WSSMUX_DRAIN_PEERS` in the WSS Mux server process environment to the absolute
@@ -320,8 +361,9 @@ and a cooling pool allows at most one early recovery probe at a time.
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
 One physical carrier is preferred for that listener when healthy. Ordinary
-listeners use a healthy ordinary carrier first and can borrow the reserved one
-when no healthy ordinary carrier is ready. The two request classes share the
+listeners use a healthy ordinary carrier first, including one carrying bulk
+traffic, and can borrow the reserved one when no healthy ordinary carrier is
+ready. The two request classes share the
 queue limit. Bulk leaves space for one interactive request when the queue has
 at least two slots, and a waiting bulk request gets a turn after at most three
 interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.
