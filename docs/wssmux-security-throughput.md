@@ -89,6 +89,16 @@ reputation and connection lifetime remain observable. HTTP headers and raw
 application framing inside WSS are not visible to an ordinary passive observer
 without TLS keys; a TLS terminator can inspect them.
 
+## Stream scheduling on a shared carrier
+
+smux sends queued data frames in round-robin order across ready streams. On
+Linux, both ends of a reverse WSSMux data carrier use a 64 KiB
+`TCP_NOTSENT_LOWAT` threshold. This applies backpressure to the mux writer
+earlier, so an interactive write has less bulk data ahead of it in the
+local TCP queue. TCP can still use its congestion window and socket
+buffer to keep data in flight. A frame already being written or a TCP
+retransmission can still delay every stream on the same connection.
+
 ## A bounded 600 Mbit/s starting profile
 
 600 Mbit/s at 200 ms RTT has an aggregate bandwidth-delay product around 15 MB.

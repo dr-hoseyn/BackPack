@@ -10,24 +10,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// LimitWSMuxBacklog keeps bulk writes in smux's per-stream scheduler when the
+// carrier is backlogged. Leave about one maximum frame of unsent TCP data so
+// the next ready stream can be sent without draining a large bulk queue first.
+func LimitWSMuxBacklog(conn net.Conn) {
+	setTCPMuxBacklog(tcpMuxPressureConn(conn), 64<<10)
+}
+
 // Bound bytes waiting to enter TCP, while leaving the congestion window and
 // socket-buffer autotuning available to fill a high-bandwidth, high-RTT path.
 // https://kernel.org/doc/html/latest/networking/ip-sysctl.html#tcp-notsent-lowat
 // The returned tuner is called only by the session's single heartbeat writer.
 func limitTCPMuxBacklog(conn net.Conn) func() {
-	socket, ok := conn.(syscall.Conn)
-	if !ok {
-		return nil
-	}
-	raw, err := socket.SyscallConn()
-	if err != nil {
-		return nil
-	}
 	current := 512 << 10
-	var optionErr error
-	if err := raw.Control(func(fd uintptr) {
-		optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, current)
-	}); err != nil || optionErr != nil {
+	raw := setTCPMuxBacklog(conn, current)
+	if raw == nil {
 		return nil
 	}
 	return func() {
@@ -46,6 +43,24 @@ func limitTCPMuxBacklog(conn net.Conn) func() {
 			}
 		})
 	}
+}
+
+func setTCPMuxBacklog(conn net.Conn, limit int) syscall.RawConn {
+	socket, ok := conn.(syscall.Conn)
+	if !ok {
+		return nil
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var optionErr error
+	if err := raw.Control(func(fd uintptr) {
+		optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, limit)
+	}); err != nil || optionErr != nil {
+		return nil
+	}
+	return raw
 }
 
 func tcpMuxQueueReserve(info *unix.TCPInfo) int {

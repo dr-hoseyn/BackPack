@@ -714,6 +714,9 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 		}
 	}()
 
+	if c.config.Mode == config.WSSMUX {
+		network.LimitWSMuxBacklog(tunnelConn.NetConn())
+	}
 	// SMUX server
 	cfg := *c.smuxConfig
 	cfg.Version = mux.NegotiatedVersion

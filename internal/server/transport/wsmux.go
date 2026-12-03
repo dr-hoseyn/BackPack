@@ -380,6 +380,9 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				g.serving.Do(func() { s.serveGeneration(s.forwarder(g), func() { s.handleLoop(g) }) })
 
 			} else if strings.HasPrefix(r.URL.Path, "/tunnel") {
+				if s.config.Mode == config.WSSMUX {
+					network.LimitWSMuxBacklog(conn.NetConn())
+				}
 				cfg := *s.smuxConfig
 				cfg.Version = version
 				var wire net.Conn
