@@ -331,6 +331,9 @@ func (s *ConnTestSetup) waitAck(ctx context.Context, stage string) error {
 		s.mu.Lock()
 		a := s.ack
 		s.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("waiting for kharej %s: %w", stage, err)
+		}
 		if a.Stage == stage {
 			if a.Error != "" {
 				return fmt.Errorf("kharej: %s", a.Error)
@@ -340,7 +343,6 @@ func (s *ConnTestSetup) waitAck(ctx context.Context, stage string) error {
 		select {
 		case <-s.wake:
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for kharej %s: %w", stage, ctx.Err())
 		}
 	}
 }
@@ -426,6 +428,9 @@ func (s *ConnTestSetup) deploy(parent context.Context, r ConnTestSetupRequest) {
 	if err != nil {
 		return
 	}
+	if err = ctx.Err(); err != nil {
+		return
+	}
 	if s.ops.prepare != nil {
 		localAttempted = true
 		iran, err = s.ops.prepare(iran)
@@ -437,6 +442,10 @@ func (s *ConnTestSetup) deploy(parent context.Context, r ConnTestSetupRequest) {
 		return
 	}
 	s.mu.Lock()
+	if err = ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return
+	}
 	s.kharej = kharej
 	s.v.Iran, s.v.Kharej = iran.Name, kharej.Name
 	s.mu.Unlock()
@@ -566,7 +575,7 @@ func ctRunSetupPeer(parent context.Context, a connTestAddr, ops ctSetupOps, upda
 			case "failed", "expired":
 				return fmt.Errorf("%s", w.View.Error)
 			case "preparing":
-				if w.Form != nil && prepared == "" {
+				if ctx.Err() == nil && w.Form != nil && prepared == "" {
 					form = *w.Form
 					ack = &ctSetupAck{ID: w.View.ID, Stage: "prepared"}
 					var prepErr error
@@ -582,7 +591,7 @@ func ctRunSetupPeer(parent context.Context, a connTestAddr, ops ctSetupOps, upda
 					prepared = w.View.ID
 				}
 			case "applying":
-				if w.Form != nil && prepared == w.View.ID && ack != nil && ack.Error == "" && applied == "" {
+				if ctx.Err() == nil && w.Form != nil && prepared == w.View.ID && ack != nil && ack.Error == "" && applied == "" {
 					attempted = true
 					_, active, err := ops.apply(form)
 					ack = &ctSetupAck{ID: w.View.ID, Stage: "applied"}
