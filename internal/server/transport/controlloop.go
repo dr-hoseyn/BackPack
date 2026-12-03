@@ -38,6 +38,8 @@ type controlLoop struct {
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.
 	restart func()
+	// retryTimedRequest returns unsent user demand to the listener's queue.
+	retryTimedRequest func(deadline int64)
 
 	// probeRTT sends SG_RTT once the loop starts and logs the round trip
 	// when the client echoes it.
@@ -99,9 +101,18 @@ func (c controlLoop) run() {
 			}
 
 		case deadline := <-c.timedRequests:
-			if nowMillis() < deadline && !c.requestConnection() {
-				return
+			if nowMillis() >= deadline {
+				continue
 			}
+			// A replacement can cancel this peer on either side of the write.
+			if c.ctx.Err() == nil && c.requestConnection() && c.ctx.Err() == nil {
+				continue
+			}
+			c.retryTimedRequest(deadline)
+			if c.ctx.Err() != nil {
+				c.farewell()
+			}
+			return
 
 		case <-beats:
 			if err := c.link.Send(utils.SG_HB); err != nil {

@@ -225,6 +225,9 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 		timedRequests: g.capacityRequests,
 		log:           s.logger,
 		restart:       lost,
+		retryTimedRequest: func(deadline int64) {
+			s.retryCapacityRequest(g, deadline)
+		},
 	}
 }
 
@@ -627,12 +630,26 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	select {
 	case g.capacityRequests <- deadline:
 	default:
-		// Prefer a recent request when the queue is full. Producers are
-		// serialized by counterMutex, and the control loop only receives.
+		// Prefer a recent request when the queue is full. All sends to the
+		// channel are serialized by counterMutex.
 		select {
 		case <-g.capacityRequests:
 		default:
 		}
 		g.capacityRequests <- deadline
+	}
+}
+
+func (s *WsMuxTransport) retryCapacityRequest(g *wsMuxGen, deadline int64) {
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if g.ctx.Err() != nil || nowMillis() >= deadline {
+		return
+	}
+	// The user was already counted. Keep its deadline and give newer requests
+	// priority if the queue filled while the old control channel was writing.
+	select {
+	case g.capacityRequests <- deadline:
+	default:
 	}
 }
