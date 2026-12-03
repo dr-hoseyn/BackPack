@@ -31,9 +31,10 @@ type controlLoop struct {
 	beat        time.Duration
 	idleTimeout time.Duration
 	// readTimeout bounds replies without changing the heartbeat warm-up.
-	readTimeout time.Duration
-	requests    <-chan struct{}
-	log         *logrus.Logger
+	readTimeout   time.Duration
+	requests      <-chan struct{}
+	timedRequests <-chan int64 // current user pairing deadlines in Unix milliseconds
+	log           *logrus.Logger
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.
 	restart func()
@@ -93,9 +94,12 @@ func (c controlLoop) run() {
 			return
 
 		case <-c.requests:
-			if err := c.link.Send(utils.SG_Chan); err != nil {
-				c.log.Errorf("failed to ask the client for a connection: %v", err)
-				go c.restart()
+			if !c.requestConnection() {
+				return
+			}
+
+		case deadline := <-c.timedRequests:
+			if nowMillis() < deadline && !c.requestConnection() {
 				return
 			}
 
@@ -127,6 +131,15 @@ func (c controlLoop) run() {
 			}
 		}
 	}
+}
+
+func (c controlLoop) requestConnection() bool {
+	if err := c.link.Send(utils.SG_Chan); err != nil {
+		c.log.Errorf("failed to ask the client for a connection: %v", err)
+		go c.restart()
+		return false
+	}
+	return true
 }
 
 // farewell tells the client this generation is over — SG_Closed is what lets
