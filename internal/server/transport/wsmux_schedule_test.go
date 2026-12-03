@@ -440,24 +440,28 @@ func (c wsMuxEntryConn) LocalAddr() net.Addr {
 
 func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		port         int
-		reservedOnly bool
-		ordinaryBulk bool
-		ordinaryBusy bool
-		wantReserved bool
+		name                string
+		port                int
+		reservedOnly        bool
+		ordinaryBulk        bool
+		ordinaryBusy        bool
+		reservedBulkStreams int32
+		wantReserved        bool
 	}{
 		{name: "interactive entry", port: 9001, wantReserved: true},
 		{name: "ordinary entry", port: 9002},
 		{name: "ordinary bulk preserves interactive capacity", port: 9002, ordinaryBulk: true},
 		{name: "ordinary entry borrows idle spare", port: 9002, reservedOnly: true, wantReserved: true},
 		{name: "ordinary congestion borrows spare", port: 9002, ordinaryBusy: true, wantReserved: true},
+		{name: "interactive entry avoids reserved bulk stream", port: 9001, reservedBulkStreams: 1},
+		{name: "interactive entry can use the only carrier", port: 9001, reservedOnly: true, reservedBulkStreams: 1, wantReserved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := newBalancedMuxLocalQueue(2)
 			q.interactive = &muxInteractiveQueue{port: 9001}
 			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			reserved.interactive = true
+			reserved.bulkStreams.Store(tc.reservedBulkStreams)
 			ordinary.bulk = func() bool { return tc.ordinaryBulk }
 			if tc.ordinaryBusy {
 				ordinary.pressure = func() int { return 64 }

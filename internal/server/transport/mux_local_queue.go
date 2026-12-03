@@ -320,7 +320,9 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		if waiter.pressure != nil {
 			pressure = waiter.pressure()
 		}
-		if preferred != nil && pressure != 0 {
+		// An interactive carrier can still be carrying an active bulk
+		// stream after its short frame-level hint expires.
+		if preferred != nil && (pressure != 0 || (*preferred && waiter.bulkStreams.Load() > 0)) {
 			continue
 		}
 		recent := 0
