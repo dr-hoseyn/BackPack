@@ -1,9 +1,11 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -11,7 +13,7 @@ import (
 // A single backend is a passthrough: no pipe, no health-checking, unchanged.
 func TestBackendPoolSinglePassthrough(t *testing.T) {
 	p := &backendPool{groups: map[string]*backendGroup{}}
-	if got := p.candidates("127.0.0.1:8443"); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
+	if got, _ := p.candidates("127.0.0.1:8443"); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
 		t.Fatalf("single backend = %q, want unchanged", got)
 	}
 	if len(p.groups) != 0 {
@@ -50,10 +52,11 @@ func TestBackendHealthCheckDropsAndRestores(t *testing.T) {
 	probe := func(addr string) bool { return addr != "down:0" }
 
 	g := &backendGroup{
-		list:      []string{"up:1", "down:0"},
-		healthy:   []bool{true, true},
-		fails:     make([]int, 2),
-		lastCheck: time.Now(),
+		list:        []string{"up:1", "down:0"},
+		healthy:     []bool{true, true},
+		fails:       make([]int, 2),
+		lastSuccess: make([]time.Time, 2),
+		lastCheck:   time.Now(),
 	}
 	// Run enough probe rounds to cross the failure threshold.
 	for i := 0; i < backendMaxFailed; i++ {
@@ -82,16 +85,52 @@ func TestBackendHealthCheckDropsAndRestores(t *testing.T) {
 	}
 }
 
+func TestBackendLiveSuccessSupersedesAnInFlightFailedProbe(t *testing.T) {
+	p := &backendPool{}
+	g := p.group([]string{"recovering:1", "other:2"})
+	for i := 0; i < backendMaxFailed; i++ {
+		g.check(func(addr string) bool { return addr == "other:2" })
+	}
+	if g.healthy[0] {
+		t.Fatal("backend should be down before the successful live dial")
+	}
+
+	g.check(func(addr string) bool {
+		if addr == "other:2" {
+			return true
+		}
+		g.recordDial(t.Context(), addr, time.Now(), nil)
+		return false
+	})
+	if !g.healthy[0] || g.fails[0] != 0 {
+		t.Fatalf("older failed probe overwrote live recovery: healthy=%v, failures=%d", g.healthy[0], g.fails[0])
+	}
+}
+
+func TestBackendLiveDialIgnoresTimeoutsAndCancelledSessions(t *testing.T) {
+	p := &backendPool{}
+	g := p.group([]string{"slow:1", "other:2"})
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for i := 0; i < backendMaxFailed; i++ {
+		g.recordDial(t.Context(), "slow:1", time.Now(), context.DeadlineExceeded)
+		g.recordDial(cancelled, "slow:1", time.Now(), syscall.ECONNREFUSED)
+	}
+	if !g.healthy[0] || g.fails[0] != 0 {
+		t.Fatalf("short or cancelled dial affected health: healthy=%v, failures=%d", g.healthy[0], g.fails[0])
+	}
+}
+
 // A target with a pipe in it but nothing usable on either side of it used to
 // build a group with an empty list, and the round-robin's `% 0` took the
 // process down with it.
 func TestBackendPoolSurvivesEmptyAndSingletonLists(t *testing.T) {
 	p := &backendPool{groups: map[string]*backendGroup{}}
 
-	if got := p.candidates("||"); !slices.Equal(got, []string{"||"}) {
+	if got, _ := p.candidates("||"); !slices.Equal(got, []string{"||"}) {
 		t.Fatalf("empty backend list = %q, want the target unchanged", got)
 	}
-	if got := p.candidates(" 127.0.0.1:8443 | "); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
+	if got, _ := p.candidates(" 127.0.0.1:8443 | "); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
 		t.Fatalf("one real backend = %q, want it trimmed and returned", got)
 	}
 	if len(p.groups) != 0 {
@@ -134,7 +173,7 @@ func TestBackendPoolBoundsMembersPerGroup(t *testing.T) {
 		}
 		target += fmt.Sprintf("host-%d:1", i)
 	}
-	if got := p.candidates(target); len(got) != backendMaxMembers {
+	if got, _ := p.candidates(target); len(got) != backendMaxMembers {
 		t.Fatalf("an over-long backend list produced %d candidates, want %d", len(got), backendMaxMembers)
 	}
 	if len(p.groups) != 1 {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
@@ -35,6 +36,44 @@ func echoService(t *testing.T) string {
 		}
 	}()
 	return ln.Addr().String()
+}
+
+func TestWSSMuxBackendDialsDropRepeatedRefusals(t *testing.T) {
+	up := echoService(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := listener.Addr().String()
+	listener.Close()
+
+	target := down + backendSep + up
+	group := backends.group([]string{down, up})
+	group.mu.Lock()
+	// Only live dials can change health during this test.
+	group.lastCheck = time.Now().Add(time.Hour)
+	group.mu.Unlock()
+	client := NewWSMuxClient(t.Context(), &WsMuxConfig{Mode: config.WSSMUX, DialTimeOut: 4 * time.Second}, silentLogger())
+	defer client.state.Stop()
+
+	for i := 0; i < 2*backendMaxFailed+1; i++ {
+		conn := client.dialBackend(target, client.backend())
+		if conn == nil {
+			t.Fatalf("dial %d did not reach the healthy backend", i)
+		}
+		addr := conn.RemoteAddr().String()
+		conn.Close()
+		if addr != up {
+			t.Fatalf("dial %d reached %s, want %s", i, addr, up)
+		}
+	}
+
+	group.mu.Lock()
+	dropped := !group.healthy[0] && group.healthy[1]
+	group.mu.Unlock()
+	if !dropped {
+		t.Fatal("live connection refusals did not remove the failed backend from healthy rotation")
+	}
 }
 
 // A mux session as the client serves it: the server side opens streams and

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"net"
 	"strings"
 	"sync"
@@ -23,10 +24,8 @@ import (
 // so every existing tunnel behaves exactly as before: this is inert until a
 // second backend is configured.
 //
-// The check is a plain TCP connect (item 10's active health check) and the
-// pick is round-robin over the healthy set (item 9's load balancing) — the two
-// are the same mechanism here, because the check is what decides the set the
-// balancer draws from.
+// TCP probes and live dial outcomes maintain the healthy set used by the
+// round-robin picker.
 
 // backendSep separates several backends inside one port mapping.
 const backendSep = "|"
@@ -55,27 +54,28 @@ type backendPool struct {
 }
 
 // candidates returns backends in dial order, with a round-robin healthy
-// backend first when one is available.
+// backend first when one is available. Single destinations have no group.
 //
 // A target only becomes a group once it has survived parsing into two or more
 // real addresses. "a:1|" is one backend and "||" is none, and neither has
 // anything to balance — the old code counted the pipe rather than the result,
 // so a mapping like "||" built a group with an empty list and the round-robin
 // then took `g.next % 0` and brought the process down.
-func (p *backendPool) candidates(target string) []string {
+func (p *backendPool) candidates(target string) ([]string, *backendGroup) {
 	if !strings.Contains(target, backendSep) {
-		return []string{target}
+		return []string{target}, nil
 	}
 	list := splitBackends(target)
 	switch {
 	case len(list) == 0:
-		return []string{target} // nothing usable; let the dial fail and be reported
+		return []string{target}, nil // nothing usable; let the dial fail and be reported
 	case len(list) == 1:
-		return list
+		return list, nil
 	}
 	// Key on the parsed list rather than the raw target so that spacing and a
 	// trailing separator do not each get a pool of their own.
-	return p.group(list).candidates()
+	g := p.group(list)
+	return g.candidates(), g
 }
 
 // group returns the pool for a parsed backend list, creating it the first time
@@ -98,10 +98,11 @@ func (p *backendPool) group(list []string) *backendGroup {
 	g := &backendGroup{
 		// Reference the bounded canonical key, not slices of the raw target.
 		// Otherwise an ignored suffix stays alive for the group's lifetime.
-		list:     strings.Split(key, backendSep),
-		healthy:  make([]bool, len(list)),
-		fails:    make([]int, len(list)),
-		lastUsed: time.Now(),
+		list:        strings.Split(key, backendSep),
+		healthy:     make([]bool, len(list)),
+		fails:       make([]int, len(list)),
+		lastSuccess: make([]time.Time, len(list)),
+		lastUsed:    time.Now(),
 	}
 	for i := range g.healthy {
 		g.healthy[i] = true // optimistic until the first check proves otherwise
@@ -126,14 +127,15 @@ func (p *backendPool) evictOldestLocked() {
 }
 
 type backendGroup struct {
-	list      []string
-	mu        sync.Mutex
-	healthy   []bool
-	fails     []int
-	next      int
-	checking  bool
-	lastCheck time.Time
-	lastUsed  time.Time
+	list        []string
+	mu          sync.Mutex
+	healthy     []bool
+	fails       []int
+	lastSuccess []time.Time
+	next        int
+	checking    bool
+	lastCheck   time.Time
+	lastUsed    time.Time
 }
 
 func (g *backendGroup) touch() {
@@ -207,17 +209,47 @@ func (g *backendGroup) startCheck() {
 // consecutive failures and restoring it the moment it answers again.
 func (g *backendGroup) check(probe func(string) bool) {
 	for i, b := range g.list {
+		started := time.Now()
 		ok := probe(b)
 		g.mu.Lock()
-		if ok {
-			g.healthy[i], g.fails[i] = true, 0
-		} else {
-			g.fails[i]++
-			if g.fails[i] >= backendMaxFailed {
-				g.healthy[i] = false
-			}
-		}
+		g.recordHealthLocked(i, started, ok)
 		g.mu.Unlock()
+	}
+}
+
+// A live timeout may just have exhausted this member's share of the dial
+// budget. Count explicit connection refusals and leave other failures to probes.
+func (g *backendGroup) recordDial(ctx context.Context, addr string, started time.Time, err error) {
+	if err != nil && whyLocalDialFailed(err) != "refused" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	for i, backend := range g.list {
+		if backend == addr {
+			g.recordHealthLocked(i, started, err == nil)
+		}
+	}
+}
+
+func (g *backendGroup) recordHealthLocked(i int, started time.Time, ok bool) {
+	if ok {
+		g.healthy[i], g.fails[i] = true, 0
+		g.lastSuccess[i] = time.Now()
+		return
+	}
+	// A connection succeeded while this attempt was still in flight.
+	if !started.After(g.lastSuccess[i]) {
+		return
+	}
+	if g.fails[i] < backendMaxFailed {
+		g.fails[i]++
+	}
+	if g.fails[i] == backendMaxFailed {
+		g.healthy[i] = false
 	}
 }
 
