@@ -85,6 +85,7 @@ type WsMuxConfig struct {
 	MaxFrameSize     int
 	MaxReceiveBuffer int
 	MaxStreamBuffer  int
+	HalfClose        time.Duration
 	Mode             config.TransportType // ws or wss
 	ProxyProtocol    bool
 	// MSS caps the largest TCP segment the accepted tunnel connections send.
@@ -563,6 +564,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 	}
 	return muxSession{
 		relayFrame:    frameSize,
+		halfClose:     s.config.HalfClose,
 		tracePort:     s.tracePort,
 		ctx:           owner,
 		local:         g.localChannel,

@@ -120,6 +120,7 @@ type muxSession struct {
 	sniffer       bool
 	interactive   bool
 	relayFrame    int // WSSMux send frame size; zero for other carriers
+	halfClose     time.Duration // opt-in half-closed relay stall timeout; 0 = off
 	tracePort     int // optional loopback WSSMux admission trace
 
 	limits       *limiter
@@ -412,7 +413,7 @@ func (m muxSession) run(session *smux.Session) {
 				}
 				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
-					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget})
+					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose})
 				if tracked != nil {
 					tracked.release()
 				}

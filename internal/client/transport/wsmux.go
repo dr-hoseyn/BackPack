@@ -53,6 +53,7 @@ type WsMuxConfig struct {
 	MaxFrameSize     int
 	MaxReceiveBuffer int
 	MaxStreamBuffer  int
+	HalfClose        time.Duration
 	ConnPoolSize     int
 	MaxSessions      int
 	Mode             config.TransportType
@@ -629,6 +630,7 @@ func (c *WsMuxTransport) backend() backendOpts {
 	}
 	return backendOpts{
 		relayFrame:  frameSize,
+		halfClose:   c.config.HalfClose,
 		dialTimeout: c.config.DialTimeOut,
 		keepAlive:   c.config.KeepAlive,
 		rcvBuf:      0,

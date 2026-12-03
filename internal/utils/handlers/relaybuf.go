@@ -49,6 +49,10 @@ type relayCopyBuffer struct {
 	adaptive  bool
 	frameSize int // optional destination frame size; never gathers data
 	mux       muxRelayCopyState
+	// guard, when set, bounds how long a half-closed relay may stall before
+	// both ends are closed. It is nil unless the opt-in half-close timeout is
+	// configured, so the ordinary path is unchanged.
+	guard *halfCloseGuard
 }
 
 func newRelayCopyBuffer() relayCopyBuffer {
