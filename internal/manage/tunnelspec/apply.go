@@ -84,8 +84,8 @@ func applyWith(name string, body []byte, note, revision string, prepare func() e
 // Planning a TLS change only names these paths. Generate missing managed
 // certificates after the user accepts, never while displaying a preview.
 func prepareEditResources(name string, body []byte) error {
-	var cfg config.Config
-	if _, err := toml.Decode(string(body), &cfg); err != nil {
+	cfg, err := decodeEditConfig(string(body))
+	if err != nil {
 		return err
 	}
 	s := cfg.Server
@@ -98,6 +98,14 @@ func prepareEditResources(name string, body []byte) error {
 		return err
 	}
 	return nil
+}
+
+func decodeEditConfig(body string) (config.Config, error) {
+	var cfg config.Config
+	if _, err := toml.Decode(body, &cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.ValidateWSSPrivateToken()
 }
 
 func PreviewBody(name, body string) (EditPreview, error) {

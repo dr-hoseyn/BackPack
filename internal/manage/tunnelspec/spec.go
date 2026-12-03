@@ -592,6 +592,9 @@ func (s Spec) validateHelpers() error {
 		}
 	}
 
+	if _, err := decodeEditConfig(s.Render()); err != nil {
+		return err
+	}
 	if err := s.validateNaive(); err != nil {
 		return fmt.Errorf("Naive configuration: %w", err)
 	}
