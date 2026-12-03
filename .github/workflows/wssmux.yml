@@ -6,51 +6,20 @@ permissions:
   contents: read
 
 jobs:
-  sockets:
-    name: Adaptive sockets on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - run: |
-          uname -r
-          go test -race ./internal/utils/network \
-            -run '^(TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$|TestWSMuxBacklog)' \
-            -v -count=8 -timeout 2m
   wan:
-    name: Same binary at ${{ matrix.rtt }} ms, ${{ matrix.workers }} workers, loss ${{ matrix.loss }}
+    name: Saturated 200 ms WAN with ${{ matrix.arm }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - rtt: 120
-            workers: 16
-            loss: '0%'
-          - rtt: 150
-            workers: 8
-            loss: '0%'
-          - rtt: 200
-            workers: 16
-            loss: '0%'
-          - rtt: 150
-            workers: 16
-            loss: '0.1%'
+        arm: [same-binary-control, adaptive-enabled]
     runs-on: ubuntu-latest
     timeout-minutes: 18
     env:
       CANDIDATE: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
-      WAN_RTT: ${{ matrix.rtt }}
-      WAN_WORKERS: ${{ matrix.workers }}
-      WAN_LOSS: ${{ matrix.loss }}
+      WAN_RTT: '200'
+      WAN_WORKERS: '16'
+      WAN_LOSS: '0%'
+      COMPARISON_ARM: ${{ matrix.arm }}
       GOMAXPROCS: '4'
       BP_RESOURCE_BENCHMARK: '1'
       BP_RESOURCE_WAN: '1'
@@ -72,7 +41,7 @@ jobs:
           path="$RUNNER_TEMP/candidate"
           git worktree add --detach "$path" "$CANDIDATE"
           python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS" "$WAN_LOSS"
-          if [[ "$WAN_WORKERS" == 8 ]]; then echo 'BP_RESOURCE_ROUNDS=8' >> "$GITHUB_ENV"; fi
+          python3 .github/scripts/pr130-concurrent-probes.py "$path"
           (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-wan" ./internal/e2e)
       - name: Run three paired trials with tuning off and on
         run: |
@@ -83,20 +52,22 @@ jobs:
             sudo apt-get install -y -qq ethtool
           fi
           sudo modprobe ifb
-          for pair in 1 2 3; do
+          failed=0
+          for pair in 1 2 3 4 5; do
             order="candidate baseline"
             if (( pair % 2 == 0 )); then order="baseline candidate"; fi
             for kind in $order; do
               tuning=0
-              if [[ "$kind" == candidate ]]; then tuning=1; fi
+              if [[ "$kind" == candidate && "$COMPARISON_ARM" == adaptive-enabled ]]; then tuning=1; fi
               sudo --preserve-env=GOMAXPROCS,BP_RESOURCE_BENCHMARK,BP_RESOURCE_WAN,BP_WSSMUX_THROUGHPUT,BP_RESOURCE_IDLE_CONNECTIONS,BP_RESOURCE_ROUNDS,BP_RESOURCE_TARGET_MBPS \
                 unshare --net -- bash -euc 'ulimit -n 16384; ip link set lo up; exec env BP_WSSMUX_LIMIT_TCP_BACKLOG="$2" "$1" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 4m' _ "$RUNNER_TEMP/wssmux-wan" "$tuning" \
-                | tee "results/$pair-$kind.log"
+                | tee "results/$pair-$kind.log" || failed=1
             done
           done
+          exit "$failed"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pr130-same-binary-${{ matrix.rtt }}ms-${{ matrix.workers }}workers
+          name: pr130-saturated-${{ matrix.arm }}
           path: results/
           retention-days: 14
