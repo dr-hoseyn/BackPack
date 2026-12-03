@@ -4,6 +4,7 @@ package network
 
 import (
 	"net"
+	"os"
 	"syscall"
 	"time"
 
@@ -133,14 +134,17 @@ type wsMuxLossRecovery struct {
 // TCP_CA_Recovery is the fast-recovery state in Linux's UAPI tcp.h.
 const tcpCARecovery = 3
 
+var wanOldRetrans = os.Getenv("BP_WAN_OLD_RETRANS") != ""
+var wanNoWeakLoss = os.Getenv("BP_WAN_NO_WEAK_LOSS") != ""
+
 func (r *wsMuxLossRecovery) pressure(info *unix.TCPInfo, now time.Time) (int, bool) {
 	pressure, queued := tcpMuxPressureFromInfo(info)
 	// Retrans counts outstanding retransmitted segments. Use it as evidence
 	// of fast recovery only while the kernel reports TCP_CA_Recovery.
 	// Lost counts segments still marked lost. Retransmits, the RTO retry
 	// count, is already handled by tcpMuxRetransmissionStalled.
-	if info != nil && info.Unacked > 0 &&
-		(info.Lost > 0 || (info.Ca_state == tcpCARecovery && info.Retrans > 0)) {
+	if !wanNoWeakLoss && info != nil && info.Unacked > 0 &&
+		(info.Lost > 0 || ((wanOldRetrans || info.Ca_state == tcpCARecovery) && info.Retrans > 0)) {
 		if !r.lastSeen.IsZero() && now.Sub(r.lastSeen) <= 200*time.Millisecond {
 			pressure = max(pressure, 1)
 		}
