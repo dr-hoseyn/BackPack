@@ -348,11 +348,20 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 			// upgrade. A successfully started session releases the reservation
 			// after closing its wire.
 			var release func()
+			var admissionReleased chan struct{}
 			handedOff := false
 			if slots := g.admissionSlots; slots != nil && strings.HasPrefix(r.URL.Path, "/tunnel") {
 				select {
 				case slots <- struct{}{}:
-					release = func() { <-slots }
+					if s.config.Mode == config.WSSMUX {
+						admissionReleased = make(chan struct{})
+					}
+					release = func() {
+						<-slots
+						if admissionReleased != nil {
+							close(admissionReleased)
+						}
+					}
 					defer func() {
 						if !handedOff {
 							release()
@@ -426,10 +435,11 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
-						pressure:     network.WSMuxPressure(conn.NetConn()),
-						bulk:         network.WSMuxRecentBulk(wire),
-						draining:     draining,
-						traceCarrier: traceCarrier,
+						pressure:          network.WSMuxPressure(conn.NetConn()),
+						bulk:              network.WSMuxRecentBulk(wire),
+						draining:          draining,
+						traceCarrier:      traceCarrier,
+						admissionReleased: admissionReleased,
 					})
 				})
 				if confirm != nil {
@@ -503,6 +513,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			loop.bulk = session.bulk
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier
+			loop.admissionReleased = session.admissionReleased
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {

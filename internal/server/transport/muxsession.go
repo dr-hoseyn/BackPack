@@ -22,13 +22,14 @@ import (
 // after dequeue can bind a previous client's session to its replacement.
 type pooledMuxSession struct {
 	*smux.Session
-	owner        context.Context
-	idleFloor    int
-	localIdle    bool
-	pressure     func() int
-	bulk         func() bool
-	draining     func() bool
-	traceCarrier net.Conn
+	owner             context.Context
+	idleFloor         int
+	localIdle         bool
+	pressure          func() int
+	bulk              func() bool
+	draining          func() bool
+	traceCarrier      net.Conn
+	admissionReleased <-chan struct{}
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.
@@ -107,6 +108,8 @@ type muxSession struct {
 	local      *muxLocalQueue
 	usage      *traffic.Usage
 	reqNewConn chan struct{}
+	// Set for bounded WSSMux carriers. The wire close releases admission.
+	admissionReleased <-chan struct{}
 
 	// muxCon is how many streams one session may carry at once.
 	muxCon int
@@ -152,7 +155,8 @@ func (m muxSession) run(session *smux.Session) {
 	// remain healthy. Its relays may be blocked writing buffered data to a
 	// user, so closing smux alone does not wake them. Cancel their own context
 	// before joining workers to release sockets, quotas and pool counters.
-	ctx, cancel := context.WithCancel(m.ctx)
+	owner := m.ctx
+	ctx, cancel := context.WithCancel(owner)
 	m.ctx = ctx
 	var relayBudget *handlers.MuxRelayBufferBudget
 	if m.relayFrame > 0 {
@@ -168,6 +172,12 @@ func (m muxSession) run(session *smux.Session) {
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
 	retired := false
+	repairAfterClose := false
+	fail := func(local *LocalTCPConn, err error) {
+		retired = true
+		repairAfterClose = m.admissionReleased != nil
+		m.failed(local, err)
+	}
 	var activity chan struct{}
 	idleSince := time.Now()
 	var idleTick <-chan time.Time
@@ -182,6 +192,9 @@ func (m muxSession) run(session *smux.Session) {
 		stop()
 		cancel()
 		session.Close()
+		if repairAfterClose {
+			m.requestReplacementAfterAdmission(owner)
+		}
 		workers.Wait()
 		if !retired {
 			m.add(m.sessions, -1)
@@ -320,8 +333,7 @@ func (m muxSession) run(session *smux.Session) {
 			if !claimed {
 				// The timer expired the local connection or handed it to a sibling.
 				if err != nil {
-					retired = true
-					m.failed(nil, err)
+					fail(nil, err)
 					return
 				}
 				<-counter
@@ -329,8 +341,7 @@ func (m muxSession) run(session *smux.Session) {
 				continue
 			}
 			if err != nil {
-				retired = true // failed returns the session's slot itself.
-				m.failed(&incomingConn, err)
+				fail(&incomingConn, err)
 				return
 			}
 			// The owner can be replaced while the SYN is being written.
@@ -340,8 +351,7 @@ func (m muxSession) run(session *smux.Session) {
 				if trace != nil && m.local.traceStages {
 					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
 				}
-				retired = true
-				m.failed(&incomingConn, io.ErrClosedPipe)
+				fail(&incomingConn, io.ErrClosedPipe)
 				return
 			}
 			if expired(incomingConn) {
@@ -440,7 +450,28 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 		m.add(m.streams, -1)
 	}
 
-	// Attempt to request a new connection
+	if m.admissionReleased == nil {
+		m.requestReplacement()
+	}
+}
+
+func (m muxSession) requestReplacementAfterAdmission(owner context.Context) {
+	if m.admissionReleased != nil {
+		select {
+		case <-m.admissionReleased:
+		case <-owner.Done():
+			return
+		}
+	}
+	if owner.Err() == nil {
+		m.requestReplacement()
+	}
+}
+
+func (m muxSession) requestReplacement() {
+	if m.reqNewConn == nil {
+		return
+	}
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:
