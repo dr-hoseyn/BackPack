@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,8 +12,82 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backpack/backpack/internal/utils/handlers"
 	"golang.org/x/time/rate"
 )
+
+func TestWSSMuxRelayIdleProbeDoesNotExpireBandwidthWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	sender, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	raw, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	local, peer := net.Pipe()
+	defer peer.Close()
+	deadline, _ := ctx.Deadline()
+	if err := sender.SetWriteDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	limits := newLimiter(Limits{BandwidthMbps: 1})
+	var budget handlers.MuxRelayBufferBudget
+	warm := bytes.Repeat([]byte{0x41}, 32<<10)
+	if _, err := sender.Write(warm); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handlers.TCPConnectionHandler(ctx, false, limits.wrap(ctx, raw), local, quietLogger(), nil, 0, false,
+			handlers.RelayReadFrames{From: 32752, Budget: &budget})
+	}()
+	defer func() { cancel(); <-done }()
+	got := make([]byte, len(warm))
+	if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, warm) {
+		t.Fatalf("warm-up transfer failed: %v", err)
+	}
+
+	// Reserve the tunnel's bandwidth for other users. The next socket read
+	// can finish immediately, but the limiter must still delay its delivery.
+	now := time.Now()
+	var delay time.Duration
+	for range 3 {
+		delay = limits.bucket.ReserveN(now, limits.bucket.Burst()).DelayFrom(now)
+	}
+	want := []byte("first part of a paced transfer")
+	if _, err := sender.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	got = make([]byte, len(want))
+	if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("paced transfer broke before the queued bytes arrived: %q, %v", got, err)
+	}
+	if elapsed := time.Since(now); elapsed+20*time.Millisecond < delay {
+		t.Fatalf("relay skipped bandwidth pacing: delivery after %v, reservation %v", elapsed, delay)
+	}
+	tail := []byte("same connection after pacing")
+	if _, err := sender.Write(tail); err != nil {
+		t.Fatal(err)
+	}
+	got = make([]byte, len(tail))
+	if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, tail) {
+		t.Fatalf("relay did not continue after the bandwidth wait: %q, %v", got, err)
+	}
+}
 
 // The connection limiter, tested by what it does rather than by what its
 // callers look like.
