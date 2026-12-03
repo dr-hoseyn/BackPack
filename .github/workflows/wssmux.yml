@@ -53,8 +53,8 @@ jobs:
 
       - name: Forward a real UDP datagram over WSSMux
         run: go test -race ./internal/e2e -run '^TestForwardedUDPWorksOnEveryTransport$/^wssmux$' -count=1 -timeout 2m
-      - name: Bound bulk data ahead of short writes on a shared carrier
-        run: go test -race ./internal/utils/network -run '^TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$' -v -count=3 -timeout 1m
+      - name: Verify adaptive backlog tuning and short writes on a shared carrier
+        run: go test -race ./internal/utils/network -run '^(TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$|TestWSMuxBacklog)' -v -count=3 -timeout 1m
       - name: Provision private trust in real setup-link bearer clients
         run: >-
           go test -race ./internal/manage
