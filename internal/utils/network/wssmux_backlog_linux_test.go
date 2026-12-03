@@ -166,6 +166,13 @@ func TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers(t *testing.T) {
 			if tuner.update(&unix.TCPInfo{}, now) {
 				t.Fatal("enabled on first sample")
 			}
+			pressured := &unix.TCPInfo{
+				Snd_wnd: 64 << 10, Notsent_bytes: wssMuxUnsentLimit,
+				Busy_time: 100_000, Rwnd_limited: 90_000, Bytes_acked: 32 << 10,
+			}
+			if tuner.update(pressured, now.Add(wssMuxBacklogSampleInterval)) {
+				t.Fatal("enabled after a single constrained interval")
+			}
 			tuner.limited = tc.limited
 			elapsed := tc.nextSample
 			if elapsed == 0 {
@@ -173,10 +180,10 @@ func TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers(t *testing.T) {
 			}
 			info := &unix.TCPInfo{
 				Snd_wnd: tc.window, Notsent_bytes: wssMuxUnsentLimit,
-				Bytes_acked: tc.acked, Rwnd_limited: tc.receiveLimited,
-				Busy_time: 100_000, Lost: tc.lost,
+				Bytes_acked: pressured.Bytes_acked + tc.acked, Rwnd_limited: pressured.Rwnd_limited + tc.receiveLimited,
+				Busy_time: pressured.Busy_time + 100_000, Lost: tc.lost,
 			}
-			if got := tuner.update(info, now.Add(elapsed)); got != tc.want {
+			if got := tuner.update(info, now.Add(wssMuxBacklogSampleInterval+elapsed)); got != tc.want {
 				t.Fatalf("limit = %v, want %v", got, tc.want)
 			}
 			if tuner.update(nil, now.Add(2*time.Second)) {
