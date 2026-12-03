@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -211,4 +212,14 @@ func (r *wsMuxDataRoutes) reset() {
 	defer r.mu.Unlock()
 	clear(r.routes)
 	r.fallbackCursor.Store(0)
+}
+
+// availableFallbacks filters a caller-owned list in place under one route
+// snapshot. Admission still rechecks the route when a dial obtains a slot.
+func (r *wsMuxDataRoutes) availableFallbacks(endpoints []string, first string, now time.Time) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.DeleteFunc(endpoints, func(addr string) bool {
+		return addr == first || !r.routes[addr].available(now)
+	})
 }
