@@ -48,14 +48,15 @@ type relayCopyBuffer struct {
 	p         *[]byte
 	adaptive  bool
 	frameSize int // optional destination frame size; never gathers data
+	mux       muxRelayCopyState
 }
 
 func newRelayCopyBuffer() relayCopyBuffer {
 	return relayCopyBuffer{p: smallRelayBuffers.Get().(*[]byte), adaptive: true}
 }
 
-func newMuxRelayCopyBuffer() relayCopyBuffer {
-	return relayCopyBuffer{p: quietMuxRelayBuffers.Get().(*[]byte), adaptive: true}
+func newMuxRelayCopyBuffer(budget *MuxRelayBufferBudget) relayCopyBuffer {
+	return relayCopyBuffer{p: quietMuxRelayBuffers.Get().(*[]byte), mux: muxRelayCopyState{budget: budget}}
 }
 
 func (b *relayCopyBuffer) grow(n int) {
@@ -63,10 +64,6 @@ func (b *relayCopyBuffer) grow(n int) {
 		return
 	}
 	switch n {
-	case quietMuxRelayBufferSize:
-		old := b.p
-		b.p = smallRelayBuffers.Get().(*[]byte)
-		quietMuxRelayBuffers.Put(old)
 	case smallRelayBufferSize:
 		old := b.p
 		b.p = getRelayBuffer()
@@ -77,6 +74,13 @@ func (b *relayCopyBuffer) grow(n int) {
 // Failed writes may leave smux holding the slice. The caller deliberately
 // discards that buffer rather than returning it to either pool.
 func (b *relayCopyBuffer) release() {
+	b.recycle()
+	if b.mux.budget != nil {
+		b.mux.budget.release(muxRelayBufferCharge(len(*b.p)))
+	}
+}
+
+func (b *relayCopyBuffer) recycle() {
 	switch len(*b.p) {
 	case quietMuxRelayBufferSize:
 		quietMuxRelayBuffers.Put(b.p)
