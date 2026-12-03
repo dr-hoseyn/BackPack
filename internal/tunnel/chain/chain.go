@@ -194,6 +194,10 @@ func (c *Chain) attempt(parent context.Context, name string, window time.Duratio
 		case <-ctx.Done():
 			return
 		case <-deadline:
+			// A connection can come up after the last poll.
+			if at.Settled() {
+				break
+			}
 			if len(c.candidates) == 1 {
 				// Nowhere to go; stop watching and let it keep retrying.
 				<-ctx.Done()
@@ -205,13 +209,14 @@ func (c *Chain) attempt(parent context.Context, name string, window time.Duratio
 			if !at.Settled() {
 				continue
 			}
-			c.logf("transport " + name + " is up")
-			if c.remember != nil {
-				c.remember(name)
-			}
-			c.hold(ctx, name, at)
-			return
 		}
+
+		c.logf("transport " + name + " is up")
+		if c.remember != nil {
+			c.remember(name)
+		}
+		c.hold(ctx, name, at)
+		return
 	}
 }
 
