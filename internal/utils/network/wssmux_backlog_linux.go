@@ -32,7 +32,8 @@ var systemTCPNotSentLowat = sync.OnceValue(func() uint64 {
 })
 
 func newWSMuxBacklogTuner(conn net.Conn) func(time.Time) {
-	if conn == nil || os.Getenv(wssMuxBacklogEnv) != "1" {
+	setting := os.Getenv(wssMuxBacklogEnv)
+	if conn == nil || (setting != "" && setting != "1") {
 		return nil
 	}
 	socket, ok := tcpMuxPressureConn(conn).(syscall.Conn)

@@ -92,10 +92,11 @@ without TLS keys; a TLS terminator can inspect them.
 ## Stream scheduling on a shared carrier
 
 smux sends queued data frames in round-robin order across ready streams.
-Reverse WSSMux uses the system TCP queue settings by default.
+On Linux, reverse WSSMux uses adaptive send-queue tuning for new data
+carriers by default. Each peer tunes its own send direction. Set
+`BP_WSSMUX_LIMIT_TCP_BACKLOG=0` in a peer's process environment before
+starting it to use the system TCP queue setting for that peer.
 
-On Linux, set `BP_WSSMUX_LIMIT_TCP_BACKLOG=1` in a peer's process
-environment to enable adaptive send-queue tuning for its new data carriers.
 The tuner observes the socket during writes. It applies a 256 KiB
 `TCP_NOTSENT_LOWAT` threshold when the receiver window persistently limits
 a slow transfer and the unsent queue is already large. Wide or fast

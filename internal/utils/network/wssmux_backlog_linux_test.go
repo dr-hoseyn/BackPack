@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -239,14 +240,16 @@ func TestWSMuxBacklogAdaptsToPausedTCPReceiver(t *testing.T) {
 		}
 		return value
 	}
-	t.Setenv(wssMuxBacklogEnv, "")
+	t.Setenv(wssMuxBacklogEnv, "0")
 	if newWSMuxBacklogTuner(tcp) != nil || readLimit() != originalLimit {
-		t.Fatal("default mode should preserve the existing socket threshold")
+		t.Fatal("disabled tuning should preserve the existing socket threshold")
 	}
-	t.Setenv(wssMuxBacklogEnv, "1")
+	if err := os.Unsetenv(wssMuxBacklogEnv); err != nil {
+		t.Fatal(err)
+	}
 	tune := newWSMuxBacklogTuner(tcp)
 	if tune == nil {
-		t.Fatal("missing tuner for the enabled TCP carrier")
+		t.Fatal("default mode should adapt the TCP carrier")
 	}
 	if readLimit() != originalLimit {
 		t.Fatal("changed the threshold before measuring the receiver")
