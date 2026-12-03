@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -100,6 +101,26 @@ func TestSingleCandidateNeverRotates(t *testing.T) {
 	if got := r.seen(); len(got) != 1 || got[0] != "tcp" {
 		t.Fatalf("a lone candidate was restarted: %v", got)
 	}
+}
+
+func TestSingleCandidateKeepsReconnectingAfterSustainedDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := fast("tcp")
+		hadConnection := false
+		c.OnSettled(func(string) { hadConnection = true })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*c.regrace)
+		defer cancel()
+
+		starts := 0
+		c.Run(ctx, false, func(context.Context, string) Attempt {
+			starts++
+			// The first connection drops as soon as the chain observes it.
+			return Attempt{Settled: func() bool { return !hadConnection }}
+		})
+		if !hadConnection || starts != 1 {
+			t.Fatalf("single candidate reached connected state = %t and started %d times, want one start followed by a drop", hadConnection, starts)
+		}
+	})
 }
 
 func TestRotatesPastCandidatesThatNeverComeUp(t *testing.T) {
