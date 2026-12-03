@@ -124,6 +124,7 @@ func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func
 
 	var info *unix.TCPInfo
 	var recovery wsMuxLossRecovery
+	var rttSample wsMuxRTTSample
 	read := func(fd uintptr) {
 		sampled, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
 		if err == nil {
@@ -137,20 +138,39 @@ func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func
 		if err != nil {
 			sampled = nil
 		}
-		if observeRTT != nil {
-			var rtt time.Duration
-			if sampled != nil {
-				rtt = time.Duration(sampled.Rtt) * time.Microsecond
-			}
-			observeRTT(rtt)
-		}
 		if sampled == nil {
 			recovery = wsMuxLossRecovery{}
+			if observeRTT != nil {
+				observeRTT(0)
+			}
 			return 0, false
 		}
+		now := time.Now()
+		if observeRTT != nil {
+			observeRTT(rttSample.observe(sampled, now))
+		}
 		// Release the socket reference before calculating the pressure.
-		return recovery.pressure(sampled, time.Now())
+		return recovery.pressure(sampled, now)
 	}
+}
+
+type wsMuxRTTSample struct {
+	retransmissions uint32
+	recoveryUntil   time.Time
+}
+
+func (s *wsMuxRTTSample) observe(info *unix.TCPInfo, now time.Time) time.Duration {
+	const recoveryWindow = time.Second
+	// A retransmission can inflate SRTT at several consecutive admissions.
+	// Keep the congestion scheduler in charge until it has had time to recover.
+	if info.Total_retrans != s.retransmissions || tcpMuxRetransmissionStalled(info) {
+		s.retransmissions = info.Total_retrans
+		s.recoveryUntil = now.Add(recoveryWindow)
+	}
+	if now.Before(s.recoveryUntil) {
+		return 0
+	}
+	return time.Duration(info.Rtt) * time.Microsecond
 }
 
 type wsMuxLossRecovery struct {

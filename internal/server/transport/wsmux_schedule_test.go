@@ -59,7 +59,7 @@ func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
 			candidates := q.readyWaiters
 			b.ReportAllocs()
 			for b.Loop() {
-				if chooseReadyCarrier(candidates, nil, time.Time{}).waiter == nil {
+				if chooseReadyCarrier(candidates, nil).waiter == nil {
 					b.Fatal("no ready carrier")
 				}
 			}
@@ -101,7 +101,7 @@ func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 				best = i
 			}
 		}
-		if chooseReadyCarrier(q.readyWaiters, nil, time.Time{}).waiter != carriers[best] {
+		if chooseReadyCarrier(q.readyWaiters, nil).waiter != carriers[best] {
 			t.Fatalf("state %d changed congestion, bulk or readiness order", state)
 		}
 	}
@@ -515,7 +515,7 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 
 func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
 	now := time.Now()
-	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil, now), now)
+	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil), now)
 }
 
 // The RTT fallback retains readiness order unless a faster ready socket

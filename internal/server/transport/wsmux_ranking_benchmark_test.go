@@ -17,16 +17,16 @@ func BenchmarkWSMuxRankingPhases(b *testing.B) {
 						rtt = 120 * time.Millisecond
 					}
 					candidates[i] = &muxQueueWaiter{
-						pressureAt: func(time.Time) (int, bool) { return 0, false },
-						rtt:        func(time.Time) time.Duration { return rtt },
+						pressure: func() int { return 0 },
+						rtt:      func(time.Time) time.Duration { return rtt },
 					}
 				}
 				now := time.Now()
-				normal := chooseReadyCarrier(candidates, nil, now)
+				normal := chooseReadyCarrier(candidates, nil)
 				b.Run("chooseReadyCarrier", func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						chooseReadyCarrier(candidates, nil, now)
+						chooseReadyCarrier(candidates, nil)
 					}
 				})
 				b.Run("preferLowerRTT", func(b *testing.B) {

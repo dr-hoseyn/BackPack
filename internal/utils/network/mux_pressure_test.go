@@ -52,8 +52,8 @@ func TestWSMuxPressureWithUnavailableTCPInfo(t *testing.T) {
 	local, peer := net.Pipe()
 	defer local.Close()
 	defer peer.Close()
-	pressure, rtt := WSMuxPressureAt(local)
-	if got, refreshed := pressure(time.Now()); got != 0 || refreshed || rtt != nil {
+	pressure, rtt := WSMuxPressureWithRTT(local)
+	if got := pressure(); got != 0 || rtt != nil {
 		t.Fatalf("socket without TCP_INFO reported pressure %d or exposed an RTT reader", got)
 	}
 }

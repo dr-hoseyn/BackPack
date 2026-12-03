@@ -266,7 +266,8 @@ above. The experiment prefers a ready sibling in the same carrier class
 when its cached RTT is at least 25 ms and 25% below the normal choice and
 its send pressure is no higher. One active bulk relay may share the
 faster carrier. Above that, the faster carrier must carry no more bulk
-relays than the normal choice.
+relays than the normal choice. A recent TCP retransmission suspends
+use of that carrier's RTT while it recovers.
 
 The asymmetric workflow uses identical traffic on main and the candidate,
 with RTT disabled and enabled on the same candidate binary. It verifies

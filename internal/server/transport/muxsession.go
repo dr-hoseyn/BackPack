@@ -26,7 +26,6 @@ type pooledMuxSession struct {
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int
-	pressureAt   func(time.Time) (int, bool)
 	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
@@ -130,7 +129,6 @@ type muxSession struct {
 	sessions     *int32
 	count        func(*int32, int32)
 	pressure     func() int
-	pressureAt   func(time.Time) (int, bool)
 	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
@@ -198,7 +196,7 @@ func (m muxSession) run(session *smux.Session) {
 	var waiter *muxQueueWaiter
 	var bulkStreams *atomic.Int32
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, pressureAt: m.pressureAt, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
 		if m.local.traceStages {
 			m.local.registerTraceCarrier(waiter, m.traceCarrier)
 		}

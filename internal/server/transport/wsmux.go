@@ -423,10 +423,9 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					s.logger.Debugf("WSSMux data carrier peer %s", conn.RemoteAddr())
 				}
 				var pressure func() int
-				var pressureAt func(time.Time) (int, bool)
 				var rtt func(time.Time) time.Duration
 				if g.localChannel.rankRTT {
-					pressureAt, rtt = network.WSMuxPressureAt(conn.NetConn())
+					pressure, rtt = network.WSMuxPressureWithRTT(conn.NetConn())
 				} else {
 					pressure = network.WSMuxPressure(conn.NetConn())
 				}
@@ -434,7 +433,6 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
 						pressure:     pressure,
-						pressureAt:   pressureAt,
 						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
@@ -511,7 +509,6 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
-			loop.pressureAt = session.pressureAt
 			loop.rtt = session.rtt
 			loop.bulk = session.bulk
 			loop.draining = session.draining

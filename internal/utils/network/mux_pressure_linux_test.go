@@ -15,6 +15,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestWSMuxRTTSampleIgnoresLossRecovery(t *testing.T) {
+	var sample wsMuxRTTSample
+	now := time.Now()
+	info := unix.TCPInfo{Rtt: 40_000}
+	if got := sample.observe(&info, now); got != 40*time.Millisecond {
+		t.Fatalf("healthy RTT = %s", got)
+	}
+	info.Rtt, info.Total_retrans = 120_000, 1
+	if got := sample.observe(&info, now); got != 0 {
+		t.Fatalf("RTT after retransmission = %s", got)
+	}
+	now = now.Add(500 * time.Millisecond)
+	if got := sample.observe(&info, now); got != 0 {
+		t.Fatalf("RTT during cooldown = %s", got)
+	}
+	now = now.Add(time.Second)
+	info.Rtt = 80_000
+	if got := sample.observe(&info, now); got != 80*time.Millisecond {
+		t.Fatalf("RTT after cooldown = %s", got)
+	}
+	info.Retransmits, info.Unacked = 1, 1
+	if got := sample.observe(&info, now); got != 0 {
+		t.Fatalf("RTT on a stalled socket = %s", got)
+	}
+}
+
 func TestTCPFWDNUM3QueueLimitPreservesTheSocketSendBuffer(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
