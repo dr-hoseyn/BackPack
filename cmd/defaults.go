@@ -19,14 +19,13 @@ import (
 )
 
 const ( // Default values
-	defaultToken          = "backpack"
-	defaultChannelSize    = 2048
-	defaultRetryInterval  = 3 // only for client
-	defaultConnectionPool = 32
-	defaultLogLevel       = "info"
-	defaultMuxSession     = 1
-	defaultKeepAlive      = 75
-	defaultHeartbeat      = 40 // 40 seconds
+	defaultToken         = "backpack"
+	defaultChannelSize   = 2048
+	defaultRetryInterval = 3 // only for client
+	defaultLogLevel      = "info"
+	defaultMuxSession    = 1
+	defaultKeepAlive     = 75
+	defaultHeartbeat     = 40 // 40 seconds
 
 	// defaultDatagramSockBuf is the socket buffer a datagram transport asks
 	// for when its config names none. See applyDefaults.
@@ -116,12 +115,7 @@ func applyDefaults(cfg *config.Config) {
 	}
 
 	// Connection pool
-	if cfg.Client.ConnectionPool <= 0 {
-		cfg.Client.ConnectionPool = defaultConnectionPool
-		if config.IsTCPForward(cfg.Client.Transport) {
-			cfg.Client.ConnectionPool = config.TCPFWDDefaultPool
-		}
-	}
+	cfg.Client.ConnectionPool = cfg.Client.ConnectionPoolOrDefault()
 
 	// Mux Session
 	if cfg.Server.MuxSession <= 0 {
@@ -232,11 +226,8 @@ func validateConfig(cfg *config.Config) error {
 	if cfg.Server.WSSMuxMaxSessions < 0 || cfg.Server.WSSMuxMaxSessions > 65536 {
 		return fmt.Errorf("server wssmux_max_sessions must be between 0 and 65536")
 	}
-	if cfg.Client.WSMuxMaxSessions < 0 || cfg.Client.WSMuxMaxSessions > 65536 {
-		return fmt.Errorf("wsmux_max_sessions must be between 0 and 65536")
-	}
-	if cfg.Client.WSMuxMaxSessions > 0 && cfg.Client.WSMuxMaxSessions < cfg.Client.ConnectionPool {
-		return fmt.Errorf("wsmux_max_sessions must be at least connection_pool")
+	if err := cfg.Client.ValidateWSMuxSessionLimit(); err != nil {
+		return err
 	}
 
 	for _, check := range []func(*config.Config) error{

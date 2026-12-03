@@ -601,13 +601,24 @@ func (s Spec) validateHelpers() error {
 	return nil
 }
 
-// ValidateEdit checks helper configurations before a reviewed edit is offered.
-func (s Spec) ValidateEdit() error { return s.validateHelpers() }
+// ValidateEdit checks the generated settings before they are reviewed or saved.
+func (s Spec) ValidateEdit() error {
+	tr := config.TransportType(s.Transport)
+	if s.Role != "server" && s.WSMuxMaxSessions > 0 && (tr == config.WSMUX || tr == config.WSSMUX) {
+		client := config.ClientConfig{
+			Transport: tr, ConnectionPool: s.ConnectionPool, WSMuxMaxSessions: s.WSMuxMaxSessions,
+		}
+		if err := client.ValidateWSMuxSessionLimit(); err != nil {
+			return err
+		}
+	}
+	return s.validateHelpers()
+}
 
 // Save writes the config file, the systemd unit, reloads systemd and starts
 // the tunnel. It returns the service name on success.
 func (s Spec) Save() (string, error) {
-	if err := s.validateHelpers(); err != nil {
+	if err := s.ValidateEdit(); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(app.ConfigDir, 0755); err != nil {

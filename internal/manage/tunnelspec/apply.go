@@ -23,7 +23,7 @@ func Apply(s Spec) error { return ApplyReviewed(s, "") }
 
 // ApplyReviewed also refuses to overwrite a configuration changed since review.
 func ApplyReviewed(s Spec, revision string) error {
-	if err := s.validateHelpers(); err != nil {
+	if err := s.ValidateEdit(); err != nil {
 		return err
 	}
 	return applyWith(s.Name, []byte(s.Render()), "tunnel edit", revision, func() error {
@@ -86,6 +86,9 @@ func applyWith(name string, body []byte, note, revision string, prepare func() e
 func prepareEditResources(name string, body []byte) error {
 	var cfg config.Config
 	if _, err := toml.Decode(string(body), &cfg); err != nil {
+		return err
+	}
+	if err := cfg.Client.ValidateWSMuxSessionLimit(); err != nil {
 		return err
 	}
 	s := cfg.Server
