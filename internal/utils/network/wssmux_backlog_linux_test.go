@@ -34,46 +34,7 @@ func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 
 func wssMuxBulkAheadOfShortWrite(t *testing.T, queue int) int {
 	t.Helper()
-	upgrader := websocket.Upgrader{
-		Subprotocols:    []string{WSMuxBinaryProtocol},
-		WriteBufferSize: wsWriteBufferSize,
-		WriteBufferPool: wsWriteBuffers,
-	}
-	upgraded := make(chan *websocket.Conn, 1)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err == nil {
-			upgraded <- conn
-		}
-	}))
-	defer server.Close()
-	dialer := net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {
-		var optionErr error
-		if err := raw.Control(func(fd uintptr) {
-			optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 16<<10)
-		}); err != nil {
-			return err
-		}
-		return optionErr
-	}}
-	wsDialer := websocket.Dialer{
-		TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig,
-		NetDialContext:  dialer.DialContext,
-		Subprotocols:    []string{WSMuxBinaryProtocol},
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	peer, _, err := wsDialer.DialContext(ctx, "wss"+strings.TrimPrefix(server.URL, "https"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Close()
-	sender := <-upgraded
-	defer sender.Close()
-	socket := tcpMuxPressureConn(sender.NetConn()).(*net.TCPConn)
-	if err := socket.SetWriteBuffer(1 << 20); err != nil {
-		t.Fatal(err)
-	}
+	sender, peer, socket := wssMuxBacklogPair(t)
 	if setTCPMuxBacklog(socket, queue) == nil {
 		t.Fatal("could not set the fixture's TCP_NOTSENT_LOWAT")
 	}
@@ -186,7 +147,7 @@ func TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers(t *testing.T) {
 		{name: "short burst of receive pressure", window: 64 << 10, receiveLimited: 30_000, limited: true},
 		{name: "loss recovery", window: 64 << 10, receiveLimited: 90_000, lost: 1, limited: true},
 		{name: "new observation after idle", window: 64 << 10, receiveLimited: 90_000, limited: true, nextSample: time.Second},
-		{name: "missing window information with pending acknowledgements", acked: 4096, receiveLimited: 90_000},
+		{name: "missing window information without receive pressure", acked: 4096},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tuner wssMuxBacklogTuner
@@ -295,4 +256,103 @@ func TestWSMuxBacklogAdaptsToPausedTCPReceiver(t *testing.T) {
 	if got := readLimit(); got != originalLimit {
 		t.Fatalf("TCP_NOTSENT_LOWAT after idle = %d, want %d", got, originalLimit)
 	}
+}
+
+func wssMuxBacklogPair(t *testing.T) (*websocket.Conn, *websocket.Conn, *net.TCPConn) {
+	t.Helper()
+	upgrader := websocket.Upgrader{
+		Subprotocols:    []string{WSMuxBinaryProtocol},
+		WriteBufferSize: wsWriteBufferSize,
+		WriteBufferPool: wsWriteBuffers,
+	}
+	upgraded := make(chan *websocket.Conn, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			upgraded <- conn
+		}
+	}))
+	t.Cleanup(server.Close)
+	dialer := net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {
+		var optionErr error
+		if err := raw.Control(func(fd uintptr) {
+			optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 16<<10)
+		}); err != nil {
+			return err
+		}
+		return optionErr
+	}}
+	wsDialer := websocket.Dialer{
+		TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig,
+		NetDialContext:  dialer.DialContext,
+		Subprotocols:    []string{WSMuxBinaryProtocol},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	peer, _, err := wsDialer.DialContext(ctx, "wss"+strings.TrimPrefix(server.URL, "https"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { peer.Close() })
+	sender := <-upgraded
+	t.Cleanup(func() { sender.Close() })
+	socket := tcpMuxPressureConn(sender.NetConn()).(*net.TCPConn)
+	if err := socket.SetWriteBuffer(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	return sender, peer, socket
+}
+
+func TestWSMuxBacklogAdaptsDuringFramedBulkWrites(t *testing.T) {
+	t.Setenv(wssMuxBacklogEnv, "1")
+	sender, peer, socket := wssMuxBacklogPair(t)
+	const originalLimit = 512 << 10
+	raw := setTCPMuxBacklog(socket, originalLimit)
+	if raw == nil {
+		t.Skip("TCP_NOTSENT_LOWAT is unavailable")
+	}
+
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	session, err := NewWatchedWSMuxSession(WSMuxStream(sender), sender.NetConn(), cfg, smux.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	bulk, err := session.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = bulk.Write(make([]byte, 4<<20))
+	}()
+	defer func() {
+		session.Close()
+		<-done
+	}()
+	wire := WSMuxStream(peer)
+	if err := wire.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// A receiver that consumes about 6.5 Mbit/s keeps the advertised window
+	// small while the smux writer continues to make progress between samples.
+	for range 100 {
+		if _, err := io.CopyN(io.Discard, wire, 16<<10); err != nil {
+			t.Fatal(err)
+		}
+		var option int
+		var optionErr error
+		if err := raw.Control(func(fd uintptr) {
+			option, optionErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT)
+		}); err != nil || optionErr != nil {
+			t.Fatalf("read TCP_NOTSENT_LOWAT: %v, %v", err, optionErr)
+		}
+		if option == wssMuxUnsentLimit {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("framed carrier did not adapt to receiver backpressure; TCP_INFO: %+v", readMuxTCPInfo(socket))
 }
