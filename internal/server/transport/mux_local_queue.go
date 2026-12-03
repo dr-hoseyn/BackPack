@@ -230,14 +230,15 @@ func (q *muxLocalQueue) notify() {
 // Preserve the shared channel's readiness order among healthy carriers. Quiet
 // long-lived streams are not evidence that a TCP socket is busy; ranking their
 // count changed healthy scheduling and regressed fresh-user latency in controls.
-// Prefer quiet carriers and spread established bulk streams when socket
-// pressure is too low to distinguish the carriers.
+// TCP send pressure only observes one direction. Allow a quiet carrier with a
+// small send queue to beat a carrier carrying bulk in either direction.
 // A configured class gets first choice of its own healthy carriers. Ordinary
 // work can use an ordinary carrier with recent bulk before borrowing the
 // interactive one. Return nil if the class needs an unrestricted search.
 func (q *muxLocalQueue) chooseReadyCarrier(preferred *bool) *muxQueueWaiter {
+	const recentBulkPenalty = 3
 	var next, draining *muxQueueWaiter
-	var bestPressure, bestRecent int
+	var bestScore, bestPressure, bestRecent int
 	var bestBulkStreams int32
 	for waiter := q.head; waiter != nil; waiter = waiter.next {
 		if waiter.isClosed() || (preferred != nil && waiter.interactive != *preferred) {
@@ -263,16 +264,17 @@ func (q *muxLocalQueue) chooseReadyCarrier(preferred *bool) *muxQueueWaiter {
 			}
 			recent = 1
 		}
-		var bulkStreams int32
-		if pressure == 0 {
-			bulkStreams = waiter.bulkStreams.Load()
-			if recent == 0 && bulkStreams == 0 {
-				return waiter
-			}
+		bulkStreams := waiter.bulkStreams.Load()
+		if pressure == 0 && recent == 0 && bulkStreams == 0 {
+			return waiter
 		}
-		if next == nil || pressure < bestPressure || (pressure == bestPressure &&
-			(recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))) {
-			next, bestPressure, bestRecent, bestBulkStreams = waiter, pressure, recent, bulkStreams
+		score := pressure
+		if recent != 0 || bulkStreams > 0 {
+			score += recentBulkPenalty
+		}
+		if next == nil || score < bestScore || (score == bestScore && (pressure < bestPressure ||
+			(pressure == bestPressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
+			next, bestScore, bestPressure, bestRecent, bestBulkStreams = waiter, score, pressure, recent, bulkStreams
 		}
 	}
 	if next == nil {

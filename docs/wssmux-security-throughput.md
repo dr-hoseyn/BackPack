@@ -236,12 +236,13 @@ retransmission-timeout retry count feeds the existing stall detector.
 When at least 32 KiB is waiting in the Linux send queue, WSS Mux uses
 pressure buckets of at most 10 ms so moderate queue delay can steer new
 streams away from busy carriers on a high-RTT path.
-At equal pressure, recent bulk activity breaks ties. The number of open bulk
-streams also breaks ties when carriers report no pressure. A relay counts as
-one bulk stream after carrying 256 KiB in either
-direction. The count expires one second after the last such block or when the
-relay ends. This guides new admissions
-once traffic is observable. A carrier with available slots can still serve
+The scheduler also applies a bounded penalty for recent bulk in either
+direction, since the local kernel can only report its own send queue.
+With otherwise equal scores, it prefers lower send pressure, then less
+recent bulk activity and fewer active bulk streams. A relay counts as one
+bulk stream after carrying 256 KiB in either direction. The count expires
+one second after the last such block or when the relay ends.
+A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP
 socket. Loss can still block delivery within an affected TCP connection.

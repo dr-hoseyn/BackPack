@@ -69,7 +69,7 @@ func BenchmarkWSMuxCongestedCarrierSelection(b *testing.B) {
 func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 	q := newBalancedMuxLocalQueue(1)
 	const count = 4
-	levels := [...]int{0, 1, 8, 64}
+	levels := [...]int{0, 1, 3, 64}
 	type signal struct {
 		pressure int
 		bulk     bool
@@ -89,7 +89,14 @@ func TestWSMuxBulkTiebreakerMatchesFullRanking(t *testing.T) {
 		best := 0
 		for i := 1; i < count; i++ {
 			a, b := signals[i], signals[best]
-			if a.pressure < b.pressure || (a.pressure == b.pressure && b.bulk && !a.bulk) {
+			aScore, bScore := a.pressure, b.pressure
+			if a.bulk {
+				aScore += 3
+			}
+			if b.bulk {
+				bScore += 3
+			}
+			if aScore < bScore || (aScore == bScore && a.pressure < b.pressure) {
 				best = i
 			}
 		}
@@ -117,7 +124,7 @@ func TestWSMuxQuietUsersDoNotDisplaceAnOlderHealthyWaiter(t *testing.T) {
 	}
 }
 
-func TestWSMuxSteersNewUsersAroundRecentBulkWithEqualPressure(t *testing.T) {
+func TestWSMuxSteersNewUsersAroundRecentBulk(t *testing.T) {
 	q := newBalancedMuxLocalQueue(1)
 	busy, quiet := wsMuxWaiter(1, nil), wsMuxWaiter(50, nil)
 	busy.bulk = func() bool { return true }
@@ -130,12 +137,20 @@ func TestWSMuxSteersNewUsersAroundRecentBulkWithEqualPressure(t *testing.T) {
 	q.push(LocalTCPConn{timeCreated: 2}, nil)
 	takeScheduledWSMux(t, q, busy, 2)
 
-	// A real send backlog still matters more than activity.
+	// A small send queue can still leave this carrier the better choice for
+	// the reply, which otherwise shares the busy carrier's bulk traffic.
 	quiet.pressure = func() int { return 1 }
-	q.wait(quiet)
 	q.wait(busy)
+	q.wait(quiet)
 	q.push(LocalTCPConn{timeCreated: 3}, nil)
-	takeScheduledWSMux(t, q, busy, 3)
+	takeScheduledWSMux(t, q, quiet, 3)
+
+	// A large send backlog still matters more than activity.
+	quiet.pressure = func() int { return 8 }
+	q.wait(busy)
+	q.wait(quiet)
+	q.push(LocalTCPConn{timeCreated: 4}, nil)
+	takeScheduledWSMux(t, q, busy, 4)
 }
 
 func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
@@ -160,8 +175,7 @@ func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
 	q.push(LocalTCPConn{timeCreated: 3}, nil)
 	takeScheduledWSMux(t, q, crowded, 3)
 
-	// With equal non-zero pressure, preserve readiness after the existing
-	// recent-frame preference.
+	// Equal nonzero pressure also leaves room for the bulk-count comparison.
 	crowded.bulkStreams.Store(3)
 	crowded.pressure = func() int { return 8 }
 	sibling.pressure = crowded.pressure
@@ -169,7 +183,7 @@ func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
 	q.wait(crowded)
 	q.wait(sibling)
 	q.push(LocalTCPConn{timeCreated: 4}, nil)
-	takeScheduledWSMux(t, q, crowded, 4)
+	takeScheduledWSMux(t, q, sibling, 4)
 }
 
 func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
