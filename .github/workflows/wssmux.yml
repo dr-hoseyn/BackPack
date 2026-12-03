@@ -6,47 +6,21 @@ permissions:
   contents: read
 
 jobs:
-  healthy-throughput:
-    name: 700 Mbit capacity with the feature switched on and off
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      GOMAXPROCS: '4'
-      BP_RESOURCE_BENCHMARK: '1'
-      BP_WSSMUX_THROUGHPUT: '1'
-      BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-      BP_RESOURCE_ROUNDS: '64'
-      BP_RESOURCE_TARGET_MBPS: '720'
-      BP_RESOURCE_MIN_MBPS: '700'
+  socket-checks:
+    name: Linux socket and framed stream on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 5bad4aaf91208aa0c18c9deafd6a624c3fc3f442
+          ref: 43d3fa07e439df1acd82a25b67f252d565ba387a
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
       - run: |
-          set -euo pipefail
-          mkdir results
-          ulimit -n 16384
-          go test -c -o "$RUNNER_TEMP/wssmux" ./internal/e2e
-          failed=0
-          for pair in 1 2 3; do
-            order="candidate baseline"
-            if (( pair % 2 == 0 )); then order="baseline candidate"; fi
-            for kind in $order; do
-              tuning=0
-              if [[ "$kind" == candidate ]]; then tuning=1; fi
-              env BP_WSSMUX_LIMIT_TCP_BACKLOG="$tuning" "$RUNNER_TEMP/wssmux" \
-                -test.run '^TestWSMuxResourceProfile$' -test.v -test.timeout 2m \
-                | tee "results/$pair-$kind.log" || failed=1
-            done
-          done
-          exit "$failed"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pr130-enabled-capacity
-          path: results/
-          retention-days: 14
+          uname -r
+          go test -race ./internal/utils/network             -run '^TestWSMuxBacklogShortEchoDuringConstrainedBulk$'             -v -count=10 -timeout 3m
