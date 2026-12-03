@@ -345,7 +345,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				}
 			}
 			// A bounded server reserves capacity before accepting the HTTP
-			// upgrade. The pool watcher owns the reservation after enqueue.
+			// upgrade. A successfully started session releases the reservation
+			// after closing its wire.
 			var release func()
 			handedOff := false
 			if slots := g.admissionSlots; slots != nil && strings.HasPrefix(r.URL.Path, "/tunnel") {
@@ -403,7 +404,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				if s.config.Mode == config.WSSMUX {
 					carrier = conn.NetConn()
 				}
-				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client)
+				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
 					if confirm != nil {
@@ -412,6 +413,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					conn.Close()
 					return
 				}
+				handedOff = true
 				var traceCarrier net.Conn
 				if s.tracePort != 0 {
 					traceCarrier = conn.NetConn()
@@ -428,10 +430,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
 						traceCarrier: traceCarrier,
-						release:      release,
 					})
 				})
-				handedOff = accepted
 				if confirm != nil {
 					if err := confirm(accepted); err != nil {
 						session.Close()

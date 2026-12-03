@@ -601,7 +601,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	if c.config.Mode == config.WSSMUX {
 		carrier = tunnelConn.NetConn()
 	}
-	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server)
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, nil)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
