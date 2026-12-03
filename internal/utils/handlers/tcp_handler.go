@@ -109,7 +109,11 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	var buf relayCopyBuffer
 	if budget != nil {
 		buf = newMuxRelayCopyBuffer(budget)
-		buf.mux.tcp, _ = from.(*net.TCPConn)
+		// Tracing and pacing keep their place on the I/O path. Use the
+		// underlying connection only to identify a TCP read that can be probed.
+		if _, ok := relayConn(from).(*net.TCPConn); ok {
+			buf.mux.tcp = from
+		}
 	} else {
 		buf = newRelayCopyBuffer()
 	}

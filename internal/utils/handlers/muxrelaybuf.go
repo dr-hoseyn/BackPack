@@ -92,7 +92,7 @@ func muxRelayMemoryPressure(now time.Time) bool {
 
 type muxRelayCopyState struct {
 	budget     *MuxRelayBufferBudget
-	tcp        *net.TCPConn
+	tcp        net.Conn // relay endpoint backed by a TCP socket
 	probe      time.Time
 	lastWrite  time.Time
 	retryAfter time.Time
