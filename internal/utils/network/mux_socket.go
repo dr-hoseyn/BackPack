@@ -13,20 +13,24 @@ import (
 // reports those errors to stream operations but leaves CloseChan open until
 // its keepalive closes the session. An idle pool worker waits on CloseChan.
 func NewWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*smux.Session, error) {
-	return newWatchedMuxSession(conn, cfg, start, nil)
+	return newWatchedMuxSession(conn, cfg, start, nil, nil)
 }
 
 // NewWatchedWSMuxSession optionally tunes the TCP queue of the WSSMux data
 // carrier underneath the wire connection's TLS and WebSocket framing.
-func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*smux.Session, error) {
-	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier))
+func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), writes ...*MuxWriteProgress) (*smux.Session, error) {
+	var progress *MuxWriteProgress
+	if len(writes) != 0 {
+		progress = writes[0]
+	}
+	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier), progress)
 }
 
-func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time)) (*smux.Session, error) {
+func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time), progress *MuxWriteProgress) (*smux.Session, error) {
 	if cfg == nil {
 		cfg = smux.DefaultConfig()
 	}
-	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune}
+	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune, progress: progress}
 	var wire net.Conn = socket
 	if writer, ok := conn.(muxVectorWriter); ok {
 		wire = &muxVectorSocket{muxSocket: socket, writer: writer}
@@ -51,8 +55,9 @@ type muxSocket struct {
 	net.Conn
 	timeout     time.Duration
 	tuneBacklog func(time.Time) // accessed only by the smux sender
-	deadline    time.Time       // only smux's sender accesses this
-	mu          sync.Mutex      // used only during registration or after an I/O failure
+	progress    *MuxWriteProgress
+	deadline    time.Time  // only smux's sender accesses this
+	mu          sync.Mutex // used only during registration or after an I/O failure
 	session     *smux.Session
 	failed      bool
 }
@@ -98,12 +103,15 @@ func (c *muxSocket) Write(p []byte) (int, error) {
 		return c.result(0, err)
 	}
 	n, err := c.Conn.Write(p)
-	return c.writeResult(n, len(p), err)
+	return c.writeResult(n, len(p), err, p)
 }
 
-func (c *muxSocket) writeResult(n, want int, err error) (int, error) {
+func (c *muxSocket) writeResult(n, want int, err error, header []byte) (int, error) {
 	if err == nil && n != want {
 		err = io.ErrShortWrite
+	}
+	if err == nil {
+		c.progress.wrote(header, n)
 	}
 	return c.result(n, err)
 }
@@ -126,12 +134,15 @@ type muxVectorSocket struct {
 }
 
 func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if err := c.prepareWrite(); err != nil {
 		return c.result(0, err)
 	}
 	want := muxVectorBytes(p)
 	n, err := c.writer.WriteBuffers(p)
-	return c.writeResult(n, want, err)
+	return c.writeResult(n, want, err, p[0])
 }
 
 // Only a concrete TCP socket takes this path. Passing TLS or WebSocket
@@ -144,6 +155,9 @@ type muxTCPSocket struct {
 }
 
 func (c *muxTCPSocket) WriteBuffers(p [][]byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if err := c.prepareWrite(); err != nil {
 		return c.result(0, err)
 	}
@@ -155,5 +169,5 @@ func (c *muxTCPSocket) WriteBuffers(p [][]byte) (int, error) {
 	n, err := c.buffers.WriteTo(c.tcp)
 	clear(saved)
 	c.buffers = saved[:0]
-	return c.writeResult(int(n), want, err)
+	return c.writeResult(int(n), want, err, p[0])
 }

@@ -404,7 +404,11 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				if s.config.Mode == config.WSSMUX {
 					carrier = conn.NetConn()
 				}
-				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client)
+				var muxProgress *network.MuxWriteProgress
+				if s.config.HalfClose > 0 {
+					muxProgress = new(network.MuxWriteProgress)
+				}
+				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, muxProgress)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
 					if confirm != nil {
@@ -425,6 +429,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
+						muxProgress:  muxProgress,
 						pressure:     network.WSMuxPressure(conn.NetConn()),
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
@@ -501,6 +506,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
+			loop.muxProgress = session.muxProgress
 			loop.bulk = session.bulk
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier

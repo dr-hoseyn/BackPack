@@ -52,7 +52,8 @@ type relayCopyBuffer struct {
 	// guard, when set, bounds how long a half-closed relay may stall before
 	// both ends are closed. It is nil unless the opt-in half-close timeout is
 	// configured, so the ordinary path is unchanged.
-	guard *halfCloseGuard
+	guard      *halfCloseGuard
+	writeLimit int
 }
 
 func newRelayCopyBuffer() relayCopyBuffer {

@@ -217,12 +217,12 @@ growing pile of `FIN_WAIT2`/half-open sockets on the kharej side and steadily
 rising TCP memory, relieved only by the periodic restart.
 
 `half_close_timeout` (seconds) bounds it. Once one direction has half-closed,
-the relay is given this long to complete another write. The relay uses smaller
-writes when the timeout is enabled so a slow receiver can make progress
-without draining a full relay buffer at once. Each completed write starts a
-new idle window. If that window elapses, both ends are closed. It is off by
-default (`0`), preserving the previous wait-forever behaviour, and applies to
-the WS Mux / WSS Mux relay path. Set it a little above the longest legitimate
+each outgoing smux data frame or completed write to the local TCP socket
+starts a new idle window. Local TCP writes use smaller chunks when the timeout
+is enabled so a slow receiver can make progress without draining a full
+relay buffer at once. If the idle window elapses, both ends are closed. It is
+off by default (`0`), preserving the previous wait-forever behaviour, and
+applies to the WS Mux / WSS Mux relay path. Set it a little above the longest legitimate
 idle gap you expect on a half-open stream (for example `90`, matching the
 default keepalive period) on deployments that see the half-open pile-up.
 

@@ -16,12 +16,14 @@ import (
 	"github.com/backpack/backpack/internal/traffic"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/handlers"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 // The owner travels through the queue with the session. Looking up the seat
 // after dequeue can bind a previous client's session to its replacement.
 type pooledMuxSession struct {
 	*smux.Session
+	muxProgress  *network.MuxWriteProgress
 	owner        context.Context
 	idleFloor    int
 	localIdle    bool
@@ -121,7 +123,8 @@ type muxSession struct {
 	interactive   bool
 	relayFrame    int           // WSSMux send frame size; zero for other carriers
 	halfClose     time.Duration // opt-in half-closed relay stall timeout; 0 = off
-	tracePort     int           // optional loopback WSSMux admission trace
+	muxProgress   *network.MuxWriteProgress
+	tracePort     int // optional loopback WSSMux admission trace
 
 	limits       *limiter
 	log          *logrus.Logger
@@ -413,7 +416,7 @@ func (m muxSession) run(session *smux.Session) {
 				}
 				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
-					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose})
+					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose, MuxProgress: m.muxProgress})
 				if tracked != nil {
 					tracked.release()
 				}

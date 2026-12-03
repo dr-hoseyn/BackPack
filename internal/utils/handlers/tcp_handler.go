@@ -29,6 +29,8 @@ type RelayReadFrames struct {
 	// kernel has buffered for it until a full restart. Successful writes
 	// reset the idle window.
 	HalfClose time.Duration
+	// MuxProgress reports frames sent inside a still-in-progress smux Write.
+	MuxProgress *network.MuxWriteProgress
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
@@ -64,6 +66,16 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 			expireHalfClosedRelay(from, to)
 		}}
 		defer guard.stop()
+		if sizes.MuxProgress != nil {
+			for _, end := range []net.Conn{from, to} {
+				if stream, ok := relayConn(end).(*smux.Stream); ok {
+					guard.muxWriter = end
+					unwatch := sizes.MuxProgress.Watch(stream.ID(), guard.progress)
+					defer unwatch()
+					break
+				}
+			}
+		}
 	}
 	go func() {
 		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget, guard)
@@ -134,6 +146,12 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	}
 	buf.frameSize = frameSize
 	buf.guard = guard
+	if guard != nil && to != guard.muxWriter {
+		// Limit calls whose individual writes are our only source of progress,
+		// including a call already in flight when the FIN arrives. Mux frame
+		// notifications let the observed stream keep its normal frame size.
+		buf.writeLimit = halfCloseWriteSize
+	}
 	if copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer) {
 		buf.release()
 	} else if budget != nil {
@@ -184,7 +202,7 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		// bug anybody has seen, and it stays latent only for as long as nobody
 		// puts a different reader here.
 		if r > 0 {
-			if !writeAll(from, to, buf[:r], logger, buffer.guard) {
+			if !writeAll(from, to, buf[:r], logger, buffer.guard, buffer.writeLimit) {
 				return false
 			}
 		}
@@ -208,16 +226,12 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 
 // writeAll puts one read's worth of bytes on the far side, reporting false when
 // the pair has been closed and the caller should stop.
-func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, guard *halfCloseGuard) bool {
+func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, guard *halfCloseGuard, limit int) bool {
 	totalWritten := 0
 	for totalWritten < len(data) {
 		chunk := data[totalWritten:]
-		if guard != nil && len(chunk) > halfCloseWriteSize {
-			// A smux Write can send some frames and then wait on flow control
-			// for the rest. Bound each call so a slow reader can make visible
-			// progress without needing to drain an entire large relay buffer.
-			// This also bounds a write already in flight when the FIN arrives.
-			chunk = chunk[:halfCloseWriteSize]
+		if limit > 0 && len(chunk) > limit {
+			chunk = chunk[:limit]
 		}
 		w, err := to.Write(chunk)
 		if err != nil {

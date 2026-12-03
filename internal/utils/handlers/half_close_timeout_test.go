@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
+	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/sirupsen/logrus"
 	"github.com/xtaci/smux"
 )
@@ -145,7 +146,7 @@ func TestHalfCloseTimeoutKeepsActiveRelayAlive(t *testing.T) {
 	userPeer.Close()
 }
 
-func newHalfCloseMuxPair(t *testing.T, recvWindow int) (*smux.Session, *smux.Session, *smux.Stream, *smux.Stream) {
+func newHalfCloseMuxPair(t *testing.T, recvWindow int, progress ...*network.MuxWriteProgress) (*smux.Session, *smux.Session, *smux.Stream, *smux.Stream) {
 	t.Helper()
 	left, right := net.Pipe()
 	cfg := smux.DefaultConfig()
@@ -157,7 +158,7 @@ func newHalfCloseMuxPair(t *testing.T, recvWindow int) (*smux.Session, *smux.Ses
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Close() })
-	server, err := smux.Server(right, cfg)
+	server, err := network.NewWatchedWSMuxSession(right, nil, cfg, smux.Server, progress...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,8 +245,11 @@ func TestHalfCloseTimeoutSurvivesWSSMuxBufferShrink(t *testing.T) {
 }
 
 func TestHalfCloseTimeoutAllowsProgressUnderMuxFlowControl(t *testing.T) {
-	_, _, remote, local := newHalfCloseMuxPair(t, 4096)
-	peer, _ := startHalfCloseMuxRelay(t, local, RelayReadFrames{HalfClose: time.Second})
+	var progress network.MuxWriteProgress
+	_, _, remote, local := newHalfCloseMuxPair(t, 1024, &progress)
+	peer, _ := startHalfCloseMuxRelay(t, local, RelayReadFrames{
+		HalfClose: 700 * time.Millisecond, MuxProgress: &progress,
+	})
 	primeHalfCloseMuxWindow(t, remote, peer)
 	halfCloseMuxRequest(t, remote, peer)
 
@@ -254,11 +258,11 @@ func TestHalfCloseTimeoutAllowsProgressUnderMuxFlowControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := make([]byte, len(payload))
-	for off := 0; off < len(reply); off += 2048 {
+	for off := 0; off < len(reply); off += 512 {
 		if off > 0 {
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(150 * time.Millisecond)
 		}
-		if n, err := io.ReadFull(remote, reply[off:off+2048]); err != nil {
+		if n, err := io.ReadFull(remote, reply[off:off+512]); err != nil {
 			t.Fatalf("relay delivered %d of %d bytes: %v", off+n, len(reply), err)
 		}
 	}

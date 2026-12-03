@@ -602,7 +602,11 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	if c.config.Mode == config.WSSMUX {
 		carrier = tunnelConn.NetConn()
 	}
-	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server)
+	var muxProgress *network.MuxWriteProgress
+	if c.config.HalfClose > 0 {
+		muxProgress = new(network.MuxWriteProgress)
+	}
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, muxProgress)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
@@ -611,6 +615,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	established = true
 	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, carrier)()
 	backend := c.backend()
+	backend.muxProgress = muxProgress
 	if backend.relayFrame > 0 {
 		backend.relayBudget = new(handlers.MuxRelayBufferBudget)
 	}

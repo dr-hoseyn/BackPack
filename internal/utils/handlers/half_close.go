@@ -13,8 +13,9 @@ const halfCloseWriteSize = 4 << 10
 // halfCloseGuard starts only after directional EOF has been propagated.
 // A separate timer leaves the adaptive buffer's TCP read probe independent.
 type halfCloseGuard struct {
-	idle   time.Duration
-	onIdle func()
+	idle      time.Duration
+	onIdle    func()
+	muxWriter net.Conn // frame completions are observable for this destination
 
 	mu           sync.Mutex
 	timer        *time.Timer
