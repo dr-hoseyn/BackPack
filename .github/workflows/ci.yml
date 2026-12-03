@@ -9,6 +9,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      performance:
+        description: Run the sustained soak and performance suite alongside CI
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,13 +23,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fast:
+    uses: ./.github/workflows/test-fast.yml
+
+  performance:
+    if: github.event_name == 'workflow_dispatch' && inputs.performance
+    uses: ./.github/workflows/test-performance.yml
+
   proxy-networking:
     name: Proxy cancellation and TCP socket tuning
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -46,8 +58,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -77,8 +89,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -94,8 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -109,8 +121,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -149,8 +161,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -167,8 +179,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -200,8 +212,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -219,15 +231,16 @@ jobs:
   # independently. A matrix failure must fail this gate, never cancel coverage.
   test:
     name: Build and test
-    needs: [test-suites, reverse-xdi]
+    needs: [fast, test-suites, reverse-xdi]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every regression suite
         env:
+          FAST_RESULT: ${{ needs.fast.result }}
           RESULT: ${{ needs.test-suites.result }}
           XDI_RESULT: ${{ needs.reverse-xdi.result }}
-        run: test "$RESULT" = success && test "$XDI_RESULT" = success
+        run: test "$FAST_RESULT" = success && test "$RESULT" = success && test "$XDI_RESULT" = success
 
   test-suites:
     name: Regression (${{ matrix.mode }})
@@ -238,9 +251,9 @@ jobs:
       matrix:
         mode: [test, race, coverage]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -266,121 +279,51 @@ jobs:
           echo "BP_SINGBOX_BINARY=$RUNNER_TEMP/sing-box-1.14.2-linux-amd64/sing-box" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sing-box-1.14.2-linux-amd64" >> "$GITHUB_ENV"
 
-      - name: Verify formatting
-        if: matrix.mode == 'test'
-        run: |
-          unformatted="$(gofmt -l . || true)"
-          if [ -n "$unformatted" ]; then
-            echo "These files are not gofmt'd:"
-            echo "$unformatted"
-            exit 1
-          fi
+      - name: Run ${{ matrix.mode }}
+        run: make test-${{ matrix.mode }}
 
-      - name: Vet
-        if: matrix.mode == 'test'
-        run: go vet ./...
-
-      - name: Test
-        if: matrix.mode == 'test'
-        # The e2e tests bind loopback ports and wait on real handshakes, so
-        # they need more than the default 10 minute budget on a shared runner.
-        run: go test ./... -skip '^TestThePacketPathStaysWithinBudget$' -timeout 20m
-
-      - name: Measure packet-path budgets without competing test packages
-        if: matrix.mode == 'test'
-        # Keep the original timing and allocation ceilings. Concurrent e2e
-        # packages on the same runner otherwise distort the wall-clock sample.
-        run: go test ./internal/tunnel/l3 -run '^TestThePacketPathStaysWithinBudget$' -count=1 -v -timeout 2m
-
-      - name: Test with the race detector
-        if: matrix.mode == 'race'
-        # Enforced. The transports are heavily concurrent and a data race there
-        # corrupts traffic rather than crashing loudly, so this must stay clean.
-        run: go test ./... -race -timeout 20m
-
-      - name: Coverage
-        if: matrix.mode == 'coverage'
-        # Measured with -coverpkg, which is the only way this number means
-        # anything here.
-        #
-        # Without it `go test` credits a package only for the lines its *own*
-        # tests reach. The two transport packages are driven almost entirely by
-        # the end-to-end suite in internal/e2e — ten transports, establish,
-        # restart, loss, soak — and none of that counted. They reported 13% and
-        # 18% while actually being covered at 68%, and a number that wrong is
-        # worse than no number: it argues for writing tests where they are not
-        # needed and hides the places they are.
-        #
-        # The floor only ever goes up. If this fails, look at what stopped being
-        # exercised before lowering it.
-        run: |
-          go test ./... -coverpkg=./... -coverprofile=coverage.out -timeout 20m
-          total="$(go tool cover -func=coverage.out | tail -1 | grep -oE '[0-9.]+')"
-          echo "total coverage: ${total}%"
-          floor=50
-          awk -v t="$total" -v f="$floor" 'BEGIN {
-            if (t+0 < f+0) {
-              printf "coverage %.1f%% is below the floor of %d%%\n", t, f
-              exit 1
-            }
-          }'
-
-      - name: Per-package coverage floors
-        if: matrix.mode == 'coverage'
-        # A whole-project number hides a package falling off a cliff while
-        # another one rises. These are the packages where a drop means something
-        # specific, each with the reason it is on the list.
-        #
-        # Floors sit just under what each package measures today, so they are a
-        # ratchet rather than a target. If one fails, find out what stopped
-        # being exercised before lowering it — that is the entire point of the
-        # mechanism, and lowering it silently is how a coverage gate becomes
-        # decoration.
-        run: |
-          set -eu
-          check() {
-            pkg="$1"; floor="$2"; why="$3"
-            got="$(go tool cover -func=coverage.out \
-                    | grep "^github.com/backpack/backpack/$pkg/" \
-                    | awk '{gsub(/%/,"",$3); s+=$3; n++} END {if (n) printf "%.1f", s/n; else print "0"}')"
-            echo "  $pkg: ${got}% (floor ${floor}%) — $why"
-            awk -v g="$got" -v f="$floor" -v p="$pkg" 'BEGIN {
-              if (g+0 < f+0) { printf "%s fell below its floor\n", p; exit 1 }
-            }'
-          }
-          check internal/tunnel/l3      60 "the layer-3 data path"
-          check internal/tunnel/chain   80 "transport fallback: a wrong decision here takes a tunnel down"
-          check internal/control        50 "the fleet and the job runner"
-          check internal/cli            60 "the scriptable surface; scripts depend on its exit codes"
-          check internal/node           40 "the fleet RPC and the staged rollout"
-          check internal/metrics        60 "what every other component reads to decide anything"
-          check internal/menu           25 "the screens an operator actually meets this product through"
-          check internal/server/transport 85 "the Iran side of every reverse transport: lifecycle, forwarder, control loop"
-          check internal/client/transport 83 "the kharej side of every reverse transport"
-          check internal/controlwire    95 "the control channel's wire, shared by both ends"
-          check internal/utils/acceptloop 90 "accept backoff and the pre-authentication gate (ADR 0004)"
-          check internal/manage/tunnelspec 70 "a tunnel's configuration: render, load, apply with revert"
-          check internal/manage/host    60 "this machine's addresses, ports and certificates"
-          check internal/manage/health  40 "tunnel health, the watchdog and the Health Check"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: success() || failure()
+        with:
+          name: regression-${{ matrix.mode }}-results
+          path: dist/test-results
+          retention-days: 7
 
   managed:
     name: Managed HTTPS carriers
+    needs: managed-suites
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULT: ${{ needs.managed-suites.result }}
+        run: test "$RESULT" = success
+
+  managed-suites:
+    name: Managed HTTPS carriers (${{ matrix.family }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [ipv4, ipv6]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
       - name: Install the verified pinned helpers
         run: sudo env "PATH=$PATH" BP_BUILD_FROM_SOURCE=1 BP_HELPERS=naive,xray bash ./install.sh
       - name: Authenticate REALITY cover fallback and exercise the real reverse carriers
+        if: matrix.family == 'ipv4'
         env:
           BP_CONNTEST_HELPERS: '1'
         run: go test ./internal/manage -run '^(TestRealityCoverSelectionAuthenticatesWithThePinnedHelper|TestAConnectionTestOverLoopbackPassesEveryReverseTransport)$' -race -count=1 -v -timeout 8m
 
       - name: Authenticate the managed HTTPS carriers over IPv6
+        if: matrix.family == 'ipv6'
         env:
           BP_CONNTEST_HELPERS: '1'
           BP_CONNTEST_HOST: '::1'
@@ -388,21 +331,39 @@ jobs:
 
   conntest-ipv6:
     name: Connection Test over an IPv6-only path
+    needs: conntest-paths
+    if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - env:
+          RESULT: ${{ needs.conntest-paths.result }}
+        run: test "$RESULT" = success
+
+  conntest-paths:
+    name: Connection Test paths (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ipv6-path, recovery, ipv4-paths]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
+      - name: Set datagram socket limits
+        run: sudo sysctl -w net.core.rmem_max=268435456 net.core.wmem_max=268435456
       - name: Selection, fallback, sequencing and cancellation regressions
+        if: matrix.suite == 'recovery'
         run: |
           go test ./internal/manage ./internal/utils/network -race -count=1 -v -timeout 6m \
             -run '^(TestConnectionTest|TestAnUnreachablePath|TestIPv6|TestBothFamilies|TestUnjoinedFamilies|TestStoppingASuite|TestStoppingBetweenPaths|TestBackgroundProbes)'
       - name: IPv6-only native, PCK, SNI, xDi and MASQUE data paths; PMTU and spoof exclusions
+        if: matrix.suite == 'ipv6-path'
         run: |
-          # Honor the socket sizes requested by the datagram test configs.
-          sudo sysctl -w net.core.rmem_max=268435456 net.core.wmem_max=268435456
           sudo env PATH="$PATH" GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" \
             go test ./internal/manage -run '^TestTheTestSettingsFitOnePacketAndCarryNoToken$' -count=1 -v -timeout 1m
           sudo env PATH="$PATH" GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" BP_L3_LIVE=1 \
@@ -411,15 +372,18 @@ jobs:
             go test ./internal/manage -run '^TestTheConnectionTestAcrossAnIPv6OnlyPath$' -count=1 -v -timeout 10m
 
       - name: Repeat four-stream KCP upload and download on the clean IPv6 path
+        if: matrix.suite == 'recovery'
         run: |
           sudo env PATH="$PATH" GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" BP_L3_LIVE=1 \
             go test ./internal/manage -run '^TestTheKCPConnectionTestAcrossAnIPv6OnlyPath$' -count=3 -v -timeout 4m
 
+      - name: Build the engine for live path fixtures
+        if: matrix.suite != 'ipv6-path'
+        run: go build -o "$RUNNER_TEMP/backpack-live" .
       - name: IPv6 raw carriers survive listener restart and packet loss
-        if: success() || failure()
+        if: matrix.suite == 'recovery' && (success() || failure())
         run: |
-          set -eu
-          go build -o "$RUNNER_TEMP/backpack-ipv6" .
+          set -euo pipefail
           for carrier in pck sni xdi; do
             for scenario in restart loss; do
               extra=()
@@ -427,18 +391,18 @@ jobs:
                 restart) extra+=(RESTART=1) ;;
                 loss) extra+=("NETEM=delay 20ms loss 1%") ;;
               esac
-              sudo env IPV6=1 BIN="$RUNNER_TEMP/backpack-ipv6" W="$RUNNER_TEMP/v6-$carrier-$scenario" "${extra[@]}" \
+              sudo env IPV6=1 BIN="$RUNNER_TEMP/backpack-live" W="$RUNNER_TEMP/v6-$carrier-$scenario" "${extra[@]}" \
                 timeout -k 5s 6m unshare --net --mount --fork -- \
                 bash internal/e2e/testdata/l3live.sh "$carrier" 1 | tee "$RUNNER_TEMP/v6-$carrier-$scenario.out"
               grep -q '^RESULT OK' "$RUNNER_TEMP/v6-$carrier-$scenario.out"
             done
           done
       - name: MASQUE Connection Test on IPv4 with verified temporary trust
-        if: success() || failure()
+        if: matrix.suite == 'ipv4-paths' && (success() || failure())
         run: |
-          set -eu
+          set -euo pipefail
           go test -c -o "$RUNNER_TEMP/conntest-ipv4.test" ./internal/manage
-          sudo env BIN="$RUNNER_TEMP/backpack-ipv6" TESTBIN="$RUNNER_TEMP/conntest-ipv4.test" \
+          sudo env BIN="$RUNNER_TEMP/backpack-live" TESTBIN="$RUNNER_TEMP/conntest-ipv4.test" \
             W="$RUNNER_TEMP/masque-ct-ipv4" SOAK=3 ONLY=direct/masque \
             timeout -k 5s 6m unshare --net --mount --fork -- \
             bash internal/manage/testdata/conntestlive.sh | tee "$RUNNER_TEMP/masque-ct-ipv4.out"
@@ -451,10 +415,10 @@ jobs:
           PY
 
       - name: Direct SNI candidates and recommendation on IPv4
-        if: success() || failure()
+        if: matrix.suite == 'ipv4-paths' && (success() || failure())
         run: |
-          set -eu
-          sudo env BIN="$RUNNER_TEMP/backpack-ipv6" TESTBIN="$RUNNER_TEMP/conntest-ipv4.test" \
+          set -euo pipefail
+          sudo env BIN="$RUNNER_TEMP/backpack-live" TESTBIN="$RUNNER_TEMP/conntest-ipv4.test" \
             W="$RUNNER_TEMP/sni-ct-ipv4" SOAK=3 ONLY=direct/sni \
             timeout -k 5s 6m unshare --net --mount --fork -- \
             bash internal/manage/testdata/conntestlive.sh | tee "$RUNNER_TEMP/sni-ct-ipv4.out"
@@ -473,111 +437,47 @@ jobs:
   audit:
     name: Vulnerabilities and static analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: Known vulnerabilities
-        # govulncheck reports only what this code actually *reaches*, which is
-        # what makes it worth failing on: a CVE in a dependency nothing calls is
-        # noise, and one on a path the panel serves HTTP over is not.
-        #
-        # It is the reason the toolchain moved from 1.26.0 to 1.26.6. That scan
-        # found 24 reachable vulnerabilities in the standard library — net/http,
-        # crypto/tls, crypto/x509, html/template, net/url — every one of them in
-        # code this product runs, and every one already fixed upstream. Nothing
-        # else in the repository was going to notice.
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-
-      - name: Static analysis
-        # go vet catches a narrow, high-confidence set. staticcheck catches the
-        # next band out: values written and never read, an error checked against
-        # the wrong thing, a loop that cannot run, a comparison that is always
-        # true. None of those fail a build and all of them have been real bugs
-        # in code that compiled.
-        run: |
-          go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+      - name: Static analysis and reachable vulnerability scan
+        run: make test-audit
 
   fuzz:
     name: Fuzz the parsers
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: Fuzz
-        # Short runs, every push.
-        #
-        # This is not here to find deep bugs — an hour per target would, and
-        # that belongs in a nightly. It is here so the targets keep compiling
-        # and keep passing their seeds, because a fuzz target that has quietly
-        # stopped building is worth exactly nothing and nothing else notices.
-        #
-        # These parsers read what the network puts in front of the machine: a
-        # packet socket sees every frame on the interface, and the setup link is
-        # pasted in by a person from wherever it arrived. Both of the bugs found
-        # when these were written were found in the first minute.
-        run: |
-          set -eux
-          go test ./internal/tunnel/l3/        -run=X -fuzz=FuzzParseHeader        -fuzztime=30s
-          go test ./internal/tunnel/l3/        -run=X -fuzz=FuzzParseReplyPayload  -fuzztime=30s
-          go test ./internal/utils/network/    -run=X -fuzz=FuzzParsePckFrame      -fuzztime=30s
-          go test ./internal/utils/network/    -run=X -fuzz=FuzzDecodeXdiPayload   -fuzztime=30s
-          go test ./internal/utils/network/    -run=X -fuzz=FuzzParseTCPFlags      -fuzztime=20s
-          go test ./internal/utils/network/    -run=X -fuzz=FuzzParseSpoofProfile  -fuzztime=20s
-          go test ./internal/manage/           -run=X -fuzz=FuzzDecodeShareLink    -fuzztime=30s
-          go test ./internal/manage/           -run=X -fuzz=FuzzShareLinkRoundTrip -fuzztime=30s
-
-      - name: Report a crasher
+      - name: Smoke-test each fuzz target
+        run: make test-fuzz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
-        # A failing input is written into testdata/fuzz and is the most valuable
-        # artifact this job can produce: it is a regression seed that will be
-        # checked on every run once it is committed.
-        run: |
-          echo "A fuzz target failed. The input that did it:"
-          find . -path '*/testdata/fuzz/*' -type f -print -exec cat {} \;
-
-  soak:
-    name: Sustained run
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Two minutes of steady traffic, watching for a leak
-        # The rest of the suite proves correctness over seconds. Both leaks this
-        # project has had — pooled slots bleeding on a pairing timeout, and a
-        # sixty-second timer per forwarded UDP packet — are invisible at that
-        # timescale and were found by reading the code months later.
-        #
-        # The pass condition is a trend rather than a number: goroutine counts
-        # wobble with scheduling and the heap saws between collections, so a
-        # threshold on any single reading would fail on runner noise.
-        env:
-          BACKPACK_SOAK_SECONDS: "120"
-        run: go test ./internal/e2e/ -run TestASustainedRunDoesNotLeak -count=1 -v -timeout 10m
+          name: fuzz-inputs
+          path: '**/testdata/fuzz/**'
+          retention-days: 14
 
   compat:
     name: Wire compatibility with the previous release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Tags, not just the tip: the previous release is found with
       # `git describe`, and a shallow clone has no tags to describe against.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -615,10 +515,11 @@ jobs:
   build:
     name: Cross-build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -645,10 +546,10 @@ jobs:
             exit 1
           fi
 
-      - name: Build both architectures
+      - name: Build all supported Linux architectures
         run: make release
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-assets
           path: |

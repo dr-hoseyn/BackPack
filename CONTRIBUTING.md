@@ -17,22 +17,32 @@ before you write anything:
 
 You keep the copyright on what you write. There is no CLA.
 
-## The bar
+## Testing
 
-CI enforces all of this, so run it before you push — `make check` runs the
-first five in one go:
+Use Linux with the Go version in `go.mod`, Bash, GNU Make and Python 3.
+Only use a disposable Linux environment for integration fixtures that touch
+`/etc/backpack` or create network namespaces.
 
-```
-gofmt -l .                      # must print nothing
-go vet ./...
-go test ./...
-go test ./... -race             # enforced; the transports are concurrent
-go run honnef.co/go/tools/cmd/staticcheck@latest ./...
-go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-```
+- `make test-fast` checks formatting, the module cache, vet, executable
+  compilation and short tests for every package outside the dedicated E2E suite.
+- `make test-audit` runs pinned Staticcheck and govulncheck. The vulnerability
+  database is fetched at scan time.
+- `make test-test`, `make test-race` and `make test-coverage` run the full project.
+  `make check` runs these together with the fast checks and audit.
+- `make test-fuzz` runs bounded fuzz sessions. Run `FUZZ_TIME=30s make test-fuzz`
+  for the scheduled CI budgets.
+- `make test-bench` records five samples per benchmark and an L3 CPU and memory
+  profile. `make test-soak` runs 120 seconds of loopback connection churn and
+  reports resource trends, payload throughput and latency percentiles.
 
-Coverage is measured with `-coverpkg` and has a floor that only goes up. If it
-drops, find out what stopped being exercised before lowering it.
+`bash tools/testing/check.sh <tier>` runs the same commands without Make.
+Reports go to `dist/test-results`. Set `TEST_OUTPUT_DIR` to choose another path.
+Coverage includes statements reached across package boundaries via
+`-coverpkg=./...`. The coverage report lists statement coverage by package and
+retains the established function-mean gates.
+
+See [the testing guide](docs/testing.md) for the workflow, Linux fixtures and
+benchmark comparison procedure.
 
 ## How this codebase is written, and why it will look unusual
 

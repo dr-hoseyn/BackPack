@@ -1,0 +1,60 @@
+name: Test performance and stability
+
+on:
+  schedule:
+    - cron: '41 3 * * 1'
+  push:
+    tags: ['v*-rc*']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stability:
+    name: Sustained connection churn and deep fuzzing
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run 120-second resource soak
+        run: make test-soak
+      - name: Fuzz parsers for 30 seconds per target
+        if: success() || failure()
+        run: FUZZ_TIME=30s make test-fuzz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: success() || failure()
+        with:
+          name: stability-results
+          path: |
+            dist/test-results/soak.jsonl
+            **/testdata/fuzz/**
+          retention-days: 14
+
+  benchmarks:
+    name: Sample hot paths and profile L3
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Benchmark and profile
+        run: make test-bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: success() || failure()
+        with:
+          name: benchmark-results
+          path: dist/test-results
+          retention-days: 30

@@ -82,7 +82,8 @@ func startEchoBackend(t *testing.T, spliceEcho ...bool) *echoBackend {
 	}
 	b := &echoBackend{addr: l.Addr().String(), listener: l}
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
+	var workers sync.WaitGroup
+	workers.Go(func() {
 		var backoff acceptloop.Backoff
 		for {
 			conn, err := l.Accept()
@@ -96,8 +97,11 @@ func startEchoBackend(t *testing.T, spliceEcho ...bool) *echoBackend {
 				continue
 			}
 			backoff.OK()
-			go func(c net.Conn) {
+			workers.Go(func() {
+				c := conn
 				defer c.Close()
+				stopClose := context.AfterFunc(ctx, func() { c.Close() })
+				defer stopClose()
 				// A generic application reads then writes its response. Letting
 				// io.Copy specialize the same TCP socket into a Linux splice
 				// echo reproduced bulk stalls even through standard-library-only
@@ -107,11 +111,49 @@ func startEchoBackend(t *testing.T, spliceEcho ...bool) *echoBackend {
 				} else {
 					io.Copy(struct{ io.Writer }{c}, struct{ io.Reader }{c})
 				}
-			}(conn)
+			})
 		}
-	}()
-	t.Cleanup(func() { cancel(); l.Close() })
+	})
+	t.Cleanup(func() {
+		cancel()
+		l.Close()
+		workers.Wait()
+	})
 	return b
+}
+
+func TestEchoFixtureClosesAnAcceptedConnection(t *testing.T) {
+	var conn net.Conn
+	t.Cleanup(func() {
+		if conn != nil {
+			conn.Close()
+		}
+	})
+	t.Run("fixture", func(t *testing.T) {
+		backend := startEchoBackend(t)
+		c, err := net.DialTimeout("tcp", backend.addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn = c
+		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write([]byte{7}); err != nil {
+			t.Fatal(err)
+		}
+		var payload [1]byte
+		if _, err := io.ReadFull(conn, payload[:]); err != nil || payload[0] != 7 {
+			t.Fatalf("echo: payload=%v err=%v", payload, err)
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	var payload [1]byte
+	if n, err := conn.Read(payload[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("fixture cleanup left the connection open: read %d bytes: %v", n, err)
+	}
 }
 
 // tunnel is a running server/client pair plus the port users connect to.
@@ -159,28 +201,7 @@ func startTunnel(t *testing.T, transport string, backend *echoBackend, opts tunn
 	}
 	cliCfg := baseClientConfig(transport, remote, token, opts.FallbackAddrs)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-
-	srv := server.NewServer(srvCfg, ctx)
-	wg.Add(1)
-	go func() { defer wg.Done(); srv.Start() }()
-
-	// The client is started after the server so its first dial has something to
-	// reach; the client retries anyway, this just keeps the logs quiet.
-	time.Sleep(300 * time.Millisecond)
-
-	cli := client.NewClient(cliCfg, ctx)
-	wg.Add(1)
-	go func() { defer wg.Done(); cli.Start() }()
-
-	tun := &tunnel{
-		Entry:      fmt.Sprintf("127.0.0.1:%d", entryPort),
-		TunnelPort: tunnelPort,
-		cancel:     cancel,
-		wg:         &wg,
-	}
-	t.Cleanup(tun.Stop)
+	tun := runPair(t, srvCfg, cliCfg, entryPort, tunnelPort)
 
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatalf("%s tunnel never carried traffic: %v", transport, err)
@@ -197,26 +218,7 @@ func startTunnelVia(t *testing.T, transport string, backend *echoBackend,
 	srvCfg := baseServerConfig(transport, tunnelPort, entryPort, backend.addr, token)
 	cliCfg := baseClientConfig(transport, clientRemote, token, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-
-	srv := server.NewServer(srvCfg, ctx)
-	wg.Add(1)
-	go func() { defer wg.Done(); srv.Start() }()
-
-	time.Sleep(300 * time.Millisecond)
-
-	cli := client.NewClient(cliCfg, ctx)
-	wg.Add(1)
-	go func() { defer wg.Done(); cli.Start() }()
-
-	tun := &tunnel{
-		Entry:      fmt.Sprintf("127.0.0.1:%d", entryPort),
-		TunnelPort: tunnelPort,
-		cancel:     cancel,
-		wg:         &wg,
-	}
-	t.Cleanup(tun.Stop)
+	tun := runPair(t, srvCfg, cliCfg, entryPort, tunnelPort)
 
 	// A degraded path needs longer to establish than a clean one.
 	if err := tun.waitReady(45 * time.Second); err != nil {

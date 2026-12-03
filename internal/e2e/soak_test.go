@@ -1,11 +1,15 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,25 +67,36 @@ func TestASustainedRunDoesNotLeak(t *testing.T) {
 
 	stop := make(chan struct{})
 	var round, failed atomic.Int64
-	// A few concurrent callers, each opening and closing a connection per
-	// round. That is the browser shape: thirty short connections to load one
-	// page, not one long download.
-	for i := 0; i < 4; i++ {
-		go func() {
-			payload := make([]byte, 4096)
+	var measuring atomic.Bool
+	const callers = 4
+	var workers sync.WaitGroup
+	var latencies [callers][]time.Duration
+	for i := range callers {
+		workers.Go(func() {
+			payload := bytes.Repeat([]byte{byte(i + 1)}, 4096)
+			var successes int
 			for {
 				select {
 				case <-stop:
 					return
 				default:
 				}
+				start := time.Now()
+				record := measuring.Load()
 				if err := oneShortConnection(tun.Entry, payload); err != nil {
 					failed.Add(1)
-				} else {
-					round.Add(1)
+					continue
+				}
+				round.Add(1)
+				if record {
+					successes++
+					// Sample each worker at a fixed interval with a bounded buffer.
+					if successes%32 == 1 && len(latencies[i]) < 4096 {
+						latencies[i] = append(latencies[i], time.Since(start))
+					}
 				}
 			}
-		}()
+		})
 	}
 
 	total := time.Duration(seconds) * time.Second
@@ -91,23 +106,47 @@ func TestASustainedRunDoesNotLeak(t *testing.T) {
 	warmup := total / 4
 	t.Logf("soaking for %s (%s of it warm-up)", total, warmup)
 	time.Sleep(warmup)
+	startRounds := round.Load()
+	measureStart := time.Now()
+	measuring.Store(true)
 
 	var samples []sample
-	deadline := time.Now().Add(total - warmup)
+	var memory runtime.MemStats
+	var peakHeap uint64
+	deadline := measureStart.Add(total - warmup)
 	for time.Now().Before(deadline) {
 		samples = append(samples, takeSample())
+		runtime.ReadMemStats(&memory)
+		peakHeap = max(peakHeap, memory.HeapAlloc)
 		time.Sleep(time.Second)
 	}
+	measuredRounds := round.Load() - startRounds
+	measurement := time.Since(measureStart)
 	close(stop)
+	workers.Wait()
 
 	if len(samples) < 12 {
 		t.Fatalf("only %d samples; give it longer", len(samples))
 	}
-	if round.Load() == 0 {
+	if measuredRounds == 0 {
 		t.Fatalf("no connection completed in %s (%d failed); the soak measured an idle tunnel",
-			total, failed.Load())
+			measurement, failed.Load())
 	}
-	t.Logf("%d round trips, %d failed", round.Load(), failed.Load())
+	t.Logf("%d round trips, %d failed (includes warm-up)", round.Load(), failed.Load())
+	t.Logf("steady-state throughput: %.2f MiB/s echo payload, peak live heap: %.2f MiB",
+		float64(measuredRounds*4096)/(1<<20)/measurement.Seconds(), float64(peakHeap)/(1<<20))
+	var durations []time.Duration
+	for _, samples := range latencies {
+		durations = append(durations, samples...)
+	}
+	if len(durations) > 0 {
+		slices.Sort(durations)
+		percentile := func(percent int) time.Duration {
+			return durations[(len(durations)*percent+99)/100-1]
+		}
+		t.Logf("loopback connection+echo latency (%d samples): p50=%s p95=%s p99=%s",
+			len(durations), percentile(50), percentile(95), percentile(99))
+	}
 
 	// A trend, not an absolute number. Goroutine counts wobble with scheduling
 	// and the heap saws between collections, so a threshold on any single
@@ -194,6 +233,11 @@ func oneShortConnection(addr string, payload []byte) error {
 		return err
 	}
 	got := make([]byte, len(payload))
-	_, err = readFull(c, got)
-	return err
+	if _, err := io.ReadFull(c, got); err != nil {
+		return err
+	}
+	if !bytes.Equal(got, payload) {
+		return fmt.Errorf("echo payload changed")
+	}
+	return nil
 }

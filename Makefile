@@ -108,15 +108,12 @@ uninstall:
 run: build
 	sudo ./$(BIN)
 
-# check runs what CI runs, before a push: formatting, vet, staticcheck, the
-# tests, and the tests again under the race detector. staticcheck is skipped
-# with a note when it is not installed.
-check:
-	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "not gofmt'd:"; echo "$$unformatted"; exit 1; fi
-	go vet ./...
-	@if command -v staticcheck >/dev/null 2>&1; then staticcheck ./...; else echo "staticcheck not installed: go install honnef.co/go/tools/cmd/staticcheck@latest"; fi
-	go test ./... -timeout 20m
-	go test ./... -race -timeout 20m
+# The same entry points run locally and in GitHub Actions.
+TEST_TIERS := fast test race coverage audit fuzz bench soak
+TEST_TARGETS := $(addprefix test-,$(TEST_TIERS))
 
-clean:
-	rm -f $(BIN)
+.PHONY: $(TEST_TARGETS)
+$(TEST_TARGETS): test-%:
+	bash tools/testing/check.sh $*
+
+check: test-fast test-test test-race test-coverage test-audit
