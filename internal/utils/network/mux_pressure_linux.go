@@ -10,11 +10,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LimitWSMuxBacklog keeps bulk writes in smux's per-stream scheduler when the
-// carrier is backlogged. Leave about one maximum frame of unsent TCP data so
-// the next ready stream can be sent without draining a large bulk queue first.
+const wssMuxUnsentLimit = 256 << 10
+
+// LimitWSMuxBacklog applies earlier backpressure to the smux writer. Leave
+// room for several frames so bulk transfers can keep TCP fed between writes.
 func LimitWSMuxBacklog(conn net.Conn) {
-	setTCPMuxBacklog(tcpMuxPressureConn(conn), 64<<10)
+	setTCPMuxBacklog(tcpMuxPressureConn(conn), wssMuxUnsentLimit)
 }
 
 // Bound bytes waiting to enter TCP, while leaving the congestion window and
