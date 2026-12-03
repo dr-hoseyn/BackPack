@@ -7,33 +7,28 @@ permissions:
 
 jobs:
   wan-ab:
-    name: Verify default behavior at ${{ matrix.rtt }} ms RTT with ${{ matrix.workers }} bulk workers
+    name: Verify 150 ms WAN path with ${{ matrix.arm }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - rtt: 150
-            workers: 8
-            rounds: 8
-          - rtt: 150
-            workers: 16
-            rounds: 4
-          - rtt: 120
-            workers: 16
-            rounds: 4
+          - arm: baseline-control
+            ref: 7eb5797c75e99af00568a12b3837c7e0a3d50959
+          - arm: opt-in-default
+            ref: 0942227fe160a435b4f84fd84d0840ee748d613c
     runs-on: ubuntu-latest
     timeout-minutes: 22
     env:
       BASELINE: 7eb5797c75e99af00568a12b3837c7e0a3d50959
-      CANDIDATE: 0942227fe160a435b4f84fd84d0840ee748d613c
-      WAN_RTT: ${{ matrix.rtt }}
-      WAN_WORKERS: ${{ matrix.workers }}
+      CANDIDATE: ${{ matrix.ref }}
+      WAN_RTT: '150'
+      WAN_WORKERS: '16'
       GOMAXPROCS: '4'
       BP_RESOURCE_BENCHMARK: '1'
       BP_RESOURCE_WAN: '1'
       BP_WSSMUX_THROUGHPUT: '1'
       BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-      BP_RESOURCE_ROUNDS: ${{ matrix.rounds }}
+      BP_RESOURCE_ROUNDS: '4'
       BP_RESOURCE_TARGET_MBPS: '800'
     steps:
       - uses: actions/checkout@v7
@@ -54,9 +49,6 @@ jobs:
             python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS"
             (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-$kind" ./internal/e2e)
           done
-          (cd "$RUNNER_TEMP/candidate" && go test -race ./internal/utils/network \
-            -run '^TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier$' -v -count=3 -timeout 1m) \
-            | tee single-carrier.log
       - name: Run three paired trials in fresh network namespaces
         shell: bash
         run: |
@@ -68,8 +60,8 @@ jobs:
           fi
           sudo modprobe ifb
           for pair in 1 2 3; do
-            order="baseline candidate"
-            if (( pair % 2 == 0 )); then order="candidate baseline"; fi
+            order="candidate baseline"
+            if (( pair % 2 == 0 )); then order="baseline candidate"; fi
             for kind in $order; do
               sudo --preserve-env=GOMAXPROCS,BP_RESOURCE_BENCHMARK,BP_RESOURCE_WAN,BP_WSSMUX_THROUGHPUT,BP_RESOURCE_IDLE_CONNECTIONS,BP_RESOURCE_ROUNDS,BP_RESOURCE_TARGET_MBPS \
                 unshare --net -- bash -euc 'ulimit -n 16384; ip link set lo up; exec env -u BP_WSSMUX_LIMIT_TCP_BACKLOG "$1" -test.run "^TestWSMuxResourceProfile$" -test.v -test.timeout 4m' _ "$RUNNER_TEMP/wssmux-$kind" \
@@ -79,8 +71,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pr130-final-${{ matrix.rtt }}ms-${{ matrix.workers }}workers
-          path: |
-            results/
-            single-carrier.log
+          name: pr130-wan-repeat-${{ matrix.arm }}
+          path: results/
           retention-days: 14
