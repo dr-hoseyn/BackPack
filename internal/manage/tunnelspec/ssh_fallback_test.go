@@ -20,6 +20,7 @@ func TestSSHCarrierPrerequisitesAreCheckedBeforeSettingsApply(t *testing.T) {
 	loopback.BindAddr = "[::1]:443"
 	withoutSSH := server
 	withoutSSH.FallbackTransports = []string{"wssmux"}
+	withoutSSH.Token = "test-private-token"
 
 	for _, tt := range []struct {
 		name string
