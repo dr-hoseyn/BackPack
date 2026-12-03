@@ -91,14 +91,17 @@ without TLS keys; a TLS terminator can inspect them.
 
 ## Stream scheduling on a shared carrier
 
-smux sends queued data frames in round-robin order across ready streams. On
-Linux, both ends of a reverse WSSMux data carrier use a 256 KiB
-`TCP_NOTSENT_LOWAT` threshold. This applies backpressure to the mux writer
-earlier, so an interactive write has less bulk data ahead of it in the
-local TCP queue. The threshold leaves room for several frames to keep
-bulk transfers moving between writes. TCP still uses its congestion
-window and socket buffer to keep data in flight. A frame already being written or a TCP
-retransmission can still delay every stream on the same connection.
+smux sends queued data frames in round-robin order across ready streams.
+Reverse WSSMux uses the system TCP queue settings by default.
+
+On Linux, set `BP_WSSMUX_LIMIT_TCP_BACKLOG=1` in a peer's process environment
+to try a 256 KiB `TCP_NOTSENT_LOWAT` threshold for that peer's new data
+carriers. Earlier backpressure can reduce the bulk data a short write waits
+behind on the same carrier. Test p99 and verified goodput with concurrent
+bulk traffic before enabling it in production. In WAN trials with sixteen
+bulk workers, the threshold reduced goodput and could increase fresh-user
+p99. An in-progress frame or TCP retransmission can still delay streams on
+a shared connection.
 
 ## A bounded 600 Mbit/s starting profile
 

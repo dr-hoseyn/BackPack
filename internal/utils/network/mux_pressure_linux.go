@@ -4,17 +4,23 @@ package network
 
 import (
 	"net"
+	"os"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-const wssMuxUnsentLimit = 256 << 10
+const (
+	wssMuxBacklogEnv  = "BP_WSSMUX_LIMIT_TCP_BACKLOG"
+	wssMuxUnsentLimit = 256 << 10
+)
 
-// LimitWSMuxBacklog applies earlier backpressure to the smux writer. Leave
-// room for several frames so bulk transfers can keep TCP fed between writes.
+// LimitWSMuxBacklog enables the experimental send-queue threshold when requested.
 func LimitWSMuxBacklog(conn net.Conn) {
+	if os.Getenv(wssMuxBacklogEnv) != "1" {
+		return
+	}
 	setTCPMuxBacklog(tcpMuxPressureConn(conn), wssMuxUnsentLimit)
 }
 
