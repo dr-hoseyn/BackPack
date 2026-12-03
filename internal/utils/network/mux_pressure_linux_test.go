@@ -121,12 +121,16 @@ func TestWSMuxPressureDetectsOutstandingFastRetransmissionWithoutBacklog(t *test
 		{Unacked: 4, Lost: 1},
 		{Unacked: 4, Retrans: 1},
 	} {
-		if pressure, queued := wsMuxPressureFromInfo(&info); pressure == 0 || !queued {
-			t.Fatalf("socket in fast recovery appeared healthy: pressure %d, queued %t", pressure, queued)
+		if pressure, queued := wsMuxPressureFromInfo(&info); pressure != 1 || queued {
+			t.Fatalf("fast recovery should be a weak signal: pressure %d, queued %t", pressure, queued)
 		}
 		if pressure, _ := tcpMuxPressureFromInfo(&info); pressure != 0 {
 			t.Fatalf("TCP Forward changed its queue estimate: %d", pressure)
 		}
+	}
+	backlog := unix.TCPInfo{Unacked: 4, Lost: 1, Notsent_bytes: 100_000, Delivery_rate: 1_000_000}
+	if pressure, queued := wsMuxPressureFromInfo(&backlog); pressure != tcpMuxQueuePressure(&backlog) || !queued {
+		t.Fatalf("fast recovery displaced the measured backlog: pressure %d, queued %t", pressure, queued)
 	}
 	recovered := unix.TCPInfo{Unacked: 4, Total_retrans: 20}
 	if pressure, queued := wsMuxPressureFromInfo(&recovered); pressure != 0 || queued {

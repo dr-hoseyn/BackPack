@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -179,6 +180,36 @@ func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
 	if got := active.Load(); got != 0 {
 		t.Fatalf("finished stream retained bulk load: %d", got)
 	}
+}
+
+func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var active atomic.Int32
+		stream := wssMuxBulkStream{active: &active}
+		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		time.Sleep(wssMuxBulkIdleTime / 2)
+		stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes)
+		time.Sleep(wssMuxBulkIdleTime/2 + time.Millisecond)
+		synctest.Wait()
+		if got := active.Load(); got != 1 {
+			t.Fatalf("ongoing bulk stream lost its count: %d", got)
+		}
+		time.Sleep(wssMuxBulkIdleTime)
+		synctest.Wait()
+		if got := active.Load(); got != 0 {
+			t.Fatalf("quiet stream retained its bulk count: %d", got)
+		}
+		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		if got := active.Load(); got != 1 {
+			t.Fatalf("resumed transfer did not regain its count: %d", got)
+		}
+		stream.release()
+		time.Sleep(wssMuxBulkIdleTime)
+		synctest.Wait()
+		if got := active.Load(); got != 0 {
+			t.Fatalf("release and expiry both decremented the count: %d", got)
+		}
+	})
 }
 
 func TestWSMuxReadinessOrderSurvivesIdleChecksAndDepartures(t *testing.T) {

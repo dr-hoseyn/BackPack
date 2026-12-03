@@ -125,13 +125,15 @@ func newTCPMuxPressureReader(conn net.Conn) func() (int, bool) {
 }
 
 func wsMuxPressureFromInfo(info *unix.TCPInfo) (int, bool) {
+	pressure, queued := tcpMuxPressureFromInfo(info)
 	// TCP_INFO's retransmits field counts RTOs. Fast recovery from loss can
 	// leave frames waiting for an earlier in-flight segment with no RTO or
-	// unsent bytes. Lost and Retrans describe outstanding segments.
+	// unsent bytes. Treat that as a weak signal: when there is measured
+	// queueing, preserve its magnitude for comparison with other carriers.
 	if info != nil && info.Unacked > 0 && (info.Lost > 0 || info.Retrans > 0) {
-		return 64, true
+		pressure = max(pressure, 1)
 	}
-	return tcpMuxPressureFromInfo(info)
+	return pressure, queued
 }
 
 func sampleMuxTCP(conn net.Conn) MuxTCPSnapshot {

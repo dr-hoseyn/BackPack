@@ -230,11 +230,12 @@ entry and reports whether TCP connected before an echo failed. For a first
 reply breakdown, use the existing admission trace described above.
 
 New WSS Mux streams prefer ready carriers with lower send pressure. Linux
-also uses outstanding TCP loss and retransmissions to detect a stalled carrier
-before an RTO or a buildup of unsent payload. At equal pressure, recent bulk
+also uses outstanding TCP loss and retransmissions as a small penalty when
+there is no measured queue delay. At equal pressure, recent bulk
 activity and the number of open bulk streams break ties before readiness
 order. A relay counts as one bulk stream after carrying 256 KiB in either
-direction, and releases its count when it ends. This guides new admissions
+direction. The count expires one second after the last such block or when the
+relay ends. This guides new admissions
 once traffic is observable. A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP

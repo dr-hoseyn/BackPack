@@ -2,22 +2,28 @@ package transport
 
 import (
 	"net"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/xtaci/smux"
 )
 
-const wssMuxBulkStreamBytes = 256 << 10
+const (
+	wssMuxBulkStreamBytes = 256 << 10
+	wssMuxBulkIdleTime    = time.Second
+)
 
-// wssMuxBulkStream counts an established stream after either relay direction
-// has carried enough payload to identify a bulk transfer. Each direction has
-// one caller and the relay joins both before releasing the count.
+// wssMuxBulkStream counts recent bulk relays. Each direction has one caller
+// and the relay joins both directions before releasing the count.
 type wssMuxBulkStream struct {
 	*smux.Stream
 	active       *atomic.Int32
-	counted      atomic.Bool
 	readBytes    int
 	writtenBytes int
+	mu           sync.Mutex
+	lastBulk     time.Time
+	expiry       *time.Timer
 }
 
 func (s *wssMuxBulkStream) UnderlyingConn() net.Conn { return s.Stream }
@@ -35,17 +41,40 @@ func (s *wssMuxBulkStream) Write(p []byte) (int, error) {
 }
 
 func (s *wssMuxBulkStream) observe(total *int, n int) {
-	if *total >= wssMuxBulkStreamBytes {
+	*total += n
+	if *total < wssMuxBulkStreamBytes {
 		return
 	}
-	*total = min(*total+n, wssMuxBulkStreamBytes)
-	if *total == wssMuxBulkStreamBytes && s.counted.CompareAndSwap(false, true) {
+	*total %= wssMuxBulkStreamBytes
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastBulk = time.Now()
+	if s.expiry == nil {
 		s.active.Add(1)
+		s.expiry = time.AfterFunc(wssMuxBulkIdleTime, s.expire)
 	}
 }
 
+func (s *wssMuxBulkStream) expire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expiry == nil {
+		return // relay already released its count
+	}
+	if remaining := wssMuxBulkIdleTime - time.Since(s.lastBulk); remaining > 0 {
+		s.expiry.Reset(remaining)
+		return
+	}
+	s.expiry = nil
+	s.active.Add(-1)
+}
+
 func (s *wssMuxBulkStream) release() {
-	if s.counted.Load() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expiry != nil {
+		s.expiry.Stop()
+		s.expiry = nil
 		s.active.Add(-1)
 	}
 }
