@@ -7,23 +7,33 @@ permissions:
 
 jobs:
   wan-ab:
-    name: Compare ${{ matrix.lowat }} KiB at 150 ms RTT
+    name: Compare exact revisions at ${{ matrix.rtt }} ms RTT with ${{ matrix.workers }} bulk workers
     strategy:
       fail-fast: false
       matrix:
-        lowat: [128, 192, 256, 384]
+        include:
+          - rtt: 150
+            workers: 8
+            rounds: 8
+          - rtt: 150
+            workers: 16
+            rounds: 4
+          - rtt: 120
+            workers: 16
+            rounds: 4
     runs-on: ubuntu-latest
     timeout-minutes: 22
     env:
-      LOWAT_KIB: ${{ matrix.lowat }}
       BASELINE: 7eb5797c75e99af00568a12b3837c7e0a3d50959
-      CANDIDATE: a7ba459ef46dfb4ef36cdd84c82e7cbab7e1ee51
+      CANDIDATE: 7a317e14cf09ae287ed782d80c73046aecf93ff2
+      WAN_RTT: ${{ matrix.rtt }}
+      WAN_WORKERS: ${{ matrix.workers }}
       GOMAXPROCS: '4'
       BP_RESOURCE_BENCHMARK: '1'
       BP_RESOURCE_WAN: '1'
       BP_WSSMUX_THROUGHPUT: '1'
       BP_RESOURCE_IDLE_CONNECTIONS: '1000'
-      BP_RESOURCE_ROUNDS: '8'
+      BP_RESOURCE_ROUNDS: ${{ matrix.rounds }}
       BP_RESOURCE_TARGET_MBPS: '800'
     steps:
       - uses: actions/checkout@v7
@@ -41,12 +51,7 @@ jobs:
             ref=${kind^^}
             path="$RUNNER_TEMP/$kind"
             git worktree add --detach "$path" "${!ref}"
-            python3 .github/scripts/pr130-wan-fixture.py "$path"
-            if [[ "$kind" == candidate ]]; then
-              sed -i "s/), 64<<10)/), ${LOWAT_KIB}<<10)/" "$path/internal/utils/network/mux_pressure_linux.go"
-              sed -i "s/64<<10, true/${LOWAT_KIB}<<10, true/; s/limited >= baseline\/2/limited >= baseline/" "$path/internal/utils/network/wssmux_backlog_linux_test.go"
-              grep -F "setTCPMuxBacklog(tcpMuxPressureConn(conn), ${LOWAT_KIB}<<10)" "$path/internal/utils/network/mux_pressure_linux.go"
-            fi
+            python3 .github/scripts/pr130-wan-fixture.py "$path" "$WAN_RTT" "$WAN_WORKERS"
             (cd "$path" && go test -c -o "$RUNNER_TEMP/wssmux-$kind" ./internal/e2e)
           done
           (cd "$RUNNER_TEMP/candidate" && go test -race ./internal/utils/network \
@@ -74,7 +79,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pr130-lowat-${{ matrix.lowat }}
+          name: pr130-final-${{ matrix.rtt }}ms-${{ matrix.workers }}workers
           path: |
             results/
             single-carrier.log

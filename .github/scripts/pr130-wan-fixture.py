@@ -122,6 +122,9 @@ text = text[:text.index("func setupWSMuxNetem")] + """func setupWSMuxNetem(t *te
     }
 }
 """
+rtt, workers = map(int, sys.argv[2:])
+text = replace_once(text, '"75ms"', f'"{rtt // 2}ms"')
+text = replace_once(text, "const workers = 8", f"const workers = {workers}")
 resource.write_text(text, encoding="utf-8")
 text = capacity.read_text(encoding="utf-8")
 capacity.write_text(
