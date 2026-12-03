@@ -36,16 +36,20 @@ type wssMuxCPU struct {
 	seconds float64
 }
 
-func (c *wssMuxCPU) busy(ctx context.Context) bool {
+func (c *wssMuxCPU) hasHeadroom(ctx context.Context) bool {
 	self := process.Process{Pid: int32(os.Getpid())}
 	times, err := self.TimesWithContext(ctx)
 	if err != nil {
+		*c = wssMuxCPU{}
 		return false
 	}
-	now, seconds := time.Now(), times.User+times.System
+	return c.sample(time.Now(), times.User+times.System)
+}
+
+func (c *wssMuxCPU) sample(now time.Time, seconds float64) bool {
 	elapsed := now.Sub(c.at).Seconds()
 	used := seconds - c.seconds
 	valid := !c.at.IsZero() && elapsed > 0
 	c.at, c.seconds = now, seconds
-	return valid && used >= 0.85*elapsed*float64(runtime.GOMAXPROCS(0))
+	return valid && used >= 0 && used < 0.85*elapsed*float64(runtime.GOMAXPROCS(0))
 }

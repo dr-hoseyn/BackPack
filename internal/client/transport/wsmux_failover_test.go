@@ -624,7 +624,7 @@ func TestWSSMuxRouteBackoffGrowsByFailedProbeAndResetsAfterSuccess(t *testing.T)
 		for _, delay := range []time.Duration{2, 4, 8, 16, 30, 30} {
 			state := routes.routes[addr]
 			limit := delay * time.Second
-			if got := state.retryAt.Sub(time.Now()); got < limit*3/4 || got > limit {
+			if got := time.Until(state.retryAt); got < limit*3/4 || got > limit {
 				t.Fatalf("backoff = %v, want jittered %v", got, limit)
 			}
 			if _, err := routes.begin(addr, time.Now(), time.Time{}); !errors.Is(err, errWSMuxCooldown) {
@@ -650,6 +650,38 @@ func TestWSSMuxRouteBackoffGrowsByFailedProbeAndResetsAfterSuccess(t *testing.T)
 		routes.finish(addr, time.Now(), probe, nil)
 		if state := routes.routes[addr]; state.failureStreak != 0 || !state.retryAt.IsZero() || state.attempts != 9 {
 			t.Fatalf("successful probe failed to reset route cooldown: %+v", state)
+		}
+	})
+}
+
+func TestWSSMuxQueuedDialUpdatesRouteAfterRecoveryProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const addr = "missing-port"
+		client := &WsMuxTransport{
+			config: &WsMuxConfig{Endpoints: network.NewEndpoints(addr), Mode: config.WSSMUX,
+				EdgeIP: "127.0.0.1", DialTimeOut: time.Second},
+			upgradeSlots: make(chan struct{}, 1),
+		}
+		client.logger = silentLogger()
+		client.upgradeSlots <- struct{}{}
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+			done <- err
+		}()
+		synctest.Wait()
+
+		// Another dial fails while this dial is waiting for an upgrade slot.
+		time.Sleep(time.Millisecond)
+		client.dataRoutes.record(addr, time.Now(), false)
+		time.Sleep(time.Until(client.dataRoutes.routes[addr].retryAt))
+		<-client.upgradeSlots
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "missing port") {
+			t.Fatalf("queued recovery probe did not try the configured address: %v", err)
+		}
+		state := client.dataRoutes.routes[addr]
+		if state.failureStreak != 2 || !state.retryAt.After(time.Now()) {
+			t.Fatalf("failed recovery probe did not advance cooldown: %+v", state)
 		}
 	})
 }

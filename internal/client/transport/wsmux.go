@@ -320,22 +320,24 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	const maxAttempts = 3
 	cfg := c.config
 	options := *mux
-	dialUpgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions, started, retryOf time.Time) (conn *websocket.Conn, err error) {
+	dialUpgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (conn *websocket.Conn, err error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// Record the actual handshake start after waiting for an upgrade slot.
+		*started = time.Now()
 		if cfg.Mode == config.WSSMUX {
 			// Check after acquiring an upgrade slot. A failure from another
 			// dial may have opened this circuit while we waited.
-			probe, admitErr := c.dataRoutes.begin(addr, time.Now(), retryOf)
+			probe, admitErr := c.dataRoutes.begin(addr, *started, retryOf)
 			if admitErr != nil {
 				return nil, admitErr
 			}
-			defer func() { c.dataRoutes.finish(addr, started, probe, err) }()
+			defer func() { c.dataRoutes.finish(addr, *started, probe, err) }()
 		}
 		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 2*1024*1024, 2*1024*1024, cfg.MSS, cfg.WSS, options)
 	}
-	dial := func(ctx context.Context, addr string, attempts int, budget func() time.Duration, options *network.WSMuxOptions, started, retryOf time.Time) (*websocket.Conn, error) {
+	dial := func(ctx context.Context, addr string, attempts int, budget func() time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (*websocket.Conn, error) {
 		if c.upgradeSlots != nil {
 			select {
 			case c.upgradeSlots <- struct{}{}:
@@ -357,7 +359,8 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		if cfg.Mode == config.WSSMUX {
 			attempts = 1 // the route breaker paces retries across pool workers
 		}
-		conn, err := dial(ctx, first, attempts, func() time.Duration { return cfg.DialTimeOut }, &options, time.Now(), time.Time{})
+		var started time.Time
+		conn, err := dial(ctx, first, attempts, func() time.Duration { return cfg.DialTimeOut }, &options, &started, time.Time{})
 		if err == nil {
 			*mux = options
 		}
@@ -396,11 +399,11 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			return
 		}
 		err = dialErr
-		if cfg.Mode != config.WSSMUX && ctx.Err() == nil {
+		if cfg.Mode != config.WSSMUX && ctx.Err() == nil && !start.IsZero() {
 			c.dataRoutes.recordResult(addr, start, dialErr, false)
 		}
 		var timeoutErr net.Error
-		if slowRoute == "" && errors.As(dialErr, &timeoutErr) && timeoutErr.Timeout() {
+		if slowRoute == "" && !start.IsZero() && errors.As(dialErr, &timeoutErr) && timeoutErr.Timeout() {
 			slowRoute, slowStarted = addr, start
 		}
 		if dialErr != nil {
@@ -409,9 +412,9 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	}
 	try := func(addr string, budget func() time.Duration, retryOf time.Time) *websocket.Conn {
 		attempts++
-		start := time.Now()
+		var start time.Time
 		resultOptions := options
-		conn, dialErr := dial(ctx, addr, 1, budget, &resultOptions, start, retryOf)
+		conn, dialErr := dial(ctx, addr, 1, budget, &resultOptions, &start, retryOf)
 		record(addr, start, dialErr)
 		if dialErr == nil {
 			*mux = resultOptions
@@ -463,7 +466,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 						headStart = firstBudget / time.Duration(remaining+1)
 					}
 					conn, used := raceWSMuxDataRoutes(ctx, first, candidates[:remaining], extended, headStart,
-						func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions, started time.Time) (*websocket.Conn, error) {
+						func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions, started *time.Time) (*websocket.Conn, error) {
 							return dialUpgrade(ctx, addr, 1, budget, options, started, time.Time{})
 						}, quickAttempt, mux, record)
 					release()
@@ -513,7 +516,7 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 // The preferred attempt keeps its own budget. Backups share a second slot
 // and advance independently, with one result chosen for the whole round.
 func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, primaryBudget, headStart time.Duration,
-	dial func(context.Context, string, time.Duration, *network.WSMuxOptions, time.Time) (*websocket.Conn, error),
+	dial func(context.Context, string, time.Duration, *network.WSMuxOptions, *time.Time) (*websocket.Conn, error),
 	backupBudget func(string, int) time.Duration, mux *network.WSMuxOptions, record func(string, time.Time, error),
 ) (*websocket.Conn, int) {
 	type attempt struct {
@@ -529,8 +532,7 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 	conn, winner, _ := network.Race(ctx, []string{primary, backups[0]}, 0, func(ctx context.Context, addr string) (*websocket.Conn, error) {
 		if addr == primary {
 			defer close(firstDone)
-			first.started = time.Now()
-			conn, err := dial(ctx, primary, primaryBudget, &primaryOptions, first.started)
+			conn, err := dial(ctx, primary, primaryBudget, &primaryOptions, &first.started)
 			first.err = err
 			return conn, err
 		}
@@ -550,9 +552,8 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 				return nil, context.DeadlineExceeded
 			}
 			current := &backupAttempts[i]
-			current.started = time.Now()
 			options := backupOptions
-			conn, dialErr := dial(ctx, backup, budget, &options, current.started)
+			conn, dialErr := dial(ctx, backup, budget, &options, &current.started)
 			err, current.err = dialErr, dialErr
 			if conn != nil {
 				backupOptions = options

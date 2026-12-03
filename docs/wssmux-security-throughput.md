@@ -312,7 +312,8 @@ The authenticated /probe measures the upgrade route. Use a verified forwarded
 backend reply to verify that the data path can actually serve traffic. On
 multi-endpoint clients, the initial dial budget can grow for an endpoint with
 observed slow handshakes. The round reserves time for alternative endpoints,
-and a cooling pool allows at most one early recovery probe at a time.
+and each cooling route allows one recovery probe at a time after its retry
+window expires.
 
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.

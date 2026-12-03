@@ -77,7 +77,7 @@ type poolSizer struct {
 	pending    *int32
 	maxSize    int
 	maxPending int
-	// sessionLost optionally wakes floor repair before the next sizing tick.
+	// sessionLost optionally wakes repair before the next sizing tick.
 	sessionLost  <-chan struct{}
 	sessionReady <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
@@ -115,7 +115,7 @@ func (p poolSizer) maintain() {
 	var quietSince time.Time
 	var wsGrowth wssMuxPoolGrowth
 	if p.adaptiveWS {
-		wsGrowth.cpu.busy(p.ctx)
+		wsGrowth.cpu.hasHeadroom(p.ctx)
 	}
 	initial := p.size
 	if p.maxPending > 0 {
@@ -223,23 +223,22 @@ func (p poolSizer) maintain() {
 			// carrying 240 Mbit/s" instead of leaving somebody to guess.
 			// An empty pool after failed dials needs repair, not exponential
 			// growth without demand. Otherwise a carrier outage becomes a dial storm.
-			grow := newPoolSize < ceiling && ((taken > 0 && (taken+a) > openAvg*b) ||
-				(!spareSession && load.wantsMore(mbps, openAvg, newPoolSize, p.size)))
+			demand := taken > 0 && taken+a > openAvg*b
+			throughput := load.wantsMore(mbps, openAvg, newPoolSize, p.size)
+			grow := newPoolSize < ceiling && (demand || (!spareSession && throughput))
 
 			next := newPoolSize
 			if p.adaptiveWS {
-				busyCPU := wsGrowth.cpu.busy(p.ctx)
+				headroom := wsGrowth.cpu.hasHeadroom(p.ctx)
 				// Explicit server requests already launch carriers in the
 				// control loop. Raise the repair target only for sustained
 				// pressure once existing capacity is in use.
 				eligible := newPoolSize < ceiling && tracked == openAvg && active == openAvg &&
-					openAvg >= newPoolSize && mbps > 0 && !busyCPU
+					openAvg >= newPoolSize && openAvg > 0 && mbps > 0 && headroom
 				var sampled, pressured bool
 				if eligible {
 					sampled, pressured = p.sessions.tcpPressure()
 				}
-				throughput := load.wantsMore(mbps, openAvg, newPoolSize, p.size)
-				demand := taken > 0 && taken+a > openAvg*b
 				grow = wsGrowth.sustained(eligible, sampled, pressured, throughput, demand)
 				if grow {
 					next = min(ceiling, max(openAvg, newPoolSize+max(newPoolSize/4, 1)))

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,6 +34,24 @@ func TestWSSMuxGrowthRequiresSustainedLoadAndCPUHeadroom(t *testing.T) {
 				t.Fatal("an interruption did not reset the sustained-load window")
 			}
 		})
+	}
+}
+
+func TestWSSMuxCPUHeadroomRequiresValidSamples(t *testing.T) {
+	var cpu wssMuxCPU
+	now := time.Now()
+	capacity := float64(runtime.GOMAXPROCS(0))
+	if cpu.sample(now, 0) {
+		t.Fatal("baseline alone reported headroom")
+	}
+	if cpu.sample(now.Add(time.Second), capacity) {
+		t.Fatal("saturated CPU reported headroom")
+	}
+	if !cpu.sample(now.Add(2*time.Second), capacity*1.5) {
+		t.Fatal("half utilized CPU did not report headroom")
+	}
+	if cpu.sample(now.Add(3*time.Second), 0) {
+		t.Fatal("a decreasing CPU counter reported headroom")
 	}
 }
 
