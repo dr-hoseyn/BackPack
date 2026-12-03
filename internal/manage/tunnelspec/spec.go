@@ -264,7 +264,15 @@ func (s Spec) writePck(p func(string, ...any)) {
 // needsTLS reports whether a transport terminates TLS on the server and
 // therefore requires a certificate/key pair.
 
-// validTransport reports whether t is one of the engine's supported transports.
+// UsesTLS reports whether any configured transport terminates TLS.
+func (s Spec) UsesTLS() bool {
+	return needsTLS(s.Transport) || slices.ContainsFunc(s.FallbackTransports, needsTLS)
+}
+
+// UsesWebSocket reports whether any configured transport uses WebSocket.
+func (s Spec) UsesWebSocket() bool {
+	return isWS(s.Transport) || slices.ContainsFunc(s.FallbackTransports, isWS)
+}
 
 // Render returns the TOML representation of the tunnel.
 func (s Spec) Render() string {
@@ -305,7 +313,7 @@ func (s Spec) Render() string {
 		// out so the file says what the tunnel does rather than relying on a
 		// default that has changed once already.
 		p("accept_udp = %t\n", s.AcceptUDP)
-		if needsTLS(s.Transport) {
+		if s.UsesTLS() {
 			p("tls_cert = %q\n", s.TLSCert)
 			p("tls_key = %q\n", s.TLSKey)
 			// Emitted only when in use, so a config written before Let's
@@ -399,13 +407,13 @@ func (s Spec) Render() string {
 	s.writeTuning(p)
 	s.writeKCP(p)
 	s.writePck(p)
-	if isWS(s.Transport) && s.EdgeIP != "" {
+	if s.UsesWebSocket() && s.EdgeIP != "" {
 		p("edge_ip = %q\n", s.EdgeIP)
 	}
-	if needsTLS(s.Transport) && s.SimpleAuth {
-		p("simple_auth = true\n")
-	}
-	if needsTLS(s.Transport) {
+	if s.UsesTLS() {
+		if s.SimpleAuth {
+			p("simple_auth = true\n")
+		}
 		if s.WSSCAFile != "" {
 			p("wss_ca_file = %q\n", s.WSSCAFile)
 		}

@@ -214,6 +214,25 @@ func TestSwitchingCarrierDropsTheOldOnesSettings(t *testing.T) {
 	}
 }
 
+func TestConnectivityEditKeepsSettingsUsedByWSSFallback(t *testing.T) {
+	s := TunnelSpec{
+		Role: "client", Transport: "tcp", FallbackTransports: []string{"wssmux"},
+		EdgeIP: "192.0.2.10", SimpleAuth: true,
+	}
+	clearForTransport(&s)
+	if s.EdgeIP != "192.0.2.10" || !s.SimpleAuth {
+		t.Fatal("changing the primary carrier discarded fallback settings")
+	}
+	conn := connOf(s)
+	conn.FallbackAddrs = "192.0.2.11:443"
+	if err := conn.apply(&s, "443"); err != nil {
+		t.Fatal(err)
+	}
+	if s.EdgeIP != "192.0.2.10" || !s.SimpleAuth || len(s.FallbackAddrs) != 1 {
+		t.Fatal("editing connectivity changed fallback authentication or routing")
+	}
+}
+
 // The limits are the CLI's Limits screen: 0 is no limit, and a negative number
 // is not an answer.
 func TestLimitsRoundTripAndRefuseNegatives(t *testing.T) {
