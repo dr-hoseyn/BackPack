@@ -92,11 +92,12 @@ without TLS keys; a TLS terminator can inspect them.
 ## Stream scheduling on a shared carrier
 
 smux sends queued data frames in round-robin order across ready streams. On
-Linux, both ends of a reverse WSSMux data carrier use a 64 KiB
+Linux, both ends of a reverse WSSMux data carrier use a 256 KiB
 `TCP_NOTSENT_LOWAT` threshold. This applies backpressure to the mux writer
 earlier, so an interactive write has less bulk data ahead of it in the
-local TCP queue. TCP can still use its congestion window and socket
-buffer to keep data in flight. A frame already being written or a TCP
+local TCP queue. The threshold leaves room for several frames to keep
+bulk transfers moving between writes. TCP still uses its congestion
+window and socket buffer to keep data in flight. A frame already being written or a TCP
 retransmission can still delay every stream on the same connection.
 
 ## A bounded 600 Mbit/s starting profile

@@ -24,9 +24,10 @@ func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 	// Set the comparison socket's threshold explicitly so the test is
 	// independent of host sysctls and TCP send buffer autotuning.
 	baseline := wssMuxBulkAheadOfShortWrite(t, oldQueue, false)
-	limited := wssMuxBulkAheadOfShortWrite(t, 64<<10, true)
+	limited := wssMuxBulkAheadOfShortWrite(t, wssMuxUnsentLimit, true)
 	t.Logf("bulk payload before short write: large queue=%d bytes, limited queue=%d bytes", baseline, limited)
-	if limited >= baseline/2 {
+	// Keep at least a third of the reference backlog out of the short write's way.
+	if limited*3 > baseline*2 {
 		t.Fatalf("short write still waited behind %d of %d bulk bytes", limited, baseline)
 	}
 }
