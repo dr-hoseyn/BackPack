@@ -578,6 +578,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		count: func(counter *int32, delta int32) {
 			s.countGeneration(g.ctx, counter, delta)
 		},
+		repairPendingOnLoss: s.config.Mode == config.WSSMUX,
 	}
 }
 

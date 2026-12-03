@@ -111,6 +111,9 @@ type muxSession struct {
 	local      *muxLocalQueue
 	usage      *traffic.Usage
 	reqNewConn chan struct{}
+	// repairPendingOnLoss asks for capacity when a live WSSMux carrier ends
+	// unexpectedly and its generation still has users waiting.
+	repairPendingOnLoss bool
 
 	// muxCon is how many streams one session may carry at once.
 	muxCon int
@@ -156,7 +159,8 @@ func (m muxSession) run(session *smux.Session) {
 	// remain healthy. Its relays may be blocked writing buffered data to a
 	// user, so closing smux alone does not wake them. Cancel their own context
 	// before joining workers to release sockets, quotas and pool counters.
-	ctx, cancel := context.WithCancel(m.ctx)
+	owner := m.ctx
+	ctx, cancel := context.WithCancel(owner)
 	m.ctx = ctx
 	var relayBudget *handlers.MuxRelayBufferBudget
 	if m.relayFrame > 0 {
@@ -172,6 +176,7 @@ func (m muxSession) run(session *smux.Session) {
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
 	retired := false
+	started := false
 	var activity chan struct{}
 	idleSince := time.Now()
 	var idleTick <-chan time.Time
@@ -189,6 +194,9 @@ func (m muxSession) run(session *smux.Session) {
 		workers.Wait()
 		if !retired {
 			m.add(m.sessions, -1)
+			if m.repairPendingOnLoss && started && owner.Err() == nil && m.local.hasPending() {
+				m.requestReplacement()
+			}
 		}
 	}()
 	var waiter *muxQueueWaiter
@@ -210,6 +218,7 @@ func (m muxSession) run(session *smux.Session) {
 		if m.ctx.Err() != nil || session.IsClosed() {
 			return
 		}
+		started = true
 		// +1 for mux connection counter
 		select {
 		case counter <- struct{}{}:
@@ -444,7 +453,13 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 		m.add(m.streams, -1)
 	}
 
-	// Attempt to request a new connection
+	m.requestReplacement()
+}
+
+func (m muxSession) requestReplacement() {
+	if m.reqNewConn == nil {
+		return
+	}
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:

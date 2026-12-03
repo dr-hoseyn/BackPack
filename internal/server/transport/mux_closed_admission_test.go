@@ -102,7 +102,8 @@ func TestAlreadyClosedMuxSessionsLeaveQueuedUsersAndPoolDemandUntouched(t *testi
 		streams, sessions := int32(2), int32(1)
 		requests := make(chan struct{}, 1)
 		loop := muxSession{ctx: t.Context(), local: q, muxCon: 1,
-			log: quietLogger(), streams: &streams, sessions: &sessions, reqNewConn: requests}
+			repairPendingOnLoss: true,
+			log:                 quietLogger(), streams: &streams, sessions: &sessions, reqNewConn: requests}
 		loop.run(session)
 		if sessions != 0 || streams != 2 || len(requests) != 0 {
 			t.Fatal("closed session consumed quota or invented new pool demand")
