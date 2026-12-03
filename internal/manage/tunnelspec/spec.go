@@ -203,10 +203,9 @@ func (s Spec) writeTuning(p func(string, ...any)) {
 	}
 }
 
-// writeKCP emits the KCP knobs. It is a no-op for every other transport, so a
-// tunnel that is not on KCP never carries stale KCP settings in its config.
+// writeKCP emits tuning used by the primary or a fallback KCP transport.
 func (s Spec) writeKCP(p func(string, ...any)) {
-	if !isKCP(s.Transport) {
+	if !isKCP(s.Transport) && !slices.ContainsFunc(s.FallbackTransports, isKCP) {
 		return
 	}
 	p("kcp_mtu = %d\n", s.KCPMTU)
