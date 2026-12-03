@@ -176,10 +176,11 @@ func (p poolSizer) maintain() {
 				repairedEarly = p.repair(target)
 			}
 
-		case now := <-ticker.C:
+		case <-ticker.C:
 			repairedEarly = false
-			// Use elapsed time: scheduler delays must not turn a multi-second
-			// request count into a one-second burst.
+			// Count the time between actual samples. The ticker can deliver
+			// an older timestamp after a scheduler or pool-loop delay.
+			now := time.Now()
 			seconds := max(now.Sub(lastSample).Seconds(), 1)
 			lastSample = now
 			taken := int(float64(atomic.SwapInt32(p.taken, 0)) / seconds)
