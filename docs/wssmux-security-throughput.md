@@ -376,7 +376,8 @@ window expires.
 
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
-One physical carrier is preferred for that listener when healthy. Ordinary
+One physical carrier is preferred for that listener when healthy. If it
+drains or leaves, the reservation moves to an available carrier. Ordinary
 listeners use a healthy ordinary carrier first, including one carrying bulk
 traffic, and can borrow the reserved one when no healthy ordinary carrier is
 ready. The two request classes share the

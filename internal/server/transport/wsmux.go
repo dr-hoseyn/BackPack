@@ -35,7 +35,6 @@ type wsMuxGen struct {
 	openRetries       atomic.Uint64
 	admissionRejected atomic.Uint64
 	admissionSlots    chan struct{}
-	interactiveSlots  chan struct{}
 	ctx               context.Context
 	tunnelChannel     chan pooledMuxSession
 	localChannel      *muxLocalQueue
@@ -174,7 +173,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	}
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
 	var drain *wsMuxDrain
-	var interactiveSlots chan struct{}
 	if s.config.Mode == config.WSSMUX {
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
@@ -182,7 +180,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				s.logger.Warn("ignoring invalid BP_WSSMUX_INTERACTIVE_PORT")
 			} else {
 				queue.interactive = &muxInteractiveQueue{port: number}
-				interactiveSlots = make(chan struct{}, 1)
 			}
 		}
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
@@ -198,14 +195,13 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		slots = make(chan struct{}, s.config.MaxSessions)
 	}
 	return &wsMuxGen{
-		admissionSlots:   slots,
-		interactiveSlots: interactiveSlots,
-		ctx:              ctx,
-		tunnelChannel:    make(chan pooledMuxSession, s.config.ChannelSize),
-		localChannel:     queue,
-		drain:            drain,
-		reqNewConnChan:   make(chan struct{}, s.config.ChannelSize),
-		usageMonitor:     s.usageMonitor(ctx),
+		admissionSlots: slots,
+		ctx:            ctx,
+		tunnelChannel:  make(chan pooledMuxSession, s.config.ChannelSize),
+		localChannel:   queue,
+		drain:          drain,
+		reqNewConnChan: make(chan struct{}, s.config.ChannelSize),
+		usageMonitor:   s.usageMonitor(ctx),
 	}
 }
 
@@ -517,18 +513,6 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 						}
 					}
 					return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
-				}
-			}
-			if g.interactiveSlots != nil {
-				select {
-				case g.interactiveSlots <- struct{}{}:
-					loop.interactive = true
-					go func() {
-						defer func() { <-g.interactiveSlots }()
-						loop.run(session.Session)
-					}()
-					continue
-				default:
 				}
 			}
 			go loop.run(session.Session)

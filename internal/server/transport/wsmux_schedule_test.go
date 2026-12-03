@@ -457,7 +457,7 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 			q := newBalancedMuxLocalQueue(2)
 			q.interactive = &muxInteractiveQueue{port: 9001}
 			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
-			reserved.interactive = true
+			q.interactive.setReserved(reserved)
 			ordinary.bulk = func() bool { return tc.ordinaryBulk }
 			if tc.ordinaryBusy {
 				ordinary.pressure = func() int { return 64 }

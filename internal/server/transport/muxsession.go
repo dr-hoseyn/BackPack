@@ -118,7 +118,6 @@ type muxSession struct {
 	// takes; they are read from the config once rather than per stream.
 	proxyProtocol bool
 	sniffer       bool
-	interactive   bool
 	relayFrame    int // WSSMux send frame size; zero for other carriers
 	tracePort     int // optional loopback WSSMux admission trace
 
@@ -194,7 +193,7 @@ func (m muxSession) run(session *smux.Session) {
 	var waiter *muxQueueWaiter
 	var bulkStreams *atomic.Int32
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, bulk: m.bulk, draining: m.draining}
 		if m.local.traceStages {
 			m.local.registerTraceCarrier(waiter, m.traceCarrier)
 		}

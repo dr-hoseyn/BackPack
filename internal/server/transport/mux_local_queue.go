@@ -41,10 +41,12 @@ type muxLocalQueue struct {
 }
 
 type muxInteractiveQueue struct {
-	port     int
-	entries  list.List
-	selected bool
-	run      int
+	port           int
+	entries        list.List
+	selected       bool
+	run            int
+	reserved       *muxQueueWaiter
+	reserveVersion uint64
 }
 
 type muxQueueWaiter struct {
@@ -54,7 +56,7 @@ type muxQueueWaiter struct {
 	ownerDone   <-chan struct{}
 	lastUse     uint64
 	warm        bool
-	interactive bool
+	interactive atomic.Bool
 	pressure    func() int
 	bulk        func() bool
 	bulkStreams atomic.Int32
@@ -107,6 +109,35 @@ func (q *muxLocalQueue) depth() int {
 func (i *muxInteractiveQueue) next(bulk int) bool {
 	// After three interactive admissions give a waiting bulk user a turn.
 	return i.entries.Len() > 0 && (bulk == 0 || i.run < 3)
+}
+
+// setReserved runs with the queue lock held. Ranking can read the carrier's
+// class outside that lock, then check reserveVersion before committing.
+func (i *muxInteractiveQueue) setReserved(waiter *muxQueueWaiter) {
+	if i.reserved == waiter {
+		return
+	}
+	if i.reserved != nil {
+		i.reserved.interactive.Store(false)
+	}
+	if waiter != nil {
+		waiter.interactive.Store(true)
+	}
+	i.reserved = waiter
+	i.reserveVersion++
+}
+
+func (q *muxLocalQueue) reserveInteractiveCarrier(i *muxInteractiveQueue) {
+	if i.reserved != nil && !i.reserved.unavailable() {
+		return
+	}
+	for _, waiter := range q.readyWaiters {
+		if !waiter.unavailable() {
+			i.setReserved(waiter)
+			return
+		}
+	}
+	i.setReserved(nil)
 }
 
 func (q *muxLocalQueue) hasPending() bool {
@@ -172,6 +203,9 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 // requests remain, instead of waking every session for a single connection.
 func (q *muxLocalQueue) notify() {
 	if q.waiters != nil {
+		if i := q.interactive; i != nil && !q.closed {
+			q.reserveInteractiveCarrier(i)
+		}
 		// Socket observation on a closed carrier can report zero pressure.
 		// Do not interpret that as a healthy path while its worker is still
 		// waking up to leave the queue.
@@ -243,6 +277,10 @@ func (q *muxLocalQueue) notifyBalanced() {
 	for !q.closed && q.depth() != 0 && len(q.readyWaiters) != 0 {
 		version, invalidated := q.readyVersion, q.readyInvalidated
 		i := q.interactive
+		var reserveVersion uint64
+		if i != nil {
+			reserveVersion = i.reserveVersion
+		}
 		interactive := i != nil && i.next(q.entries.Len())
 		// Copy the contiguous ready set in one operation under the lock.
 		q.candidates = append(q.candidates[:0], q.readyWaiters...)
@@ -261,6 +299,9 @@ func (q *muxLocalQueue) notifyBalanced() {
 
 		q.mu.Lock()
 		q.candidates = candidates[:0]
+		if i != nil && reserveVersion != i.reserveVersion {
+			continue
+		}
 		if q.closed || q.depth() == 0 {
 			return
 		}
@@ -313,7 +354,7 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 	var bestScore, bestRecent int
 	var bestBulkStreams int32
 	for _, waiter := range candidates {
-		if waiter.unavailable() || (preferred != nil && waiter.interactive != *preferred) {
+		if waiter.unavailable() || (preferred != nil && waiter.interactive.Load() != *preferred) {
 			continue
 		}
 		pressure := 0
@@ -456,6 +497,9 @@ func (q *muxLocalQueue) leave(waiter *muxQueueWaiter) {
 	if waiter != nil {
 		q.mu.Lock()
 		q.removeWaiter(waiter)
+		if i := q.interactive; i != nil && i.reserved == waiter {
+			i.setReserved(nil)
+		}
 		delete(q.traceCarriers, waiter)
 		if waiter.warm {
 			for i, warm := range q.warm {
