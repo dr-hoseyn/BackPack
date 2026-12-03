@@ -123,18 +123,32 @@ func (p *backendPool) evictOldestLocked() {
 			oldestKey, oldest = key, used
 		}
 	}
+	oldestGroup := p.groups[oldestKey]
 	delete(p.groups, oldestKey)
+	oldestGroup.evict()
 }
 
 type backendGroup struct {
-	list      []string
-	mu        sync.Mutex
-	healthy   []bool
-	fails     []int
-	next      int
-	checking  bool
-	lastCheck time.Time
-	lastUsed  time.Time
+	list        []string
+	mu          sync.Mutex
+	healthy     []bool
+	fails       []int
+	next        int
+	cancelCheck context.CancelFunc
+	evicted     bool
+	lastCheck   time.Time
+	lastUsed    time.Time
+}
+
+// Eviction stops background work. A foreground dial might already hold this
+// group and can still use its cached candidates.
+func (g *backendGroup) evict() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.evicted = true
+	if g.cancelCheck != nil {
+		g.cancelCheck()
+	}
 }
 
 func (g *backendGroup) touch() {
@@ -187,18 +201,20 @@ func (g *backendGroup) candidates(ctx context.Context) []string {
 // starts to matter anyway.
 func (g *backendGroup) startCheck(ctx context.Context) {
 	g.mu.Lock()
-	if ctx.Err() != nil || g.checking || time.Since(g.lastCheck) < backendCheckInterval {
+	if ctx.Err() != nil || g.evicted || g.cancelCheck != nil || time.Since(g.lastCheck) < backendCheckInterval {
 		g.mu.Unlock()
 		return
 	}
-	g.checking = true
+	ctx, cancel := context.WithCancel(ctx)
+	g.cancelCheck = cancel
 	g.lastCheck = time.Now()
 	g.mu.Unlock()
 
 	go func() {
+		defer cancel()
 		g.check(ctx, backendProbe)
 		g.mu.Lock()
-		g.checking = false
+		g.cancelCheck = nil
 		if ctx.Err() != nil {
 			// A replacement generation can start fresh immediately.
 			g.lastCheck = time.Time{}
