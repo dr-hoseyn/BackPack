@@ -23,8 +23,10 @@ func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 	const oldQueue = 512 << 10
 	// Set the comparison socket's threshold explicitly so the test is
 	// independent of host sysctls and TCP send buffer autotuning.
-	baseline := wssMuxBulkAheadOfShortWrite(t, oldQueue, false)
-	limited := wssMuxBulkAheadOfShortWrite(t, wssMuxUnsentLimit, true)
+	t.Setenv(wssMuxBacklogEnv, "")
+	baseline := wssMuxBulkAheadOfShortWrite(t, oldQueue, oldQueue)
+	t.Setenv(wssMuxBacklogEnv, "1")
+	limited := wssMuxBulkAheadOfShortWrite(t, oldQueue, wssMuxUnsentLimit)
 	t.Logf("bulk payload before short write: large queue=%d bytes, limited queue=%d bytes", baseline, limited)
 	// Keep at least a third of the reference backlog out of the short write's way.
 	if limited*3 > baseline*2 {
@@ -32,7 +34,7 @@ func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 	}
 }
 
-func wssMuxBulkAheadOfShortWrite(t *testing.T, queue int, limit bool) int {
+func wssMuxBulkAheadOfShortWrite(t *testing.T, referenceQueue, queue int) int {
 	t.Helper()
 	upgrader := websocket.Upgrader{
 		Subprotocols:    []string{WSMuxBinaryProtocol},
@@ -74,11 +76,20 @@ func wssMuxBulkAheadOfShortWrite(t *testing.T, queue int, limit bool) int {
 	if err := socket.SetWriteBuffer(1 << 20); err != nil {
 		t.Fatal(err)
 	}
-	if setTCPMuxBacklog(socket, 512<<10) == nil {
+	raw := setTCPMuxBacklog(socket, referenceQueue)
+	if raw == nil {
 		t.Fatal("could not set the fixture's TCP_NOTSENT_LOWAT")
 	}
-	if limit {
-		LimitWSMuxBacklog(sender.NetConn())
+	LimitWSMuxBacklog(sender.NetConn())
+	var got int
+	var optionErr error
+	if err := raw.Control(func(fd uintptr) {
+		got, optionErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT)
+	}); err != nil || optionErr != nil {
+		t.Fatalf("read TCP_NOTSENT_LOWAT: %v, %v", err, optionErr)
+	}
+	if got != queue {
+		t.Fatalf("TCP_NOTSENT_LOWAT = %d, want %d", got, queue)
 	}
 
 	cfg := smux.DefaultConfig()
