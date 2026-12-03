@@ -147,7 +147,7 @@ func TestWSMuxRelayStartsSmallAndGrowsWithoutHoldingTailBytes(t *testing.T) {
 				want := bytes.Repeat([]byte("z"), size)
 				from := &sizedReadConn{data: want}
 				to := &completedWriteConn{}
-				buffer := newMuxRelayCopyBuffer()
+				buffer := newMuxRelayCopyBuffer(new(MuxRelayBufferBudget))
 				buffer.frameSize = frame
 				if !copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false) {
 					t.Fatal("copy lost ownership of its buffer")
@@ -180,7 +180,7 @@ func TestWSMuxRelayStartsSmallAndGrowsWithoutHoldingTailBytes(t *testing.T) {
 func TestWSMuxRelayFailedSmallWriteDoesNotRecycleItsPayload(t *testing.T) {
 	want := bytes.Repeat([]byte("q"), quietMuxRelayBufferSize)
 	to := &queuedWriteConn{err: net.ErrClosed}
-	buffer := newMuxRelayCopyBuffer()
+	buffer := newMuxRelayCopyBuffer(new(MuxRelayBufferBudget))
 	if copyBuffered(&sizedReadConn{data: want}, to, &buffer, quietLogger(), nil, 0, false) {
 		t.Fatal("failed write allowed recycling its outstanding slice")
 	}

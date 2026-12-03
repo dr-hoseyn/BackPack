@@ -14,6 +14,7 @@ import (
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/metrics"
+	"github.com/backpack/backpack/internal/utils/handlers"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 
@@ -609,6 +610,9 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	established = true
 	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, carrier)()
 	backend := c.backend()
+	if backend.relayFrame > 0 {
+		backend.relayBudget = new(handlers.MuxRelayBufferBudget)
+	}
 	if c.tracePort != 0 {
 		backend.tracePort = c.tracePort
 		backend.traceCarrier = tunnelConn.NetConn()
