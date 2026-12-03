@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 22
     env:
       BASELINE: 7eb5797c75e99af00568a12b3837c7e0a3d50959
-      CANDIDATE: c701feef0f32417629e15582cc6396d221a08816
+      CANDIDATE: 3987fd0242d5d8681d2438ea334ae0ca8de6777c
       WAN_RTT: ${{ matrix.rtt }}
       WAN_WORKERS: ${{ matrix.workers }}
       GOMAXPROCS: '4'
