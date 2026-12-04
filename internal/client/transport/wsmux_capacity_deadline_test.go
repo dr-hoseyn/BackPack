@@ -32,11 +32,11 @@ func TestWSSMuxCoalescedCapacityUsesTheLatestRequestDeadline(t *testing.T) {
 				atomic.StoreInt32(&client.poolConnections, 1)
 
 				request := client.control().asked
-				request()
+				request(time.Now())
 				synctest.Wait()
 				time.Sleep(controlwire.ForwardPairingTimeout - 100*time.Millisecond)
 				for range tt.newRequests {
-					request()
+					request(time.Now())
 				}
 				synctest.Wait()
 
