@@ -43,15 +43,22 @@ func PreviewChange(before, after []byte) (EditPreview, error) {
 		return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
 	}
 	client, _ := nextDoc["client"].(map[string]any)
-	if _, hasRoutes := client["wssmux_routes"]; hasRoutes {
-		var candidate struct {
-			Client config.ClientConfig
-		}
+	server, _ := nextDoc["server"].(map[string]any)
+	_, hasRoutes := client["wssmux_routes"]
+	_, hasClientLimit := client["wsmux_max_sessions"]
+	_, hasServerLimit := server["wssmux_max_sessions"]
+	if hasRoutes || hasClientLimit || hasServerLimit {
+		var candidate config.Config
 		if _, err := toml.Decode(string(after), &candidate); err != nil {
 			return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
 		}
-		if err := candidate.Client.NormalizeEndpoints(); err != nil {
+		if err := candidate.ValidateWSMuxSessionLimits(); err != nil {
 			return EditPreview{}, err
+		}
+		if hasRoutes {
+			if err := candidate.Client.NormalizeEndpoints(); err != nil {
+				return EditPreview{}, err
+			}
 		}
 	}
 

@@ -553,6 +553,17 @@ func (s Spec) validateHelpers() error {
 	if err := s.CarrierOptions.Validate(config.TransportType(s.Transport), s.Role == "client"); err != nil {
 		return err
 	}
+	var limits config.Config
+	if s.Role == "client" {
+		limits.Client.Transport = config.TransportType(s.Transport)
+		limits.Client.ConnectionPool = s.ConnectionPool
+		limits.Client.WSMuxMaxSessions = s.WSMuxMaxSessions
+	} else if s.Role == "server" {
+		limits.Server.WSSMuxMaxSessions = s.WSSMuxMaxSessions
+	}
+	if err := limits.ValidateWSMuxSessionLimits(); err != nil {
+		return err
+	}
 	if s.ConnectServer.Enabled() || s.ConnectClient.Enabled() {
 		var cfg config.Config
 		if _, err := toml.Decode(s.Render(), &cfg); err != nil {

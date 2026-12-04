@@ -2,6 +2,7 @@ package tunnelspec
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -125,6 +126,71 @@ func TestWSSMuxRouteOverridesAreCheckedBeforeSettingsApply(t *testing.T) {
 			}
 			if err := tx.apply(after, "edit", ""); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("raw apply = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestWSMuxSessionCeilingsAreCheckedBeforeSettingsApply(t *testing.T) {
+	const belowPool = "wsmux_max_sessions must be at least connection_pool"
+	for _, tt := range []struct {
+		name, role, transport, want string
+		pool, limit                 int
+	}{
+		{name: "explicit client pool", role: "client", transport: "wssmux", pool: 8, limit: 4, want: belowPool},
+		{name: "default client pool", role: "client", transport: "wssmux", limit: 16, want: belowPool},
+		{name: "default pool fits", role: "client", transport: "wssmux", limit: 32},
+		{name: "TCP forward default fits", role: "client", transport: "tcpfwd", limit: 2},
+		{name: "disabled client limit", role: "client", transport: "wssmux", pool: 8},
+		{name: "out of range client limit", role: "client", transport: "wssmux", limit: 65537, want: "must be between 0 and 65536"},
+		{name: "negative client limit", role: "client", transport: "wssmux", limit: -1, want: "must be between 0 and 65536"},
+		{name: "out of range server limit", role: "server", transport: "wssmux", limit: 65537, want: "must be between 0 and 65536"},
+		{name: "negative server limit", role: "server", transport: "wssmux", limit: -1, want: "must be between 0 and 65536"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := Spec{Role: tt.role, Transport: tt.transport, Token: "test-private-token", ConnectionPool: tt.pool}
+			limitKey := "wsmux_max_sessions"
+			if tt.role == "client" {
+				spec.RemoteAddr = "primary.example:443"
+			} else {
+				limitKey = "wssmux_max_sessions"
+				spec.BindAddr = "127.0.0.1:443"
+			}
+			before := []byte(spec.Render())
+			body := string(before)
+			if tt.role == "client" && tt.pool == 0 {
+				body = strings.Replace(body, "connection_pool = 0\n", "", 1)
+			}
+			after := []byte(fmt.Sprintf("%s\n%s = %d\n", body, limitKey, tt.limit))
+			if tt.role == "client" {
+				spec.WSMuxMaxSessions = tt.limit
+			} else {
+				spec.WSSMuxMaxSessions = tt.limit
+			}
+			check := func(action string, err error) {
+				t.Helper()
+				if tt.want == "" {
+					if err != nil {
+						t.Errorf("%s refused a usable ceiling: %v", action, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("%s = %v, want %q", action, err, tt.want)
+				}
+			}
+			check("structured validation", spec.ValidateEdit())
+			_, err := PreviewChange(before, after)
+			check("raw preview", err)
+			if tt.want != "" {
+				tx := editTransaction{
+					read:   func() ([]byte, error) { return before, nil },
+					active: func() bool { return false },
+					prepare: func() error {
+						return errors.New("invalid candidate reached resource preparation")
+					},
+				}
+				check("raw apply", tx.apply(after, "edit", ""))
 			}
 		})
 	}
