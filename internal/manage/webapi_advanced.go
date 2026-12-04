@@ -385,7 +385,7 @@ func connOf(s TunnelSpec) ConnTune {
 func (f ConnTune) apply(s *TunnelSpec, defaultPort string) error {
 	// Only a TLS transport has a TLS binding to turn off. Elsewhere the setting
 	// would be written out and ignored, which is worse than not offering it.
-	s.SimpleAuth = f.SimpleAuth && needsTLS(s.Transport)
+	s.SimpleAuth = f.SimpleAuth && s.UsesTLS()
 
 	if s.Role != "client" {
 		return nil
@@ -393,7 +393,7 @@ func (f ConnTune) apply(s *TunnelSpec, defaultPort string) error {
 
 	s.EdgeIP = ""
 	if edge := strings.TrimSpace(f.EdgeIP); edge != "" {
-		if !isWS(s.Transport) {
+		if !s.UsesWebSocket() {
 			return fmt.Errorf("an edge IP only applies to the websocket transports")
 		}
 		if net.ParseIP(edge) == nil {
@@ -497,17 +497,15 @@ func applyAdvanced(s *TunnelSpec, pck *PckTune, conn *ConnTune, limits *TunnelLi
 	return nil
 }
 
-// clearForTransport drops the settings that belong to a transport the tunnel is
-// no longer on. Leaving them behind would put keys in the config that nothing
-// reads, and the Edit form would keep showing them as if they still mattered.
+// clearForTransport drops settings that the new configuration no longer uses.
 func clearForTransport(s *TunnelSpec) {
 	if s.Transport != "pck" {
 		s.PckInterface, s.PckGatewayMAC, s.PckFlags = "", "", nil
 	}
-	if !isWS(s.Transport) {
+	if !s.UsesWebSocket() {
 		s.EdgeIP = ""
 	}
-	if !needsTLS(s.Transport) {
+	if !s.UsesTLS() {
 		s.SimpleAuth = false
 	}
 	if isDatagram(s.Transport) {
