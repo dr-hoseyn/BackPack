@@ -25,7 +25,7 @@ func TestConnTestAWGExchangesOnlyItsPeerIdentity(t *testing.T) {
 	}
 	defer c.close()
 	s := &ConnTestIran{root: true, dir: t.TempDir(), coord: c, link: ConnTestLink{Host: "127.0.0.1", Coord: c.tcp.Addr().(*net.TCPAddr).Port, Tok: c.tok, L3: 24001}}
-	s.startAWGCase("unit1234", map[int]bool{}, true)
+	s.startAWGCase(t.Context(), "unit1234", map[int]bool{}, true)
 	defer ctStopAll(s.engines)
 	if len(s.cases) != 1 || s.cases[0].skip != "" {
 		t.Fatalf("AWG case was not prepared: %+v", s.cases)
