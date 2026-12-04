@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -33,6 +35,83 @@ func TestWSMuxSlowOpenWithoutASiblingKeepsTheOriginalDeadline(t *testing.T) {
 	queue := newBalancedMuxLocalQueue(1)
 	queue.retrySlowOpen = true
 	testMuxPairingExpiresWhileSenderIsBlocked(t, queue)
+}
+
+type muxProxyHeaderGate struct {
+	net.Conn
+	started func()
+	resume  <-chan struct{}
+}
+
+func (c muxProxyHeaderGate) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("\r\n\r\n\x00\r\nQUIT\n")) {
+		c.started()
+		<-c.resume
+	}
+	return c.Conn.Write(p)
+}
+
+func TestWSMuxProxyHeaderUsesThePairingDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a, b := net.Pipe()
+	headerStarted, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	wire := muxProxyHeaderGate{Conn: a, started: sync.OnceFunc(func() { close(headerStarted) }), resume: resume}
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	session, err := smux.Client(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	peer, err := smux.Server(b, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	defer release()
+
+	local, user := net.Pipe()
+	defer local.Close()
+	defer user.Close()
+	tcp := &muxTraceTestConn{
+		Conn: local,
+		dst:  &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080},
+		src:  &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000},
+	}
+	queue := newBalancedMuxLocalQueue(1)
+	limits := newLimiter(Limits{MaxConnections: 1})
+	if !limits.acquire() {
+		t.Fatal("could not reserve the test connection")
+	}
+	streams, sessions := int32(1), int32(1)
+	loop := muxSession{ctx: ctx, local: queue, muxCon: 1, limits: limits, relayFrame: 32752,
+		proxyProtocol: true, log: quietLogger(), streams: &streams, sessions: &sessions}
+	forward := portForwarder{muxQueue: queue, expireQueued: loop.dropLocal}
+	if !forward.offer(LocalTCPConn{conn: tcp, remoteAddr: "127.0.0.1:8080",
+		timeCreated: nowMillis() - (pairingTimeout - 700*time.Millisecond).Milliseconds()}) {
+		t.Fatal("could not queue the test connection")
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); loop.run(session) }()
+	defer func() { cancel(); release(); session.Close(); <-done }()
+	select {
+	case <-headerStarted:
+	case <-time.After(time.Second):
+		t.Fatal("the target was never followed by a PROXY header")
+	}
+
+	// The separate target message has reached the peer. Keep the PROXY
+	// header blocked and check that expiry closes the user before the FIN.
+	_ = user.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := user.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the user stayed open past pairing expiry: %v", err)
+	}
+	if session.IsClosed() {
+		t.Fatal("the blocked PROXY header closed the shared carrier")
+	}
 }
 
 func TestWSMuxPairingExpiresWhileRankingIsBlocked(t *testing.T) {

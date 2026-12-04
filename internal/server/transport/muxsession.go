@@ -360,13 +360,17 @@ func (m muxSession) run(session *smux.Session) {
 				continue
 			}
 
-			// Send the target port over the tunnel connection
+			// The target and optional PROXY header are both part of pairing.
 			_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
-			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
+			err = utils.SendBinaryString(stream, incomingConn.remoteAddr)
+			if err == nil && m.proxyProtocol && !isUDPFlow(incomingConn.conn) {
+				err = handlers.WriteProxyProtocol(incomingConn.conn, metrics.CountedConn(stream))
+			}
+			if err != nil {
 				if trace != nil && m.local.traceStages {
 					trace.stage(muxTraceWriteFailure(err), time.Now(), selection.carriers)
 				}
-				m.log.Tracef("failed to send address over stream: %v", err)
+				m.log.Tracef("failed to announce stream: %v", err)
 				// Give back the mux slot this attempt took. It was not given
 				// back, so a session that failed this way MuxCon times stopped
 				// taking connections at all: the loop blocks at the top on a
@@ -412,7 +416,7 @@ func (m muxSession) run(session *smux.Session) {
 					tracked = &wssMuxBulkStream{Stream: stream, active: bulkStreams}
 					relay = tracked
 				}
-				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
+				handlers.TCPConnectionHandler(m.ctx, false,
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
 					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget})
 				if tracked != nil {
