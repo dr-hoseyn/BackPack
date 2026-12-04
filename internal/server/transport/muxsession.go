@@ -112,8 +112,8 @@ type muxSession struct {
 	reqNewConn chan struct{}
 	// Set for bounded WSSMux carriers. The wire close releases admission.
 	admissionReleased <-chan struct{}
-	// repairPendingOnLoss asks for capacity when a live WSSMux carrier ends
-	// unexpectedly and its generation still has users waiting.
+	// repairPendingOnLoss asks for capacity when a WSSMux carrier admitted
+	// by handleLoop ends unexpectedly and users are still waiting.
 	repairPendingOnLoss bool
 
 	// muxCon is how many streams one session may carry at once.
@@ -178,13 +178,6 @@ func (m muxSession) run(session *smux.Session) {
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
 	retired := false
-	repairAfterClose := false
-	fail := func(local *LocalTCPConn, err error) {
-		retired = true
-		repairAfterClose = m.admissionReleased != nil
-		m.failed(local, err)
-	}
-	started := false
 	var activity chan struct{}
 	idleSince := time.Now()
 	var idleTick <-chan time.Time
@@ -195,11 +188,17 @@ func (m muxSession) run(session *smux.Session) {
 		idleTick = ticker.C
 	}
 	stop := context.AfterFunc(m.ctx, func() { session.Close() })
+	repairAfterClose := false
+	fail := func(local *LocalTCPConn, err error) {
+		retired = true
+		repairAfterClose = m.admissionReleased != nil
+		m.failed(local, err)
+	}
 	defer func() {
 		stop()
 		cancel()
 		session.Close()
-		queuedOnly := !retired && started && m.repairPendingOnLoss
+		queuedOnly := !retired && m.repairPendingOnLoss
 		if repairAfterClose || queuedOnly {
 			m.waitForAdmissionRelease(owner)
 			if queuedOnly {
@@ -235,7 +234,6 @@ func (m muxSession) run(session *smux.Session) {
 		if m.ctx.Err() != nil || session.IsClosed() {
 			return
 		}
-		started = true
 		// +1 for mux connection counter
 		select {
 		case counter <- struct{}{}:

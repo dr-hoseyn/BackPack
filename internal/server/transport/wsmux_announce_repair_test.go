@@ -36,6 +36,7 @@ func TestWSSMuxRepairsCarrierLostWhileAnnouncingQueuedUser(t *testing.T) {
 	owner, cancel := context.WithCancel(g.ctx)
 	defer cancel()
 	worker := server.session(g, owner)
+	worker.repairPendingOnLoss = true
 	requests := make(chan struct{}, 2)
 	worker.reqNewConn = requests
 
@@ -109,6 +110,7 @@ func TestWSSMuxChecksQueuedDemandAfterTheLostCarrierReleasesAdmission(t *testing
 				g := server.newGen(server.run.context())
 				server.countGeneration(g.ctx, &server.sessionCounter, 1)
 				worker := server.session(g, g.ctx)
+				worker.repairPendingOnLoss = true
 				requests := make(chan struct{}, 2)
 				worker.reqNewConn = requests
 				worker.draining = func() bool { return true }
@@ -177,6 +179,7 @@ func TestWSSMuxCountsLateUserDemandWhileLostCarrierFinishesRelayCleanup(t *testi
 	g := s.newGen(s.run.context())
 	s.countGeneration(g.ctx, &s.sessionCounter, 2)
 	worker := s.session(g, g.ctx)
+	worker.repairPendingOnLoss = true
 
 	wire, peer := net.Pipe()
 	defer peer.Close()

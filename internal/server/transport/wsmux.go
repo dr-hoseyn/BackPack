@@ -532,6 +532,9 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier
 			loop.admissionReleased = session.admissionReleased
+			// A dequeued carrier can already be closing. It still represents
+			// an accepted upgrade and must be replaced if users are waiting.
+			loop.repairPendingOnLoss = s.config.Mode == config.WSSMUX
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {
@@ -626,7 +629,6 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		count: func(counter *int32, delta int32) {
 			s.countGeneration(g.ctx, counter, delta)
 		},
-		repairPendingOnLoss: s.config.Mode == config.WSSMUX,
 	}
 }
 

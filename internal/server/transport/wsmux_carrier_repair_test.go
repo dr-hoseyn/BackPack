@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,7 +14,61 @@ import (
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
+	"github.com/xtaci/smux"
 )
+
+func TestWSSMuxRepairsAnAdmittedCarrierThatClosesBeforeItsWorkerStarts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
+	server.config.MaxSessions = 1
+	g := server.newGen(server.run.context())
+	repairs := make(chan struct{}, 1)
+	if !g.seat.sit(g.ctx, func() {}, func() { g.carrierRepairs = repairs }, func(context.Context, func()) {}) {
+		t.Fatal("could not install the control owner")
+	}
+
+	local, peer := net.Pipe()
+	defer peer.Close()
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	released := make(chan struct{})
+	g.admissionSlots <- struct{}{}
+	carrier, err := network.NewWatchedWSMuxSession(local, nil, cfg, smux.Client, func() {
+		<-g.admissionSlots
+		close(released)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer carrier.Close()
+	if !enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
+		Session: carrier, owner: g.seat.client(), admissionReleased: released,
+	}) {
+		t.Fatal("could not admit the data carrier")
+	}
+	// Complete the close before handleLoop picks up the admitted carrier.
+	carrier.Close()
+	const target = "127.0.0.1:8081"
+	if !g.localChannel.push(LocalTCPConn{remoteAddr: target, timeCreated: nowMillis()}, nil) {
+		t.Fatal("could not queue a waiting user")
+	}
+
+	done := make(chan struct{})
+	go func() { defer close(done); server.handleLoop(g) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-repairs:
+	case <-time.After(time.Second):
+		t.Fatal("the control owner received no request to replace its admitted carrier")
+	}
+	if count := atomic.LoadInt32(&server.sessionCounter); count != 0 || len(g.admissionSlots) != 0 {
+		t.Fatalf("the lost carrier retained live capacity: %d carriers, %d slots", count, len(g.admissionSlots))
+	}
+	if queued, ok := g.localChannel.pop(); !ok || queued.remoteAddr != target {
+		t.Fatal("repair removed the waiting user")
+	}
+}
 
 func TestWSSMuxReplacementControlOnlyReceivesCurrentCarrierRepairs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
