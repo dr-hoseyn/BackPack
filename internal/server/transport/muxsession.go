@@ -446,13 +446,12 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 		m.add(m.streams, -1)
 	}
 
-	// When there is no control peer for this carrier, there is nothing to repair.
-	if m.reqNewConn == nil {
-		return
-	}
+	// Attempt to request a new connection
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:
-		m.log.Warn("request new connection channel is full")
+		if m.reqNewConn != nil {
+			m.log.Warn("request new connection channel is full")
+		}
 	}
 }
