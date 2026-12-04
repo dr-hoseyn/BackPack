@@ -131,21 +131,26 @@ func (c *WsMuxTransport) channelDialer() {
 				bo.Wait(c.state.Ctx())
 				continue
 			}
-			// See metrics.Snapshot.Connected: the watchdog asks the engine, not the
-			// socket table.
-			metrics.ReportPeer(tunnelWSConn.RemoteAddr().String())
-			c.state.SetWSConn(tunnelWSConn)
-			c.logger.Info("control channel established successfully")
-
-			c.status.set(fmt.Sprintf("Connected (%s)", c.config.Mode))
-
-			c.state.Go(c.poolMaintainer)
-			loop := c.control()
-			c.state.Go(func() { loop.run() })
-
+			c.activateControl(tunnelWSConn)
 			return
 		}
 	}
+}
+
+func (c *WsMuxTransport) activateControl(conn *websocket.Conn) {
+	if !c.state.adoptWSConn(conn, func() {
+		// The watchdog reads the active peer, and recovery clears this status
+		// after sealing the generation.
+		metrics.ReportPeer(conn.RemoteAddr().String())
+		c.status.set(fmt.Sprintf("Connected (%s)", c.config.Mode))
+	}) {
+		return
+	}
+	c.logger.Info("control channel established successfully")
+
+	c.state.Go(c.poolMaintainer)
+	loop := c.control()
+	c.state.Go(func() { loop.run() })
 }
 
 func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, error) {
