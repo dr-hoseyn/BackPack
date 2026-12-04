@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
@@ -331,6 +332,7 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 		}
 	}()
 	user.SetDeadline(time.Now().Add(time.Second))
+	beforeIn, beforeOut := metrics.Traffic()
 	payload := []byte("connected before cancellation")
 	if err := network.WriteDatagram(user, payload); err != nil {
 		t.Fatal(err)
@@ -341,11 +343,12 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 	if err != nil || !bytes.Equal(received[:n], payload) {
 		t.Fatalf("UDP backend payload=%q err=%v", received[:n], err)
 	}
-	if _, err := backend.WriteToUDP(received[:n], from); err != nil {
+	reply := []byte("backend reply")
+	if _, err := backend.WriteToUDP(reply, from); err != nil {
 		t.Fatal(err)
 	}
 	n, err = network.ReadDatagram(user, received)
-	if err != nil || !bytes.Equal(received[:n], payload) {
+	if err != nil || !bytes.Equal(received[:n], reply) {
 		t.Fatalf("UDP tunnel reply=%q err=%v", received[:n], err)
 	}
 	cancel()
@@ -353,6 +356,10 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 	case <-done:
 	case <-time.After(300 * time.Millisecond):
 		t.Fatal("idle UDP flow outlived its generation")
+	}
+	afterIn, afterOut := metrics.Traffic()
+	if in, out := afterIn-beforeIn, afterOut-beforeOut; in != uint64(2+len(payload)) || out != uint64(2+len(reply)) {
+		t.Errorf("forwarded UDP counted %d bytes in and %d out, want %d in and %d out", in, out, 2+len(payload), 2+len(reply))
 	}
 	if _, err := user.Read(make([]byte, 1)); err == nil {
 		t.Fatal("canceled UDP flow left tunnel open")

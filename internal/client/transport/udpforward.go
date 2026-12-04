@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/traffic"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
@@ -72,6 +73,7 @@ func udpForwardContext(ctx context.Context, timeout time.Duration, stream net.Co
 		return
 	}
 
+	stream = metrics.CountedConn(stream)
 	logger.Debugf("forwarding UDP to %s", target)
 
 	// Both directions end together. Whichever finishes first closes the pair,
