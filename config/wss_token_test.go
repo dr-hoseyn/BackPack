@@ -5,7 +5,7 @@ import "testing"
 func TestWSSRefusesPublicCompatibilityToken(t *testing.T) {
 	for _, side := range []string{"server", "client"} {
 		for _, tr := range []TransportType{WSS, WSSMUX} {
-			for _, token := range []string{"", DefaultReverseToken, "  "} {
+			for _, token := range []string{"", DefaultReverseToken, "  ", " " + DefaultReverseToken + "\t"} {
 				cfg := Config{}
 				if side == "server" {
 					cfg.Server = ServerConfig{BindAddr: "127.0.0.1:443", Transport: tr, Token: token}

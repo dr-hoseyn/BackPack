@@ -112,6 +112,9 @@ func PreviewBody(name, body string) (EditPreview, error) {
 	if err := core.CheckName(name); err != nil {
 		return EditPreview{}, err
 	}
+	if _, err := decodeEditConfig(body); err != nil {
+		return EditPreview{}, err
+	}
 	before, err := os.ReadFile(app.ConfigPath(name))
 	if err != nil {
 		return EditPreview{}, err

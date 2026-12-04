@@ -13,7 +13,7 @@ import (
 	"github.com/backpack/backpack/internal/amneziawg"
 )
 
-func (s *ConnTestIran) startAWGCase(id string, used map[int]bool, enabled bool) {
+func (s *ConnTestIran) startAWGCase(ctx context.Context, id string, used map[int]bool, enabled bool) {
 	c := &connTestCase{kind: "awg", tr: "awg", name: "ct-" + id + "-awg"}
 	s.cases = append(s.cases, c)
 	if !enabled || !s.root {
@@ -45,7 +45,7 @@ func (s *ConnTestIran) startAWGCase(id string, used map[int]bool, enabled bool) 
 		return
 	}
 	c.link = ShareLink{Kind: "awg", From: "iran", Name: c.name, Tr: "awg", Tok: a.PresharedKey, Port: strconv.Itoa(port), Host: s.link.Host, AWGPeer: string(peer)}
-	e, err := startCTEngine(s.dir, c.name, body)
+	e, err := startCTEngine(ctx, s.dir, c.name, body)
 	if err != nil {
 		c.skip = err.Error()
 		return

@@ -26,7 +26,8 @@ func (cfg *Config) ValidateWSSPrivateToken() error {
 		for _, tr := range side.fallbacks {
 			secure = secure || tr == WSS || tr == WSSMUX
 		}
-		if secure && (strings.TrimSpace(side.token) == "" || side.token == DefaultReverseToken) {
+		token := strings.TrimSpace(side.token)
+		if secure && (token == "" || token == DefaultReverseToken) {
 			return fmt.Errorf("%s WSS requires a private token; set the same strong random token on both peers instead of the public built-in default", side.name)
 		}
 	}

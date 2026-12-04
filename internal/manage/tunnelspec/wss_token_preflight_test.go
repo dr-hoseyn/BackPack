@@ -46,3 +46,12 @@ func TestWSSPrivateTokenIsCheckedBeforeSettingsApply(t *testing.T) {
 		})
 	}
 }
+
+func TestRawPreviewChecksTheWSSPrivateToken(t *testing.T) {
+	spec := Spec{Role: "client", Transport: "tcp", RemoteAddr: "example.test:443",
+		FallbackTransports: []string{"wssmux"}, Token: "backpack"}
+	_, err := PreviewBody("wss-token-preview-fixture", spec.Render())
+	if err == nil || !strings.Contains(err.Error(), "client WSS requires a private token") {
+		t.Fatalf("raw preview returned %v, want the private token error", err)
+	}
+}
