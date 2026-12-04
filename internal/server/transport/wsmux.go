@@ -577,14 +577,10 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 // opened it rather than with the generation — which now outlives its clients.
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
-	var udpWriteTimeout time.Duration
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
-		udpWriteTimeout = udpIdleTimeout
 	}
-	return muxSession{
-		udpWriteTimeout: udpWriteTimeout,
-
+	loop := muxSession{
 		relayFrame:    frameSize,
 		tracePort:     s.tracePort,
 		ctx:           owner,
@@ -602,6 +598,10 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 			s.countGeneration(g.ctx, counter, delta)
 		},
 	}
+	if s.config.Mode == config.WSSMUX {
+		loop.udpWriteTimeout = udpIdleTimeout
+	}
+	return loop
 }
 
 // forwarder is this transport's forwarded ports for one generation.
