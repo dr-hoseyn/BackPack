@@ -23,6 +23,7 @@ import (
 type pooledMuxSession struct {
 	*smux.Session
 	owner        context.Context
+	confirmed    <-chan struct{} // nil for carriers without an admission acknowledgement
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int

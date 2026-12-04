@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"net"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -12,6 +13,7 @@ import (
 	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
+	"github.com/xtaci/smux"
 )
 
 func TestWSSMuxAdmissionMetricsExpireWithGeneration(t *testing.T) {
@@ -176,6 +178,57 @@ func TestWSSMuxRejectsCarriersAboveLimitAndReleasesCapacity(t *testing.T) {
 		t.Fatalf("released capacity rejected a new carrier: %v", err)
 	}
 	replacement.Close()
+}
+
+func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1}, silentLogger())
+		g := s.newGen(ctx)
+		go s.handleLoop(g)
+
+		enqueue := func(confirmed <-chan struct{}) *smux.Session {
+			t.Helper()
+			local, peer := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			cfg := smux.DefaultConfig()
+			cfg.KeepAliveDisabled = true
+			session, err := smux.Client(local, cfg)
+			if err != nil {
+				local.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { session.Close() })
+			if !enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{Session: session, owner: ctx, confirmed: confirmed}) {
+				t.Fatal("carrier was rejected by the pool queue")
+			}
+			return session
+		}
+		checkReady := func(want int32) {
+			t.Helper()
+			synctest.Wait()
+			g.localChannel.mu.Lock()
+			waiters := len(g.localChannel.readyWaiters)
+			g.localChannel.mu.Unlock()
+			if carriers := atomic.LoadInt32(&s.sessionCounter); carriers != want || waiters != int(want) {
+				t.Fatalf("got %d counted carriers and %d ready waiters, want %d", carriers, waiters, want)
+			}
+		}
+
+		confirmed := make(chan struct{})
+		enqueue(confirmed)
+		checkReady(0)
+		enqueue(nil)
+		checkReady(1)
+		close(confirmed)
+		checkReady(2)
+
+		abandoned := enqueue(make(chan struct{}))
+		checkReady(2)
+		abandoned.Close()
+		checkReady(2)
+	})
 }
 
 func TestWSSMuxAcknowledgesDataAdmissionAndReleasesCapacity(t *testing.T) {
