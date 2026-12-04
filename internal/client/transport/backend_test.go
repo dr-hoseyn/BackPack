@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -355,6 +356,107 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 	}
 	if _, err := user.Read(make([]byte, 1)); err == nil {
 		t.Fatal("canceled UDP flow left tunnel open")
+	}
+}
+
+type udpRelayFINWire struct {
+	net.Conn
+	hold    atomic.Bool
+	started func()
+	resume  <-chan struct{}
+}
+
+func (c *udpRelayFINWire) Write(p []byte) (int, error) {
+	if c.hold.Load() {
+		c.started()
+		<-c.resume
+	}
+	return c.Conn.Write(p)
+}
+
+func TestWSMuxUDPClosesBackendWhileFINIsBlocked(t *testing.T) {
+	backend, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	destination := backend.LocalAddr().(*net.UDPAddr)
+	conn, err := net.DialUDP("udp4", nil, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	a, b := net.Pipe()
+	finStarted, resume := make(chan struct{}), make(chan struct{})
+	releaseFIN := sync.OnceFunc(func() { close(resume) })
+	wire := &udpRelayFINWire{Conn: a, started: sync.OnceFunc(func() { close(finStarted) }), resume: resume}
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	local, err := smux.Server(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	remote, err := smux.Client(b, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	defer releaseFIN()
+	out, err := remote.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := local.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		relayUDPBackend(ctx, in, conn, silentLogger(), nil, 0, false)
+	}()
+	defer func() {
+		releaseFIN()
+		cancel()
+		<-done
+	}()
+	_ = out.SetWriteDeadline(time.Now().Add(time.Second))
+	if err := network.WriteDatagram(out, []byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	_ = backend.SetReadDeadline(time.Now().Add(time.Second))
+	var packet [32]byte
+	n, _, err := backend.ReadFromUDP(packet[:])
+	if err != nil || string(packet[:n]) != "request" {
+		t.Fatalf("backend request = %q, %v", packet[:n], err)
+	}
+
+	wire.hold.Store(true)
+	if err := out.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finStarted:
+	case <-time.After(time.Second):
+		t.Fatal("the relay did not try to send its FIN")
+	}
+	if _, err := conn.Write([]byte("probe")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("UDP backend socket stayed open while the stream sent its FIN: %v", err)
+	}
+
+	releaseFIN()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the UDP relay did not stop after sending its FIN")
+	}
+	if local.IsClosed() {
+		t.Fatal("closing the UDP relay closed the shared carrier")
 	}
 }
 
