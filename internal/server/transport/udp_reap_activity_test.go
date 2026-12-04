@@ -16,9 +16,7 @@ func TestUDPReaperKeepsAFlowThatBecameActiveDuringTheSweep(t *testing.T) {
 		fw := &udpForwarder{logger: quietLogger(), batchReads: true, flows: make(map[netip.AddrPort]*udpFlow)}
 		first := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5000"))
 		second := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5001"))
-		stale := time.Now().Add(-2 * udpIdleTimeout).UnixNano()
-		first.lastSeen.Store(stale)
-		second.lastSeen.Store(stale)
+		time.Sleep(2 * udpIdleTimeout)
 		fw.flows[first.key], fw.flows[second.key] = first, second
 		first.writeMu.Lock()
 		second.writeMu.Lock()
@@ -63,6 +61,42 @@ func TestUDPReaperKeepsAFlowThatBecameActiveDuringTheSweep(t *testing.T) {
 		n, err := network.ReadDatagram(resumed, buf[:])
 		if err != nil || string(buf[:n]) != payload {
 			t.Fatalf("retained flow yielded %q, %v", buf[:n], err)
+		}
+	})
+}
+
+func TestUDPReaperMeasuresIdleTimeFromTheLastDatagram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fw := &udpForwarder{logger: quietLogger(), flows: make(map[netip.AddrPort]*udpFlow)}
+		flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5000"))
+		fw.flows[flow.key] = flow
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go fw.reap(ctx)
+		synctest.Wait()
+
+		time.Sleep(udpIdleTimeout / 2)
+		if !flow.deliver([]byte("next datagram")) {
+			t.Fatal("live UDP flow refused a datagram")
+		}
+		if got := time.Duration(flow.lastSeen.Load()); got != udpIdleTimeout/2 {
+			t.Errorf("last activity = %v since flow creation, want %v", got, udpIdleTimeout/2)
+		}
+
+		time.Sleep(3 * udpIdleTimeout / 4)
+		synctest.Wait()
+		select {
+		case <-flow.done:
+			t.Fatal("UDP flow expired before its last datagram became idle")
+		default:
+		}
+
+		time.Sleep(udpIdleTimeout / 2)
+		synctest.Wait()
+		select {
+		case <-flow.done:
+		default:
+			t.Fatal("idle UDP flow did not expire")
 		}
 	})
 }

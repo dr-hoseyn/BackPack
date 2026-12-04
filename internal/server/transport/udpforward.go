@@ -198,17 +198,17 @@ func (fw *udpForwarder) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-udpIdleTimeout).UnixNano()
+			now := time.Now()
 			fw.mu.Lock()
 			var stale []*udpFlow
 			for _, f := range fw.flows {
-				if seen := f.lastSeen.Load(); seen != udpFlowClosing && seen < cutoff {
+				if f.isIdleAt(now, f.lastSeen.Load()) {
 					stale = append(stale, f)
 				}
 			}
 			fw.mu.Unlock()
 			for _, f := range stale {
-				f.closeIfIdle(cutoff)
+				f.closeIfIdle(now)
 			}
 		}
 	}
@@ -272,7 +272,8 @@ type udpFlow struct {
 	readMu       sync.Mutex
 	writeMu      sync.Mutex
 	pendingFrame []byte
-	lastSeen     atomic.Int64
+	started      time.Time    // elapsed idle time uses the monotonic clock
+	lastSeen     atomic.Int64 // nanoseconds since started, or udpFlowClosing
 
 	// pending holds the tail of a frame a short Read could not finish.
 	pending []byte
@@ -285,30 +286,33 @@ type udpFlow struct {
 }
 
 func newUDPFlow(fw *udpForwarder, peer netip.AddrPort) *udpFlow {
-	f := &udpFlow{
-		fwd:  fw,
-		peer: net.UDPAddrFromAddrPort(peer),
-		key:  peer,
-		in:   make(chan []byte, udpFlowQueue),
-		done: make(chan struct{}),
+	return &udpFlow{
+		fwd:     fw,
+		peer:    net.UDPAddrFromAddrPort(peer),
+		key:     peer,
+		in:      make(chan []byte, udpFlowQueue),
+		done:    make(chan struct{}),
+		started: time.Now(),
 	}
-	f.lastSeen.Store(time.Now().UnixNano())
-	return f
 }
 
 const udpFlowClosing = math.MinInt64
 
+func (f *udpFlow) isIdleAt(now time.Time, seen int64) bool {
+	return seen != udpFlowClosing && time.Duration(seen) < now.Sub(f.started)-udpIdleTimeout
+}
+
 // Claim retirement only while the observed activity is still current.
-func (f *udpFlow) closeIfIdle(cutoff int64) {
+func (f *udpFlow) closeIfIdle(now time.Time) {
 	seen := f.lastSeen.Load()
-	if seen != udpFlowClosing && seen < cutoff && f.lastSeen.CompareAndSwap(seen, udpFlowClosing) {
+	if f.isIdleAt(now, seen) && f.lastSeen.CompareAndSwap(seen, udpFlowClosing) {
 		f.fwd.logger.Debugf("closing idle UDP flow from %s", f.peer)
 		f.Close()
 	}
 }
 
 func (f *udpFlow) touch() bool {
-	now := time.Now().UnixNano()
+	now := time.Since(f.started).Nanoseconds()
 	for seen := f.lastSeen.Load(); seen != udpFlowClosing; seen = f.lastSeen.Load() {
 		if now <= seen || f.lastSeen.CompareAndSwap(seen, now) {
 			return true
