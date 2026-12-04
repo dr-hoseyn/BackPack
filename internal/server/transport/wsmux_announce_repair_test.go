@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 )
@@ -143,6 +144,9 @@ func TestWSSMuxChecksQueuedDemandAfterTheLostCarrierReleasesAdmission(t *testing
 				go session.Close()
 				<-wire.closing
 				synctest.Wait()
+				if got := atomic.LoadInt32(&server.sessionCounter); got != 1 {
+					t.Fatalf("count while the lost carrier still held admission = %d, want 1", got)
+				}
 				if got := len(requests); got != 0 {
 					t.Fatalf("got %d repairs before admission was released", got)
 				}
@@ -163,4 +167,106 @@ func TestWSSMuxChecksQueuedDemandAfterTheLostCarrierReleasesAdmission(t *testing
 			})
 		})
 	}
+}
+
+func TestWSSMuxCountsLateUserDemandWhileLostCarrierFinishesRelayCleanup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
+	s.config.MuxCon = 4
+	g := s.newGen(s.run.context())
+	s.countGeneration(g.ctx, &s.sessionCounter, 2)
+	worker := s.session(g, g.ctx)
+
+	wire, peer := net.Pipe()
+	defer peer.Close()
+	released := make(chan struct{})
+	worker.admissionReleased = released
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+		close(released)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	remote, err := smux.Server(peer, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+
+	local, user := net.Pipe()
+	defer user.Close()
+	relayClosing, resumeRelay := make(chan struct{}), make(chan struct{})
+	relayStartedClosing := sync.OnceFunc(func() { close(relayClosing) })
+	finishRelay := sync.OnceFunc(func() { close(resumeRelay) })
+	defer finishRelay()
+	relay := &heldWSSMuxRelayClose{Conn: local, beforeClose: func() {
+		relayStartedClosing()
+		<-resumeRelay
+	}}
+	if !worker.limits.acquire() {
+		t.Fatal("could not reserve a user slot")
+	}
+	forward := portForwarder{muxQueue: g.localChannel, expireQueued: worker.dropLocal,
+		queued: func() { worker.add(worker.streams, 1) },
+	}
+	const target = "127.0.0.1:8081"
+	if !forward.offer(LocalTCPConn{conn: relay, remoteAddr: target, timeCreated: nowMillis()}) {
+		t.Fatal("could not queue the first user")
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); worker.run(session) }()
+	_ = remote.SetDeadline(time.Now().Add(time.Second))
+	stream, err := remote.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.SetReadDeadline(time.Now().Add(time.Second))
+	if got, err := utils.ReceiveBinaryString(stream); err != nil || got != target {
+		t.Fatalf("destination = %q, err = %v", got, err)
+	}
+
+	go session.Close()
+	for _, stage := range []<-chan struct{}{released, relayClosing} {
+		select {
+		case <-stage:
+		case <-ctx.Done():
+			t.Fatal("carrier or its relay did not begin shutdown")
+		}
+	}
+	for atomic.LoadInt32(&s.sessionCounter) != 1 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("released carrier was still counted while its relay was closing")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if g.localChannel.hasPending() || len(g.capacityRequests) != 0 {
+		t.Fatal("fixture had demand before the late user arrived")
+	}
+
+	// The lost carrier released admission. A new demand must see one
+	// available carrier even while the old user relay holds its quota.
+	s.queueCapacityRequest(g, nowMillis())
+	if len(g.capacityRequests) != 1 {
+		t.Fatalf("late demand was suppressed while %d carriers were counted", atomic.LoadInt32(&s.sessionCounter))
+	}
+	finishRelay()
+	<-done
+	if got := atomic.LoadInt32(&s.sessionCounter); got != 1 {
+		t.Fatalf("count after relay cleanup = %d, want the remaining carrier", got)
+	}
+}
+
+type heldWSSMuxRelayClose struct {
+	net.Conn
+	beforeClose func()
+}
+
+func (c *heldWSSMuxRelayClose) Close() error {
+	c.beforeClose()
+	return c.Conn.Close()
 }

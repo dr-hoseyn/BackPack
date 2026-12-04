@@ -201,10 +201,18 @@ func (m muxSession) run(session *smux.Session) {
 		session.Close()
 		queuedOnly := !retired && started && m.repairPendingOnLoss
 		if repairAfterClose || queuedOnly {
-			m.requestReplacementAfterAdmission(owner, queuedOnly)
+			m.waitForAdmissionRelease(owner)
+			if queuedOnly {
+				// New demand can arrive while the disconnected relay workers
+				// are still cleaning up. Count the released carrier out now.
+				m.add(m.sessions, -1)
+			}
+			if owner.Err() == nil && (!queuedOnly || m.local.hasPending()) {
+				m.requestReplacement()
+			}
 		}
 		workers.Wait()
-		if !retired {
+		if !retired && !queuedOnly {
 			m.add(m.sessions, -1)
 		}
 	}()
@@ -464,16 +472,12 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 	}
 }
 
-func (m muxSession) requestReplacementAfterAdmission(owner context.Context, queuedOnly bool) {
+func (m muxSession) waitForAdmissionRelease(owner context.Context) {
 	if m.admissionReleased != nil {
 		select {
 		case <-m.admissionReleased:
 		case <-owner.Done():
-			return
 		}
-	}
-	if owner.Err() == nil && (!queuedOnly || m.local.hasPending()) {
-		m.requestReplacement()
 	}
 }
 
