@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,5 +117,97 @@ func TestClosingAnOldUDPFlowPreservesItsReplacement(t *testing.T) {
 	replacement.Close()
 	if len(fw.flows) != 0 {
 		t.Fatal("closed replacement left its source mapping behind")
+	}
+}
+
+func TestWSSMuxUDPFirstDatagramReachesTheReplacementOfAClosingFlow(t *testing.T) {
+	fw := testForwarder(t, "9000")
+	fw.batchReads = true
+	admitted := make(chan *udpFlow, 2)
+	listenerDone := make(chan struct{})
+	go func() {
+		defer close(listenerDone)
+		fw.run(func(conn net.Conn, _ string) bool {
+			admitted <- conn.(*udpFlow)
+			return true
+		})
+	}()
+	defer func() { fw.close(); <-listenerDone }()
+
+	peer, err := net.Dial("udp4", fw.conn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	receiveFlow := func() *udpFlow {
+		t.Helper()
+		select {
+		case flow := <-admitted:
+			return flow
+		case <-time.After(time.Second):
+			t.Fatal("opening datagram did not create an admissible flow")
+			return nil
+		}
+	}
+	if _, err := peer.Write([]byte("previous flow")); err != nil {
+		t.Fatal(err)
+	}
+	old := receiveFlow()
+	old.writeMu.Lock()
+	unblock := sync.OnceFunc(old.writeMu.Unlock)
+	defer unblock()
+	oldClosed := make(chan struct{})
+	go func() { old.Close(); close(oldClosed) }()
+	select {
+	case <-old.done:
+	case <-time.After(time.Second):
+		t.Fatal("old flow did not begin closing")
+	}
+
+	const opening = "first packet for the replacement"
+	if _, err := peer.Write([]byte(opening)); err != nil {
+		t.Fatal(err)
+	}
+	replacement := receiveFlow()
+	if replacement == old {
+		t.Fatal("the retired flow was admitted again")
+	}
+	type packet struct {
+		payload string
+		err     error
+	}
+	read := make(chan packet, 1)
+	go func() {
+		buf := make([]byte, len(opening))
+		n, err := network.ReadDatagram(replacement, buf)
+		read <- packet{string(buf[:n]), err}
+	}()
+	select {
+	case got := <-read:
+		if got.err != nil || got.payload != opening {
+			t.Fatalf("replacement received %q, %v, want the opening datagram", got.payload, got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replacement did not receive its opening datagram")
+	}
+
+	forwarderClosed := make(chan struct{})
+	go func() { fw.close(); close(forwarderClosed) }()
+	<-listenerDone
+	select {
+	case <-forwarderClosed:
+		t.Fatal("forwarder closed while the retired flow was still held")
+	case <-time.After(25 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case <-oldClosed:
+	case <-time.After(time.Second):
+		t.Fatal("retired flow did not finish closing")
+	}
+	select {
+	case <-forwarderClosed:
+	case <-time.After(time.Second):
+		t.Fatal("forwarder did not finish closing")
 	}
 }

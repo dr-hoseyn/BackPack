@@ -51,6 +51,53 @@ func TestMuxPoolRepairsAFloorLossBeforeTheNextTick(t *testing.T) {
 	})
 }
 
+func TestMuxPoolUsesElapsedTimeAfterADelayedSizingTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var open, taken int32
+		resume := make(chan struct{})
+		firstReport := true
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 2, maxSize: 8, mux: true,
+			open: &open, taken: &taken,
+			spawn: func(fn func()) { fn() },
+			dial:  func() { atomic.AddInt32(&open, 1) },
+			reportData: func(int) {
+				if firstReport {
+					firstReport = false
+					select {
+					case <-resume:
+					case <-ctx.Done():
+					}
+				}
+			},
+		}.maintain()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		// Four requests per second are below the threshold for two live
+		// carriers, even if the sampler is delayed for three seconds.
+		for range 3 {
+			atomic.AddInt32(&taken, 4)
+			time.Sleep(time.Second)
+		}
+		close(resume)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&open); got != 2 {
+			t.Fatalf("delayed sample increased the pool to %d carriers, want 2", got)
+		}
+
+		atomic.AddInt32(&taken, 12)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&open); got <= 2 {
+			t.Fatalf("genuine one-second burst did not grow the pool: %d carriers", got)
+		}
+	})
+}
+
 func TestABurstGetsCapacityBeforeTheServerPairingDeadline(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var open, taken int32
