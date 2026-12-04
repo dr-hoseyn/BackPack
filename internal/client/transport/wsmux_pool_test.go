@@ -2,11 +2,16 @@ package transport
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 func TestWSSMuxGrowthRequiresSustainedLoadAndCPUHeadroom(t *testing.T) {
@@ -87,4 +92,75 @@ func TestWSSMuxCarrierFlappingCannotKeepWarmupDialing(t *testing.T) {
 			t.Fatalf("the next tick launched %d repairs, want 2", repairs)
 		}
 	})
+}
+
+func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
+	upgrades := make(chan time.Time, 16)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upgrades <- time.Now()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	client := NewWSMuxClient(t.Context(), &WsMuxConfig{Mode: config.WSSMUX,
+		Endpoints: network.NewEndpoints(addr), Token: "deferred-capacity-test-token",
+		ConnPoolSize: 1, MaxSessions: 2, DialTimeOut: time.Second}, silentLogger())
+	defer func() { client.state.Stop(); client.state.Wait() }()
+
+	// The floor is already installed. An explicit control request, not
+	// floor repair, must replace the missing capacity for a queued user.
+	atomic.StoreInt32(&client.poolConnections, 1)
+	reopen := time.Now().Add(300 * time.Millisecond)
+	client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: {fullUntil: reopen}}
+	request := client.control().asked
+	for range 12 {
+		request()
+	}
+
+	select {
+	case started := <-upgrades:
+		if started.Before(reopen) {
+			t.Fatal("data upgrade bypassed the route cooldown")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server capacity request was lost while the route cooled down")
+	}
+	client.state.Wait()
+	if extra := len(upgrades); extra != 0 {
+		t.Fatalf("coalesced capacity requests launched %d extra dials", extra)
+	}
+}
+
+func TestWSSMuxDeferredCapacityRequestIsBoundedByPairingAndGeneration(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		cooldown time.Duration
+		stop     bool
+	}{
+		{name: "pairing expired", cooldown: 4 * time.Second},
+		{name: "generation stopped", cooldown: time.Second, stop: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const addr = "missing-port"
+				client := NewWSMuxClient(t.Context(), &WsMuxConfig{Mode: config.WSSMUX,
+					Endpoints: network.NewEndpoints(addr), EdgeIP: "127.0.0.1",
+					ConnPoolSize: 1, MaxSessions: 2, DialTimeOut: time.Second}, silentLogger())
+				defer func() { client.state.Stop(); client.state.Wait() }()
+				client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: {
+					retryAt: time.Now().Add(tt.cooldown),
+				}}
+				client.control().asked()
+				synctest.Wait()
+				if tt.stop {
+					client.state.Stop()
+				}
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if got := client.dataRoutes.snapshot([]string{addr}); len(got) != 0 {
+					t.Fatalf("stale capacity request attempted an upgrade: %+v", got)
+				}
+			})
+		})
+	}
 }

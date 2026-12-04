@@ -264,7 +264,7 @@ func (c *Collector) Snapshot() Snapshot {
 		Connected:    connected.Load(),
 	}
 	s.WSMuxData = wsMuxData.Load()
-	s.WSMuxAdmission = wsMuxAdmission.Load()
+	s.WSMuxAdmission = wsMuxAdmissionSnapshot()
 	if live, target, configured, mbps := PoolState(); configured > 0 {
 		s.Pool = &PoolStats{Live: live, Target: target, Configured: configured, Mbps: mbps}
 	}
