@@ -192,7 +192,9 @@ func testConnectionTestAcrossIPv6(t *testing.T, only string) {
 	script, _ := filepath.Abs(filepath.Join("testdata", "conntestlive.sh"))
 	self, _ := os.Executable()
 	w := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	// Bound each namespace run independently so a hung child cannot eat
+	// the package deadline before this test can print the endpoints' logs.
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Second)
 	defer cancel()
 	args := []string{"--net", "--mount", "--fork", "--", script}
 	if os.Geteuid() != 0 {
@@ -201,9 +203,17 @@ func testConnectionTestAcrossIPv6(t *testing.T, only string) {
 	cmd := exec.CommandContext(ctx, "unshare", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), "BIN="+bin, "TESTBIN="+self, "W="+w, "SOAK=3", "CT_IPV6=1", "PATHMTU=1400", "ONLY="+only, "FILTER=")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "RESULT DONE") {
+		if ctx.Err() != nil {
+			for _, name := range []string{"iran.out", "kharej.out"} {
+				if log, readErr := os.ReadFile(filepath.Join(w, name)); readErr == nil {
+					t.Logf("%s:\n%s", name, log)
+				}
+			}
+		}
 		t.Fatalf("IPv6 path: %v\n%s", err, out)
 	}
 	// A delay-only fixture must not introduce queue-overflow loss. Report it
