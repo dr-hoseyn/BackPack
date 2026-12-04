@@ -215,7 +215,9 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		endpoints := c.config.Endpoints.All()
 		p.canDial = c.dataDialGate()
+		p.routeRetryAt = func(now time.Time) time.Time { return c.dataRoutes.nextEligible(endpoints, now) }
 		p.reportData = func(idle int) {
 			metrics.ReportWSMuxData(metrics.WSMuxDataStats{
 				Pending: int(atomic.LoadInt32(&c.dialingConnections)), Idle: idle,
