@@ -92,11 +92,13 @@ func startFor(pid int) int {
 // Free returns a loopback port that is free for both TCP and UDP and has not
 // been issued before in this run.
 //
-// Test binaries on the same host reserve the number until the test finishes.
-// An unrelated process can still bind it before the caller does.
+// Test binaries running as the same user reserve the number until the test
+// finishes. An unrelated process can still bind it before the caller does.
 func Free(t *testing.T) int {
 	t.Helper()
-	dir := filepath.Join(os.TempDir(), "backpack-testport")
+	// CI runs elevated and ordinary test binaries using the same temp
+	// directory. Give each user its own private reservation directory.
+	dir := filepath.Join(os.TempDir(), "backpack-testport-"+strconv.Itoa(os.Geteuid()))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatalf("create loopback port reservation directory: %v", err)
 	}
