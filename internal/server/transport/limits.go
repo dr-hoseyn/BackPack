@@ -89,6 +89,9 @@ func (l *limiter) wrap(ctx context.Context, conn net.Conn) net.Conn {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	if flow, ok := conn.(*udpFlow); ok {
+		flow.bindPacingCancel(cancel)
+	}
 	return &limitedConn{Conn: conn, bucket: l.bucket, ctx: ctx, cancel: cancel}
 }
 
@@ -129,8 +132,15 @@ func (c *limitedConn) Close() error {
 func (c *limitedConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
-		if waitErr := waitWithDeadline(c.ctx, c.bucket, n, &c.readDeadline); err == nil {
-			err = waitErr
+		if waitErr := waitWithDeadline(c.ctx, c.bucket, n, &c.readDeadline); waitErr != nil {
+			// A UDP flow can expire after we read its data and while the
+			// datagram is still waiting for bandwidth.
+			if _, udp := c.Conn.(*udpFlow); udp && c.ctx.Err() != nil {
+				return 0, waitErr
+			}
+			if err == nil {
+				err = waitErr
+			}
 		}
 	}
 	return n, err

@@ -3,6 +3,7 @@ package manage
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/backpack/backpack/config"
@@ -68,7 +69,13 @@ func EditTunnel(name, host, tunnelPort string, ports []string, apply ...func(Tun
 			if h == "" || !validPort(p) {
 				return fmt.Errorf("invalid server address or port")
 			}
-			s.RemoteAddr = net.JoinHostPort(h, p)
+			addr := net.JoinHostPort(h, p)
+			if addr != s.RemoteAddr {
+				s.RemoteAddr = addr
+				if err := retainWSMuxEndpointOverrides(&s); err != nil {
+					return err
+				}
+			}
 		}
 		changed = true
 	}
@@ -129,7 +136,31 @@ func SetFallbackAddrs(name string, addrs []string, apply ...func(TunnelSpec) err
 		s.HealthFailover, s.LoadBalance = false, false
 	}
 	s.FallbackAddrs = clean
+	if err := retainWSMuxEndpointOverrides(&s); err != nil {
+		return err
+	}
 	return applySpecUsing(s, apply)
+}
+
+// Route overrides belong to an endpoint even when it changes between primary
+// and fallback. Rebuild the map for an address edit so a preview does not
+// modify the loaded settings and only addresses in the new list keep overrides.
+func retainWSMuxEndpointOverrides(s *TunnelSpec) error {
+	if len(s.WSSMuxRoutes) == 0 {
+		return nil
+	}
+	client := config.ClientConfig{RemoteAddr: s.RemoteAddr, FallbackAddrs: s.FallbackAddrs}
+	if err := client.NormalizeEndpoints(); err != nil {
+		return err
+	}
+	routes := make(map[string]config.WSSMuxRoute)
+	for endpoint, route := range s.WSSMuxRoutes {
+		if endpoint == client.RemoteAddr || slices.Contains(client.FallbackAddrs, endpoint) {
+			routes[endpoint] = route
+		}
+	}
+	s.WSSMuxRoutes = routes
+	return nil
 }
 
 // ChangeTransport switches an existing tunnel to a different carrier (tcp,

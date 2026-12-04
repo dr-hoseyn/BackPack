@@ -26,37 +26,64 @@ import (
 // pool" looks like — the panel then shows nothing rather than "0 of 0".
 
 var (
-	wsMuxData      atomic.Pointer[WSMuxDataStats]
+	clientPool     atomic.Pointer[PoolReporter]
 	wsMuxAdmission atomic.Pointer[wsMuxAdmissionSource]
-	poolLive       atomic.Int64 // connections open right now
-	poolTarget     atomic.Int64 // size the pool is currently aiming for
-	poolConfigured atomic.Int64 // size the operator asked for
-	poolMbps       atomic.Int64 // throughput over the last interval
 )
 
-// ReportPool records the state of the connection pool. Called by the client
-// transports that maintain one, once per pool tick.
-func ReportPool(live, target, configured, mbps int) {
-	poolLive.Store(int64(live))
-	poolTarget.Store(int64(target))
-	poolConfigured.Store(int64(configured))
-	poolMbps.Store(int64(mbps))
+// PoolReporter owns the samples from one client generation.
+type PoolReporter struct {
+	ctx    context.Context
+	latest atomic.Pointer[poolSample]
+}
+
+type poolSample struct {
+	stats PoolStats
+	data  *WSMuxDataStats
+}
+
+// RegisterPool installs the active generation's reporter. An old reporter
+// can update only its own samples, and its cancellation cannot clear a successor.
+func RegisterPool(ctx context.Context) *PoolReporter {
+	reporter := &PoolReporter{ctx: ctx}
+	if ctx.Err() == nil {
+		clientPool.Store(reporter)
+		context.AfterFunc(ctx, func() { clientPool.CompareAndSwap(reporter, nil) })
+	}
+	return reporter
+}
+
+// Report publishes the pool counters and optional WSSMux route data together.
+// The reporter takes ownership of data and its routes.
+func (r *PoolReporter) Report(stats PoolStats, data *WSMuxDataStats) {
+	if r.ctx.Err() == nil {
+		r.latest.Store(&poolSample{stats: stats, data: data})
+	}
 }
 
 // ClearPool forgets the pool state on disconnect or restart, so a stale size is
 // not reported as current.
 func ClearPool() {
-	wsMuxData.Store(nil)
-	poolLive.Store(0)
-	poolTarget.Store(0)
-	poolConfigured.Store(0)
-	poolMbps.Store(0)
+	clientPool.Store(nil)
 }
 
 // PoolState returns the reported pool state.
 func PoolState() (live, target, configured, mbps int) {
-	return int(poolLive.Load()), int(poolTarget.Load()),
-		int(poolConfigured.Load()), int(poolMbps.Load())
+	if sample := currentPoolSample(); sample != nil {
+		return sample.stats.Live, sample.stats.Target, sample.stats.Configured, sample.stats.Mbps
+	}
+	return 0, 0, 0, 0
+}
+
+func currentPoolSample() *poolSample {
+	reporter := clientPool.Load()
+	if reporter == nil {
+		return nil
+	}
+	sample := reporter.latest.Load()
+	if reporter.ctx.Err() != nil || clientPool.Load() != reporter {
+		return nil
+	}
+	return sample
 }
 
 // WSMuxDataStats separates authenticated data upgrades from the control
@@ -77,11 +104,6 @@ type WSMuxRouteStats struct {
 	LastFailureAt    time.Time `json:"last_failure_at,omitzero"`
 	CapacityRejected uint64    `json:"capacity_rejected,omitempty"`
 	CapacityRetryAt  time.Time `json:"capacity_retry_at,omitzero"`
-}
-
-// ReportWSMuxData takes ownership of stats and its route slice.
-func ReportWSMuxData(stats WSMuxDataStats) {
-	wsMuxData.Store(&stats)
 }
 
 type WSMuxAdmissionStats struct {

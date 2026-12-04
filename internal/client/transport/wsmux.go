@@ -102,7 +102,11 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	c.restart(nil, func() {
+	c.restartWithCheck(nil)
+}
+
+func (c *WsMuxTransport) restartWithCheck(canRestart func() bool) {
+	c.restartWhen(canRestart, nil, func() {
 		drain(c.poolLost)
 		if c.poolReady != nil {
 			drain(c.poolReady)
@@ -131,21 +135,26 @@ func (c *WsMuxTransport) channelDialer() {
 				bo.Wait(c.state.Ctx())
 				continue
 			}
-			// See metrics.Snapshot.Connected: the watchdog asks the engine, not the
-			// socket table.
-			metrics.ReportPeer(tunnelWSConn.RemoteAddr().String())
-			c.state.SetWSConn(tunnelWSConn)
-			c.logger.Info("control channel established successfully")
-
-			c.status.set(fmt.Sprintf("Connected (%s)", c.config.Mode))
-
-			c.state.Go(c.poolMaintainer)
-			loop := c.control()
-			c.state.Go(func() { loop.run() })
-
+			c.activateControl(tunnelWSConn)
 			return
 		}
 	}
+}
+
+func (c *WsMuxTransport) activateControl(conn *websocket.Conn) {
+	if !c.state.adoptWSConn(conn, func() {
+		// The watchdog reads the active peer, and recovery clears this status
+		// after sealing the generation.
+		metrics.ReportPeer(conn.RemoteAddr().String())
+		c.status.set(fmt.Sprintf("Connected (%s)", c.config.Mode))
+	}) {
+		return
+	}
+	c.logger.Info("control channel established successfully")
+
+	c.state.Go(c.poolMaintainer)
+	loop := c.control()
+	c.state.Go(func() { loop.run() })
 }
 
 func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, error) {
@@ -216,11 +225,11 @@ func (c *WsMuxTransport) poolMaintainer() {
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
 		p.canDial = c.dataDialGate()
-		p.reportData = func(idle int) {
-			metrics.ReportWSMuxData(metrics.WSMuxDataStats{
+		p.dataStats = func(idle int) *metrics.WSMuxDataStats {
+			return &metrics.WSMuxDataStats{
 				Pending: int(atomic.LoadInt32(&c.dialingConnections)), Idle: idle,
 				Routes: c.dataRoutes.snapshot(c.config.Endpoints.InPreferenceOrder()),
-			})
+			}
 		}
 	}
 	p.maintain()
@@ -229,7 +238,12 @@ func (c *WsMuxTransport) poolMaintainer() {
 // control is this generation's control loop. The websocket server listens
 // for each heartbeat to be answered.
 func (c *WsMuxTransport) control() controlLoop {
-	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, c.Restart)
+	owner := c.state.Ctx()
+	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, func() {
+		c.restartWithCheck(func() bool {
+			return c.state.Ctx() == owner && owner.Err() == nil
+		})
+	})
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
 		loop.asked = c.wssMuxCapacityRequests(loop.ctx)

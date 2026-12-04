@@ -239,20 +239,27 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 			return uTLSClientConn(ctx, rawConn, sni, timeout, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
 		}
 
-		// Cache only ALPN capability, never credentials or trust. An endpoint
-		// change/failure expires the decision; direct peers retain the full offer.
+		// Cache only ALPN capability, never credentials or trust.
 		cacheKey := addr + "\x00" + edgeIP + "\x00" + sni
-		http11 := settings.tls.HTTP11Only || wssALPN.http11(cacheKey, time.Now())
+		var cachedUntil time.Time
+		if !settings.tls.HTTP11Only {
+			cachedUntil = wssALPN.http11Until(cacheKey, time.Now())
+		}
+		http11 := settings.tls.HTTP11Only || !cachedUntil.IsZero()
 		uconn, err := tlsAttempt(http11)
 		if err != nil {
-			wssALPN.forget(cacheKey)
+			// A canceled or timed-out dial provides no ALPN evidence.
+			var timeoutErr net.Error
+			if !cachedUntil.IsZero() && ctx.Err() == nil && !errors.Is(err, context.Canceled) &&
+				(!errors.As(err, &timeoutErr) || !timeoutErr.Timeout()) {
+				wssALPN.forget(cacheKey, cachedUntil)
+			}
 			return nil, err
 		}
 		if uconn.ConnectionState().NegotiatedProtocol == "h2" {
 			uconn.Close()
 			uconn, err = tlsAttempt(true)
 			if err != nil {
-				wssALPN.forget(cacheKey)
 				return nil, err
 			}
 			learnedALPN = cacheKey
