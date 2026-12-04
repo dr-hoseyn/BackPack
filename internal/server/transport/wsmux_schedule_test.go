@@ -768,6 +768,63 @@ func TestWSSMuxClosingCarrierLeavesWhileReplacementIsRanked(t *testing.T) {
 	})
 }
 
+func TestWSSMuxDrainUpdateOnlyRepeatsRankingWhenReadinessChanges(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		enableReady bool
+		wantSamples int32
+	}{
+		{name: "change outside ready pool", wantSamples: 1},
+		{name: "ready carrier stops draining", enableReady: true, wantSamples: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1}, silentLogger())
+				q := server.newGen(ctx).localChannel
+				var draining atomic.Bool
+				draining.Store(true)
+				reopened := wsMuxWaiter(0, nil)
+				reopened.draining = draining.Load
+				started, resume := make(chan struct{}), make(chan struct{})
+				finish := sync.OnceFunc(func() { close(resume) })
+				defer finish()
+				var samples atomic.Int32
+				first := wsMuxWaiter(0, func() int {
+					if samples.Add(1) == 1 {
+						close(started)
+						<-resume
+					}
+					if tt.enableReady {
+						return 1
+					}
+					return 0
+				})
+				q.wait(first)
+				if tt.enableReady {
+					q.wait(reopened)
+				}
+				if !q.push(LocalTCPConn{timeCreated: 1}, nil) {
+					t.Fatal("could not queue user")
+				}
+				<-started
+				q.applyDrain(func() { draining.Store(false) })
+				finish()
+				synctest.Wait()
+				if got := samples.Load(); got != tt.wantSamples {
+					t.Fatalf("drain update sampled the first carrier %d times, want %d", got, tt.wantSamples)
+				}
+				if tt.enableReady {
+					takeScheduledWSMux(t, q, reopened, 1)
+				} else {
+					takeScheduledWSMux(t, q, first, 1)
+				}
+			})
+		})
+	}
+}
+
 func TestWSMuxDrainAfterNotificationPreservesFIFO(t *testing.T) {
 	q := newBalancedMuxLocalQueue(2)
 	var draining atomic.Bool

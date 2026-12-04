@@ -310,10 +310,22 @@ type muxCarrierChoice struct {
 func (q *muxLocalQueue) applyDrain(update func()) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// A policy update may mention only disconnected peers or carriers that
+	// are still serving a request. Only an eligibility change in the ready
+	// set invalidates samples taken during this update.
+	unavailable := make([]bool, len(q.readyWaiters))
+	for i, waiter := range q.readyWaiters {
+		unavailable[i] = waiter.unavailable()
+	}
 	update()
-	q.readyVersion++
-	q.readyInvalidated = q.readyVersion
-	q.lastDrainVersion = q.readyVersion
+	for i, waiter := range q.readyWaiters {
+		if unavailable[i] != waiter.unavailable() {
+			q.readyVersion++
+			q.readyInvalidated = q.readyVersion
+			q.lastDrainVersion = q.readyVersion
+			break
+		}
+	}
 	q.notify()
 }
 
