@@ -509,17 +509,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {
-					if session.localIdle {
-						if g.localChannel.hasPending() {
-							return false
-						}
-					} else {
-						in, out := metrics.Traffic()
-						if !g.idleTraffic.quiet(time.Now(), in, out) {
-							return false
-						}
-					}
-					return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
+					return s.retireIdleCarrier(g, session)
 				}
 			}
 			if g.interactiveSlots != nil {
@@ -537,6 +527,27 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			go loop.run(session.Session)
 		}
 	}
+}
+
+func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession) bool {
+	if !session.localIdle {
+		in, out := metrics.Traffic()
+		if !g.idleTraffic.quiet(time.Now(), in, out) {
+			return false
+		}
+	}
+	if s.config.Mode == config.WSSMUX {
+		// Commit retirement and observe both user queues under one lock.
+		// Otherwise a forwarder can enqueue between the empty check and
+		// the carrier count update.
+		queue := g.localChannel
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		if queue.depth() != 0 {
+			return false
+		}
+	}
+	return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
 }
 
 // tlsSettings describes how this listener should obtain its certificate:
