@@ -144,12 +144,13 @@ func (r *wsMuxDataRoutes) quickBudget(addr string, fallback, limit time.Duration
 	return min(limit, max(fallback, min(3*time.Second, 2*duration)))
 }
 
-// prioritizeContinuation moves the route that has waited longest for a full
-// continuation window to the front. Equal histories keep preference order.
-func (r *wsMuxDataRoutes) prioritizeContinuation(addrs []string, quickStarted []time.Time) bool {
+// selectContinuations keeps this round's eligible routes and moves the one
+// that has waited longest for a full window to the front. With a reserved
+// pair of upgrade slots, claim that route's probe before dividing the budget.
+func (r *wsMuxDataRoutes) selectContinuations(addrs []string, quickStarted []time.Time, now time.Time, claim bool) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := time.Now()
+	eligible := 0
 	best := -1
 	var oldest time.Time
 	for i, addr := range addrs {
@@ -158,15 +159,24 @@ func (r *wsMuxDataRoutes) prioritizeContinuation(addrs []string, quickStarted []
 			continue
 		}
 		if best == -1 || state.lastFullContinuation.Before(oldest) {
-			best, oldest = i, state.lastFullContinuation
+			best, oldest = eligible, state.lastFullContinuation
 		}
+		addrs[eligible], quickStarted[eligible] = addr, quickStarted[i]
+		eligible++
 	}
 	if best == -1 {
-		return false
+		return 0
 	}
-	addrs[0], addrs[best] = addrs[best], addrs[0]
-	quickStarted[0], quickStarted[best] = quickStarted[best], quickStarted[0]
-	return true
+	addr, started := addrs[best], quickStarted[best]
+	copy(addrs[1:best+1], addrs[:best])
+	copy(quickStarted[1:best+1], quickStarted[:best])
+	addrs[0], quickStarted[0] = addr, started
+	if claim {
+		state := r.routes[addr]
+		state.probe = true
+		r.routes[addr] = state
+	}
+	return eligible
 }
 
 func (r *wsMuxDataRoutes) recordFullContinuation(addr string, started time.Time) {
@@ -289,21 +299,4 @@ func (r *wsMuxDataRoutes) availableFallbacks(endpoints []string, first string, n
 	return slices.DeleteFunc(endpoints, func(addr string) bool {
 		return addr == first || !r.routes[addr].available(now)
 	})
-}
-
-// eligibleContinuations compacts the caller's candidates before they share
-// the remaining round budget. begin still rechecks each route at admission.
-func (r *wsMuxDataRoutes) eligibleContinuations(addrs []string, quickStarted []time.Time, now time.Time) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	eligible := 0
-	for i, addr := range addrs {
-		state := r.routes[addr]
-		if state.probe || now.Before(state.fullUntil) || state.retryAt.IsZero() || !state.started.Equal(quickStarted[i]) {
-			continue
-		}
-		addrs[eligible], quickStarted[eligible] = addr, quickStarted[i]
-		eligible++
-	}
-	return eligible
 }

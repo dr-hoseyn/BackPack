@@ -2,9 +2,11 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,39 @@ import (
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
 )
+
+func TestWSSMuxParallelContinuationClaimsTheNextEligibleRoute(t *testing.T) {
+	now := time.Now()
+	primaryStarted := now.Add(-3 * time.Second)
+	backupStarted := now.Add(-2 * time.Second)
+	lastStarted := now.Add(-time.Second)
+	routes := wsMuxDataRoutes{routes: map[string]wsMuxDataRoute{
+		"primary": {started: primaryStarted, retryAt: now.Add(time.Second)},
+		"backup":  {started: backupStarted, retryAt: now.Add(time.Second)},
+		"last":    {started: lastStarted, retryAt: now.Add(time.Second), lastFullContinuation: lastStarted},
+	}}
+	addrs := []string{"primary", "backup", "last"}
+	started := []time.Time{primaryStarted, backupStarted, lastStarted}
+	if count := routes.selectContinuations(addrs, started, now, false); count != 3 || addrs[0] != "primary" {
+		t.Fatalf("initial continuation selection = %v, count %d", addrs, count)
+	}
+
+	// Another dial claims the original route before this round reserves its slots.
+	if probe, err := routes.begin("primary", now, primaryStarted); !probe || err != nil {
+		t.Fatalf("sibling did not claim the primary: probe=%t, err=%v", probe, err)
+	}
+	count := routes.selectContinuations(addrs, started, now, true)
+	if !slices.Equal(addrs[:count], []string{"backup", "last"}) ||
+		!slices.Equal(started[:count], []time.Time{backupStarted, lastStarted}) {
+		t.Fatalf("eligible continuations with slots = %v, starts %v", addrs[:count], started[:count])
+	}
+	if _, err := routes.begin("backup", now, backupStarted); !errors.Is(err, errWSMuxCooldown) {
+		t.Fatalf("the full-window route was not reserved: %v", err)
+	}
+	if probe, err := routes.begin("last", now, lastStarted); !probe || err != nil {
+		t.Fatalf("the other slot could not admit the last route: probe=%t, err=%v", probe, err)
+	}
+}
 
 func TestWSSMuxTriesAnotherContinuationWhenTheFirstLosesItsRoute(t *testing.T) {
 	const token = "continuation-gate-test-token"
