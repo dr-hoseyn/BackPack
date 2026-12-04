@@ -292,7 +292,8 @@ The control address stays in place. At most 16 WSS Mux upgrades are in flight
 at a time, including requests from pool repair and the control channel.
 A failed data route waits for a jittered exponential cooldown (up to 30
 seconds), then allows one recovery probe at a time. This applies to single
-addresses as well as fallbacks. An explicit admission-limit response uses its
+addresses as well as fallbacks. A quick timeout and its continuation count
+as one failure for backoff. An explicit admission-limit response uses its
 own short cooldown. Other available routes can continue to serve the pool.
 Established carriers use smux keepalives to detect a silent peer. The client
 reconciles lost capacity with the current pool target.

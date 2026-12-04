@@ -619,8 +619,8 @@ func TestWSSMuxRouteBackoffGrowsByFailedProbeAndResetsAfterSuccess(t *testing.T)
 		time.Sleep(time.Millisecond)
 		other := time.Now()
 		time.Sleep(time.Millisecond)
-		routes.finish(addr, started, false, network.ErrWSMuxUnavailable)
-		routes.finish(addr, other, false, network.ErrWSMuxUnavailable)
+		routes.finish(addr, started, time.Time{}, false, network.ErrWSMuxUnavailable)
+		routes.finish(addr, other, time.Time{}, false, network.ErrWSMuxUnavailable)
 		for _, delay := range []time.Duration{2, 4, 8, 16, 30, 30} {
 			state := routes.routes[addr]
 			limit := delay * time.Second
@@ -635,19 +635,19 @@ func TestWSSMuxRouteBackoffGrowsByFailedProbeAndResetsAfterSuccess(t *testing.T)
 			if err != nil || !probe {
 				t.Fatalf("probe refused after retry time: %v", err)
 			}
-			routes.finish(addr, time.Now(), probe, context.Canceled)
+			routes.finish(addr, time.Now(), time.Time{}, probe, context.Canceled)
 			probe, err = routes.begin(addr, time.Now(), time.Time{})
 			if err != nil || !probe {
 				t.Fatalf("cancellation did not release probe: %v", err)
 			}
-			routes.finish(addr, time.Now(), probe, network.ErrWSMuxUnavailable)
+			routes.finish(addr, time.Now(), time.Time{}, probe, network.ErrWSMuxUnavailable)
 		}
 		time.Sleep(time.Until(routes.routes[addr].retryAt))
 		probe, err := routes.begin(addr, time.Now(), time.Time{})
 		if err != nil || !probe {
 			t.Fatalf("recovery probe refused: %v", err)
 		}
-		routes.finish(addr, time.Now(), probe, nil)
+		routes.finish(addr, time.Now(), time.Time{}, probe, nil)
 		if state := routes.routes[addr]; state.failureStreak != 0 || !state.retryAt.IsZero() || state.attempts != 9 {
 			t.Fatalf("successful probe failed to reset route cooldown: %+v", state)
 		}
@@ -684,6 +684,37 @@ func TestWSSMuxQueuedDialUpdatesRouteAfterRecoveryProbe(t *testing.T) {
 			t.Fatalf("failed recovery probe did not advance cooldown: %+v", state)
 		}
 	})
+}
+
+func TestWSSMuxTimeoutContinuationAdvancesBackoffOnce(t *testing.T) {
+	stalled := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer stalled.Close()
+	unavailable := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer unavailable.Close()
+	primary := stalled.Listener.Addr().String()
+	client := &WsMuxTransport{
+		config: &WsMuxConfig{Endpoints: network.NewEndpoints(primary, unavailable.Listener.Addr().String()),
+			Token: "data-cooldown-test-token", Mode: config.WSSMUX, DialTimeOut: 2 * time.Second},
+	}
+	client.logger = silentLogger()
+	if conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{}); err == nil {
+		conn.Close()
+		t.Fatal("neither route should complete a data upgrade")
+	}
+	route := client.dataRoutes.routes[primary]
+	if route.attempts != 2 || route.failures != 2 {
+		t.Fatalf("expected a quick attempt and a failed continuation, got %+v", route)
+	}
+	if route.failureStreak != 1 {
+		t.Fatalf("one failed round advanced the backoff %d times", route.failureStreak)
+	}
+	if remaining := time.Until(route.retryAt); remaining > wsMuxDataRetryDelay {
+		t.Fatalf("first cooldown = %v, want at most %v", remaining, wsMuxDataRetryDelay)
+	}
 }
 
 func TestWSSMuxUnresponsiveCarrierReturnsItsPoolSlot(t *testing.T) {
