@@ -223,6 +223,10 @@ func (s *ConnTestSetup) signal() {
 }
 
 func (s *ConnTestSetup) Start(r ConnTestSetupRequest) error {
+	return s.start(context.Background(), r)
+}
+
+func (s *ConnTestSetup) start(ctx context.Context, r ConnTestSetupRequest) error {
 	if r.ID == "" || len(r.ID) > 64 || len(r.Ports) > 1024 {
 		return fmt.Errorf("a setup request ID and at most 1024 bytes of ports are required")
 	}
@@ -247,6 +251,9 @@ func (s *ConnTestSetup) Start(r ConnTestSetupRequest) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.request != nil {
 		if *s.request == r {
 			return nil
@@ -331,6 +338,9 @@ func (s *ConnTestSetup) waitAck(ctx context.Context, stage string) error {
 		s.mu.Lock()
 		a := s.ack
 		s.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("waiting for kharej %s: %w", stage, err)
+		}
 		if a.Stage == stage {
 			if a.Error != "" {
 				return fmt.Errorf("kharej: %s", a.Error)
@@ -340,7 +350,6 @@ func (s *ConnTestSetup) waitAck(ctx context.Context, stage string) error {
 		select {
 		case <-s.wake:
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for kharej %s: %w", stage, ctx.Err())
 		}
 	}
 }
@@ -426,6 +435,9 @@ func (s *ConnTestSetup) deploy(parent context.Context, r ConnTestSetupRequest) {
 	if err != nil {
 		return
 	}
+	if err = ctx.Err(); err != nil {
+		return
+	}
 	if s.ops.prepare != nil {
 		localAttempted = true
 		iran, err = s.ops.prepare(iran)
@@ -437,6 +449,10 @@ func (s *ConnTestSetup) deploy(parent context.Context, r ConnTestSetupRequest) {
 		return
 	}
 	s.mu.Lock()
+	if err = ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return
+	}
 	s.kharej = kharej
 	s.v.Iran, s.v.Kharej = iran.Name, kharej.Name
 	s.mu.Unlock()
@@ -566,7 +582,7 @@ func ctRunSetupPeer(parent context.Context, a connTestAddr, ops ctSetupOps, upda
 			case "failed", "expired":
 				return fmt.Errorf("%s", w.View.Error)
 			case "preparing":
-				if w.Form != nil && prepared == "" {
+				if ctx.Err() == nil && w.Form != nil && prepared == "" {
 					form = *w.Form
 					ack = &ctSetupAck{ID: w.View.ID, Stage: "prepared"}
 					var prepErr error
@@ -582,7 +598,7 @@ func ctRunSetupPeer(parent context.Context, a connTestAddr, ops ctSetupOps, upda
 					prepared = w.View.ID
 				}
 			case "applying":
-				if w.Form != nil && prepared == w.View.ID && ack != nil && ack.Error == "" && applied == "" {
+				if ctx.Err() == nil && w.Form != nil && prepared == w.View.ID && ack != nil && ack.Error == "" && applied == "" {
 					attempted = true
 					_, active, err := ops.apply(form)
 					ack = &ctSetupAck{ID: w.View.ID, Stage: "applied"}
@@ -605,6 +621,13 @@ func ctRunSetupPeer(parent context.Context, a connTestAddr, ops ctSetupOps, upda
 
 // StartConnTestSetupFromKharej submits the same request as the Iran panel.
 func StartConnTestSetupFromKharej(raw string, r ConnTestSetupRequest) error {
+	return startConnTestSetupFromKharej(context.Background(), raw, r)
+}
+
+func startConnTestSetupFromKharej(ctx context.Context, raw string, r ConnTestSetupRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a, err := parseConnTestLink(raw)
 	if err != nil {
 		return err
@@ -612,7 +635,7 @@ func StartConnTestSetupFromKharej(raw string, r ConnTestSetupRequest) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("automatic setup creates services on both servers; run Backpack as root")
 	}
-	reply, err := ctAskContext(context.Background(), a.Host, a.Coord, "setup-start "+a.Tok+" "+ctSetupEncode(r))
+	reply, err := ctAskContext(ctx, a.Host, a.Coord, "setup-start "+a.Tok+" "+ctSetupEncode(r))
 	if err != nil {
 		return err
 	}
