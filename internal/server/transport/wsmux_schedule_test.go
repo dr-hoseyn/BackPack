@@ -721,6 +721,53 @@ func TestWSSMuxAssignmentReturnsWhileNextCarrierIsRanked(t *testing.T) {
 	})
 }
 
+func TestWSSMuxClosingCarrierLeavesWhileReplacementIsRanked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1}, silentLogger())
+		q := server.newGen(ctx).localChannel
+		closed := make(chan struct{})
+		first := wsMuxWaiter(0, nil)
+		first.done = closed
+		sampling, sampled := make(chan struct{}), make(chan struct{})
+		finishSample := sync.OnceFunc(func() { close(sampled) })
+		defer finishSample()
+		second := wsMuxWaiter(0, func() int {
+			close(sampling)
+			<-sampled
+			return 0
+		})
+		q.wait(first)
+		q.wait(second)
+		if !q.push(LocalTCPConn{timeCreated: 1}, nil) {
+			t.Fatal("could not queue connection")
+		}
+		<-first.ready
+		close(closed)
+
+		left := make(chan bool, 1)
+		go func() {
+			_, gotAssignment := q.popForSession(first, closed)
+			q.leave(first)
+			left <- gotAssignment
+		}()
+		<-sampling
+		synctest.Wait()
+		select {
+		case gotAssignment := <-left:
+			if gotAssignment {
+				t.Fatal("closed carrier took the queued request")
+			}
+		default:
+			t.Fatal("closing carrier waited for its replacement's pressure sample")
+		}
+		finishSample()
+		synctest.Wait()
+		takeScheduledWSMux(t, q, second, 1)
+	})
+}
+
 func TestWSMuxDrainAfterNotificationPreservesFIFO(t *testing.T) {
 	q := newBalancedMuxLocalQueue(2)
 	var draining atomic.Bool

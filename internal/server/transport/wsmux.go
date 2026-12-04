@@ -175,7 +175,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	var capacityRequests chan int64
 	if s.config.Mode == config.WSSMUX {
 		queue.nextRank = make(chan struct{}, 1)
-		go queue.rankAfterAssignment(ctx)
+		go queue.rankReadyCarriers(ctx)
 		capacityRequests = make(chan int64, max(s.config.ChannelSize, 1))
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
