@@ -172,13 +172,17 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 	} else if err != nil {
 		state.failures++
 	}
-	// Dials that were already in flight count toward diagnostics. Only
-	// the opening failure or an admitted probe can advance the backoff.
+	// A response from the server's admission gate supersedes a transient
+	// failure. Other in-flight failures count toward diagnostics without
+	// extending the cooldown opened by a sibling.
+	capacityReplacesFailure := adaptive && full && !state.retryAt.IsZero()
 	inFlightFailure := adaptive && err != nil && !probe &&
 		(!state.retryAt.IsZero() || !state.fullUntil.IsZero()) && started.Before(state.lastFailureAt)
-	if !started.Before(state.started) && !inFlightFailure {
+	if capacityReplacesFailure || (!started.Before(state.started) && !inFlightFailure) {
 		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
-		state.started = started
+		if !started.Before(state.started) {
+			state.started = started
+		}
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}
 		if err != nil {
