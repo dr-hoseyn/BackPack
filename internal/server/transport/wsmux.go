@@ -47,6 +47,11 @@ type wsMuxGen struct {
 	// clientSeat.
 	seat    clientSeat
 	serving sync.Once
+	// carrierRepairs belongs to the current WSSMux seat. Access it under the seat lock.
+	carrierRepairs chan struct{}
+	// replayDemand marks a vacated seat without a carrier to replay user
+	// demand after cleanup. Access it under the seat lock.
+	replayDemand bool
 }
 
 type WsMuxTransport struct {
@@ -239,9 +244,16 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
+	var carrierRepairs chan struct{}
+	var replayDemand bool
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
+			if s.config.Mode == config.WSSMUX {
+				carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
+			}
+			replayDemand, g.replayDemand = g.replayDemand, false
+			g.carrierRepairs = carrierRepairs
 			s.controlChannel.Set(conn)
 			// See metrics.Snapshot.Connected: the watchdog asks the engine, not
 			// the socket table.
@@ -253,6 +265,12 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			loop := s.control(g, ctx, lost)
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
+			loop.carrierRepairs = carrierRepairs
+			if replayDemand && ctx.Err() == nil {
+				if created := g.localChannel.latestQueuedAdmission(); created != 0 {
+					loop.initialCapacityDeadline = created + pairingTimeout.Milliseconds()
+				}
+			}
 			loop.run()
 		})
 	if !accepted {
@@ -267,22 +285,21 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 // the mux sessions it opened that wait in the pool are dropped. The listener
 // and the forwarded ports stay up for the next client.
 func (s *WsMuxTransport) vacate(g *wsMuxGen) {
+	g.carrierRepairs = nil
 	s.controlChannel.Close()
 	s.controlChannel.Clear()
+	if s.config.Mode == config.WSSMUX && len(g.admissionSlots) == 0 &&
+		len(g.tunnelChannel) == 0 && atomic.LoadInt32(&s.sessionCounter) == 0 {
+		// The old control peer can have received a capacity request
+		// without opening a carrier that would replay it on close.
+		g.replayDemand = true
+	}
 	drainTunnelConns(g.tunnelChannel)
 	s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
 	metrics.ClearPeer()
 }
 
-func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
-	// Counted while this goroutine holds a listener, so Start can wait for the
-	// port rather than sleeping and hoping. See listeners.go.
-	if !s.listeners.hold(g.ctx) {
-		return
-	}
-	defer s.listeners.release()
-
-	addr := s.config.BindAddr
+func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 	upgrader := websocket.Upgrader{
 		Subprotocols:     []string{network.WSMuxBinaryProtocol},
 		ReadBufferSize:   wsReadBufferSize,
@@ -299,9 +316,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 	// would be work an attacker could ask for.
 	decoy := newDecoyProfile(s.config.Token)
 
-	// Create an HTTP server
-	server := &http.Server{
-		Addr: addr,
+	return &http.Server{
+		Addr: s.config.BindAddr,
 		// Bound idle public HTTP keepalives. Hijacked WebSocket tunnels are
 		// no longer managed by http.Server, so their lifetime is unchanged.
 		IdleTimeout:       75 * time.Second,
@@ -325,8 +341,27 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				return
 			}
 			var owner context.Context
+			var admissionReleased chan struct{}
+			var onDiscard func()
+			queued := false
 			if r.URL.Path != "/channel" {
 				owner = g.seat.client()
+				if s.config.Mode == config.WSSMUX {
+					onDiscard = func() {
+						if owner.Err() != nil && g.ctx.Err() == nil {
+							// A discard can happen under the seat lock.
+							// Wait for physical release outside that lock.
+							go s.retryQueuedDemandAfterOwnerLoss(g, admissionReleased)
+						}
+					}
+					defer func() {
+						// Failed and rejected upgrades never reach a
+						// queue entry or worker to replay demand.
+						if !queued && admissionReleased != nil {
+							onDiscard()
+						}
+					}()
+				}
 			}
 			version, floor := s.smuxConfig.Version, 0
 			confirmAdmission := false
@@ -359,13 +394,22 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				}
 			}
 			// A bounded server reserves capacity before accepting the HTTP
-			// upgrade. The pool watcher owns the reservation after enqueue.
+			// upgrade. A successfully started session releases the reservation
+			// after closing its wire.
 			var release func()
 			handedOff := false
 			if slots := g.admissionSlots; slots != nil && strings.HasPrefix(r.URL.Path, "/tunnel") {
 				select {
 				case slots <- struct{}{}:
-					release = func() { <-slots }
+					if s.config.Mode == config.WSSMUX {
+						admissionReleased = make(chan struct{})
+					}
+					release = func() {
+						<-slots
+						if admissionReleased != nil {
+							close(admissionReleased)
+						}
+					}
 					defer func() {
 						if !handedOff {
 							release()
@@ -417,7 +461,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				if s.config.Mode == config.WSSMUX {
 					carrier = conn.NetConn()
 				}
-				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client)
+				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
 					if confirm != nil {
@@ -426,6 +470,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					conn.Close()
 					return
 				}
+				handedOff = true
 				var traceCarrier net.Conn
 				if s.tracePort != 0 {
 					traceCarrier = conn.NetConn()
@@ -450,10 +495,12 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
 						traceCarrier: traceCarrier,
-						release:      release,
+
+						admissionReleased: admissionReleased,
+						onDiscard:         onDiscard,
 					})
 				})
-				handedOff = accepted
+				queued = accepted
 				if confirm != nil {
 					if err := confirm(accepted); err != nil {
 						session.Close()
@@ -467,7 +514,18 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 			}
 		}),
 	}
+}
 
+func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
+	// Counted while this goroutine holds a listener, so Start can wait for the
+	// port rather than sleeping and hoping. See listeners.go.
+	if !s.listeners.hold(g.ctx) {
+		return
+	}
+	defer s.listeners.release()
+
+	server := s.tunnelHTTPServer(g)
+	addr := server.Addr
 	// Built here rather than left to ListenAndServe, for the reason spelled out
 	// in the ws transport: the socket that call opens carries none of the
 	// tunnel's options, which is what made the MSS clamp a setting this
@@ -514,6 +572,10 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			loop.bulk = session.bulk
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier
+			loop.admissionReleased = session.admissionReleased
+			// A dequeued carrier can already be closing. It still represents
+			// an accepted upgrade and must be replaced if users are waiting.
+			loop.repairPendingOnLoss = s.config.Mode == config.WSSMUX
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {
@@ -580,8 +642,20 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 // opened it rather than with the generation — which now outlives its clients.
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
+	requests := g.reqNewConnChan
+	var retryAfterOwnerLoss func(<-chan struct{})
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
+		retryAfterOwnerLoss = func(released <-chan struct{}) {
+			s.retryQueuedDemandAfterOwnerLoss(g, released)
+		}
+		requests = nil
+		if owner != g.ctx {
+			g.seat.admitFor(g.ctx, owner, func(context.Context) bool {
+				requests = g.carrierRepairs
+				return true
+			})
+		}
 	}
 	loop := muxSession{
 		relayFrame:    frameSize,
@@ -589,7 +663,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		ctx:           owner,
 		local:         g.localChannel,
 		usage:         g.usageMonitor,
-		reqNewConn:    g.reqNewConnChan,
+		reqNewConn:    requests,
 		muxCon:        s.config.MuxCon,
 		proxyProtocol: s.config.ProxyProtocol,
 		sniffer:       s.config.Sniffer,
@@ -600,6 +674,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		count: func(counter *int32, delta int32) {
 			s.countGeneration(g.ctx, counter, delta)
 		},
+		retryAfterOwnerLoss: retryAfterOwnerLoss,
 	}
 	if s.config.Mode == config.WSSMUX {
 		loop.udpWriteTimeout = udpIdleTimeout
@@ -636,9 +711,34 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 // Keep the user's original deadline on the capacity request, even if the
 // control channel only becomes writable after their connection expires.
 func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
+	s.offerCapacityForUser(g, created, true)
+}
+
+func (s *WsMuxTransport) retryQueuedDemandAfterOwnerLoss(g *wsMuxGen, released <-chan struct{}) {
+	if released != nil {
+		wait, cancel := context.WithTimeout(g.ctx, pairingTimeout)
+		defer cancel()
+		select {
+		case <-released:
+		case <-wait.Done():
+			return
+		}
+	}
+	if g.ctx.Err() != nil {
+		return
+	}
+	// Users can still be queued after the old peer received their request.
+	// Recheck after closing the carrier and carry the original user deadline
+	// over to the replacement control.
+	if created := g.localChannel.latestQueuedAdmission(); created != 0 {
+		s.offerCapacityForUser(g, created, false)
+	}
+}
+
+func (s *WsMuxTransport) offerCapacityForUser(g *wsMuxGen, created int64, newUser bool) {
 	s.counterMutex.Lock()
 	defer s.counterMutex.Unlock()
-	if g.ctx.Err() != nil || !recordMuxDemand(&s.streamCounter, &s.sessionCounter, s.config.MuxCon, s.logger) {
+	if g.ctx.Err() != nil || (newUser && !recordMuxDemand(&s.streamCounter, &s.sessionCounter, s.config.MuxCon, s.logger)) {
 		return
 	}
 	deadline := created + pairingTimeout.Milliseconds()

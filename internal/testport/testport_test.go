@@ -1,6 +1,23 @@
 package testport
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestFreeCanReserveWithAnUnavailableSharedPath(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
+	// Simulate the shared reservation path being unusable by this user.
+	if err := os.WriteFile(filepath.Join(temp, "backpack-testport"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if port := Free(t); port < low || port >= high {
+		t.Fatalf("Free() = %d, outside [%d,%d)", port, low, high)
+	}
+}
 
 // Two test binaries running at once must not walk the same ports.
 //

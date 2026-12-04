@@ -203,6 +203,23 @@ func TestWSSMuxAcknowledgesDataAdmissionAndReleasesCapacity(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	dialData := func() (*websocket.Conn, error) {
+		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	}
+	wait(func() bool {
+		probe, err := dial(network.WSProbePath)
+		if err != nil {
+			return false
+		}
+		probe.Close()
+		return true
+	})
+	if unseated, err := dialData(); err == nil {
+		unseated.Close()
+		t.Fatal("data admission succeeded before the control channel was seated")
+	}
+	wait(func() bool { return g.admissionRejected.Load() == 1 && len(g.admissionSlots) == 0 })
+
 	var control *websocket.Conn
 	wait(func() bool {
 		control, _ = dial("/channel")
@@ -210,9 +227,6 @@ func TestWSSMuxAcknowledgesDataAdmissionAndReleasesCapacity(t *testing.T) {
 	})
 	defer control.Close()
 	wait(s.Running)
-	dialData := func() (*websocket.Conn, error) {
-		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
-	}
 	first, err := dialData()
 	if err != nil {
 		t.Fatal(err)
