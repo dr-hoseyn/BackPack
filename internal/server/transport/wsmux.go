@@ -190,6 +190,8 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				interactiveSlots = make(chan struct{}, 1)
 			}
 		}
+		queue.nextRank = make(chan struct{}, 1)
+		go queue.rankReadyCarriers(ctx)
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
 			drain = &wsMuxDrain{}
 			if peers, ok := readWSMuxDrain(path, s.logger); ok {

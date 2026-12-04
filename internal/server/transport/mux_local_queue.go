@@ -31,6 +31,7 @@ type muxLocalQueue struct {
 	lastDrainVersion uint64
 	ranking          bool
 	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
+	nextRank         chan struct{}     // WSSMux wake for the generation ranking worker
 	lastUse          uint64
 	warm             [num3WarmCarriers]*muxQueueWaiter
 	warmTimer        *time.Timer
@@ -209,7 +210,14 @@ func (q *muxLocalQueue) notify() {
 			return
 		}
 		if q.balanced {
-			q.notifyBalanced()
+			if q.nextRank == nil {
+				q.notifyBalanced()
+			} else if len(q.readyWaiters) != 0 {
+				select {
+				case q.nextRank <- struct{}{}:
+				default:
+				}
+			}
 			return
 		}
 		var bestLoad int
@@ -320,11 +328,40 @@ type muxCarrierChoice struct {
 func (q *muxLocalQueue) applyDrain(update func()) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// A policy update may mention only disconnected peers or carriers that
+	// are still serving a request. Only an eligibility change in the ready
+	// set invalidates samples taken during this update.
+	unavailable := make([]bool, len(q.readyWaiters))
+	for i, waiter := range q.readyWaiters {
+		unavailable[i] = waiter.unavailable()
+	}
 	update()
-	q.readyVersion++
-	q.readyInvalidated = q.readyVersion
-	q.lastDrainVersion = q.readyVersion
+	for i, waiter := range q.readyWaiters {
+		if unavailable[i] != waiter.unavailable() {
+			q.readyVersion++
+			q.readyInvalidated = q.readyVersion
+			q.lastDrainVersion = q.readyVersion
+			break
+		}
+	}
 	q.notify()
+}
+
+// rankReadyCarriers samples WSSMux carriers without delaying the workers
+// that assign, requeue, or release a connection.
+func (q *muxLocalQueue) rankReadyCarriers(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.nextRank:
+			q.mu.Lock()
+			if ctx.Err() == nil && q.selected == nil {
+				q.notifyBalanced()
+			}
+			q.mu.Unlock()
+		}
+	}
 }
 
 // Preserve the shared channel's readiness order among healthy carriers. Quiet
