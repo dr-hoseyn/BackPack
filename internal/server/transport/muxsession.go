@@ -21,9 +21,10 @@ import (
 // The owner travels through the queue with the session. Looking up the seat
 // after dequeue can bind a previous client's session to its replacement.
 type pooledMuxSession struct {
+	confirmed <-chan struct{} // nil for carriers without an admission acknowledgement
+
 	*smux.Session
 	owner        context.Context
-	confirmed    <-chan struct{} // nil for carriers without an admission acknowledgement
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int
