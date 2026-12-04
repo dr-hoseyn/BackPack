@@ -42,6 +42,7 @@ type wsMuxGen struct {
 	reqNewConnChan    chan struct{}
 	capacityRequests  *wssMuxCapacityQueue
 	usageMonitor      *traffic.Usage
+	confirmSlots      chan struct{}
 	// seat holds the client this generation serves, and serving starts what
 	// outlives any one client — once, whichever claim comes first. See
 	// clientSeat.
@@ -213,6 +214,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		usageMonitor:     s.usageMonitor(ctx),
 	}
 	if s.config.Mode == config.WSSMUX {
+		g.confirmSlots = make(chan struct{}, max(s.config.ChannelSize, 1))
 		metrics.RegisterWSMuxAdmission(ctx, func() metrics.WSMuxAdmissionStats {
 			return metrics.WSMuxAdmissionStats{
 				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
@@ -297,6 +299,12 @@ func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	drainTunnelConns(g.tunnelChannel)
 	s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
 	metrics.ClearPeer()
+}
+
+func (g *wsMuxGen) rejectAdmission(w http.ResponseWriter) {
+	g.admissionRejected.Add(1)
+	w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
+	http.Error(w, "websocket mux capacity exhausted", http.StatusServiceUnavailable)
 }
 
 func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
@@ -393,6 +401,17 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					}
 				}
 			}
+			// A pending acknowledgement leaves the ready queue so other
+			// carriers can pass it. Bound those handshakes separately.
+			if confirmAdmission {
+				select {
+				case g.confirmSlots <- struct{}{}:
+					defer func() { <-g.confirmSlots }()
+				default:
+					g.rejectAdmission(w)
+					return
+				}
+			}
 			// A bounded server reserves capacity before accepting the HTTP
 			// upgrade. A successfully started session releases the reservation
 			// after closing its wire.
@@ -416,9 +435,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 						}
 					}()
 				default:
-					g.admissionRejected.Add(1)
-					w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
-					http.Error(w, "websocket mux capacity exhausted", http.StatusServiceUnavailable)
+					g.rejectAdmission(w)
 					return
 				}
 			}
@@ -448,10 +465,12 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				cfg := *s.smuxConfig
 				cfg.Version = version
 				var wire net.Conn
-				var confirm func(bool) error
+				var confirm func(bool) bool
+				var confirmation chan bool
 				switch {
 				case confirmAdmission:
 					wire, confirm = network.WSMuxAdmissionStream(conn)
+					confirmation = make(chan bool, 1)
 				case s.config.Mode == config.WSSMUX:
 					wire = network.WSMuxAnnouncementStream(conn)
 				default:
@@ -487,9 +506,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				} else {
 					pressure = network.WSMuxPressure(conn.NetConn())
 				}
+				queueFull := false
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
-					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
+					enqueued := tryEnqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
+						confirmation: confirmation,
 						pressure:     pressure,
 						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
@@ -499,11 +520,20 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 						admissionReleased: admissionReleased,
 						onDiscard:         onDiscard,
 					})
+					queueFull = !enqueued && ctx.Err() == nil
+					return enqueued
 				})
 				queued = accepted
 				if confirm != nil {
-					if err := confirm(accepted); err != nil {
-						session.Close()
+					if queueFull {
+						_ = network.RejectWSMuxAdmissionCapacity(conn)
+					}
+					sent := confirm(accepted)
+					if accepted {
+						confirmation <- sent
+						if !sent {
+							session.Close()
+						}
 					}
 				}
 				if !accepted {
@@ -560,43 +590,76 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			return
 
 		case session := <-g.tunnelChannel:
-			// +1 for session counter
-			if !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
-				session.Close()
-				continue
-			}
-
-			loop := s.session(g, session.owner)
-			loop.pressure = session.pressure
-			loop.rtt = session.rtt
-			loop.bulk = session.bulk
-			loop.draining = session.draining
-			loop.traceCarrier = session.traceCarrier
-			loop.admissionReleased = session.admissionReleased
-			// A dequeued carrier can already be closing. It still represents
-			// an accepted upgrade and must be replaced if users are waiting.
-			loop.repairPendingOnLoss = s.config.Mode == config.WSSMUX
-			if session.idleFloor > 0 {
-				loop.idleTimeout = 60 * time.Second
-				loop.idleRetire = func() bool {
-					return s.retireIdleCarrier(g, session)
-				}
-			}
-			if g.interactiveSlots != nil {
+			if session.confirmation != nil {
 				select {
-				case g.interactiveSlots <- struct{}{}:
-					loop.interactive = true
-					go func() {
-						defer func() { <-g.interactiveSlots }()
-						loop.run(session.Session)
-					}()
-					continue
+				case sent := <-session.confirmation:
+					if !sent {
+						session.Close()
+						continue
+					}
 				default:
+					// Keep the pool free to pick up other carriers.
+					go awaitWSMuxCarrierConfirmation(g.ctx, session, func() {
+						s.startCarrier(g, session)
+					})
+					continue
 				}
 			}
-			go loop.run(session.Session)
+			s.startCarrier(g, session)
 		}
 	}
+}
+
+func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
+	if session.owner.Err() != nil || !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
+		session.Close()
+		return
+	}
+
+	loop := s.session(g, session.owner)
+	loop.pressure = session.pressure
+	loop.rtt = session.rtt
+	loop.bulk = session.bulk
+	loop.draining = session.draining
+	loop.traceCarrier = session.traceCarrier
+	loop.admissionReleased = session.admissionReleased
+	// A dequeued carrier can already be closing. It still represents
+	// an accepted upgrade and must be replaced if users are waiting.
+	loop.repairPendingOnLoss = s.config.Mode == config.WSSMUX
+	if session.idleFloor > 0 {
+		loop.idleTimeout = 60 * time.Second
+		loop.idleRetire = func() bool {
+			return s.retireIdleCarrier(g, session)
+		}
+	}
+	if g.interactiveSlots != nil {
+		select {
+		case g.interactiveSlots <- struct{}{}:
+			loop.interactive = true
+			go func() {
+				defer func() { <-g.interactiveSlots }()
+				loop.run(session.Session)
+			}()
+			return
+		default:
+		}
+	}
+	go loop.run(session.Session)
+}
+
+func awaitWSMuxCarrierConfirmation(gen context.Context, session pooledMuxSession, start func()) {
+	select {
+	case sent := <-session.confirmation:
+		if sent {
+			// A confirmed carrier can close before startup. The worker
+			// still accounts for the lost capacity.
+			start()
+			return
+		}
+	case <-session.owner.Done():
+	case <-gen.Done():
+	}
+	session.Close()
 }
 
 func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession) bool {

@@ -22,6 +22,8 @@ import (
 // The owner travels through the queue with the session. Looking up the seat
 // after dequeue can bind a previous client's session to its replacement.
 type pooledMuxSession struct {
+	confirmation <-chan bool // nil for carriers without an admission acknowledgement
+
 	*smux.Session
 	owner        context.Context
 	idleFloor    int
@@ -56,9 +58,18 @@ func enqueueMuxSession(queue chan pooledMuxSession, owner context.Context, sessi
 }
 
 func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
+	if tryEnqueueMuxEntry(queue, entry) {
+		return true
+	}
+	entry.Close()
+	return false
+}
+
+// tryEnqueueMuxEntry leaves rejection cleanup to the caller. A negotiated
+// WSSMux handshake can still send a capacity response before closing.
+func tryEnqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 	owner, session := entry.owner, entry.Session
 	if owner.Err() != nil {
-		session.Close()
 		return false
 	}
 	select {
@@ -74,7 +85,6 @@ func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 		}()
 		return true
 	default:
-		session.Close()
 		return false
 	}
 }
