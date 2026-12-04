@@ -49,16 +49,23 @@ func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
 			waitForPending(1)
 
 			started := time.Now()
-			blocked := wsMuxDataRoute{probe: true}
-			if name == "cached admission limit" {
+			testingProbe := name == "active recovery probe"
+			blocked := wsMuxDataRoute{retryAt: started}
+			if !testingProbe {
 				blocked = wsMuxDataRoute{fullUntil: started.Add(300 * time.Millisecond)}
 			}
 			client.dataRoutes.mu.Lock()
 			client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: blocked}
 			client.dataRoutes.mu.Unlock()
+			if testingProbe {
+				probe, err := client.dataRoutes.begin(addr, started, time.Time{})
+				if err != nil || !probe {
+					t.Fatalf("recovery probe was not admitted: probe=%t, err=%v", probe, err)
+				}
+			}
 			<-client.upgradeSlots
 			waitForPending(0)
-			if blocked.probe {
+			if testingProbe {
 				select {
 				case <-received:
 					t.Fatal("data upgrade bypassed the running probe")
