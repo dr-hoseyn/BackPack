@@ -31,6 +31,7 @@ type muxLocalQueue struct {
 	lastDrainVersion uint64
 	ranking          bool
 	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
+	nextRank         chan struct{}     // WSSMux wake after handing off an assignment
 	lastUse          uint64
 	warm             [num3WarmCarriers]*muxQueueWaiter
 	warmTimer        *time.Timer
@@ -307,6 +308,23 @@ func (q *muxLocalQueue) applyDrain(update func()) {
 	q.readyInvalidated = q.readyVersion
 	q.lastDrainVersion = q.readyVersion
 	q.notify()
+}
+
+// rankAfterAssignment lets a WSSMux carrier start its assigned user's stream
+// while the generation samples other carriers for the next user.
+func (q *muxLocalQueue) rankAfterAssignment(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.nextRank:
+			q.mu.Lock()
+			if ctx.Err() == nil {
+				q.notify()
+			}
+			q.mu.Unlock()
+		}
+	}
 }
 
 // Preserve the shared channel's readiness order among healthy carriers. Quiet
@@ -627,7 +645,14 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		waiter.lastUse = q.lastUse
 	}
 	if q.depth() != 0 {
-		q.notify()
+		if q.nextRank == nil {
+			q.notify()
+		} else if !q.closed && len(q.readyWaiters) != 0 {
+			select {
+			case q.nextRank <- struct{}{}:
+			default:
+			}
+		}
 	} else if q.waiters != nil {
 		q.clearWarmWait()
 	}

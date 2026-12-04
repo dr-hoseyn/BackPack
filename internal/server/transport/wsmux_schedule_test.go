@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"sync"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/backpack/backpack/config"
 )
 
 func TestWSMuxReadyOrderMatchesFullCongestionOrdering(t *testing.T) {
@@ -672,6 +675,50 @@ func TestWSMuxRankingAllowsQueueProgressAndRevalidatesCarrier(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWSSMuxAssignmentReturnsWhileNextCarrierIsRanked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1}, silentLogger())
+		q := server.newGen(ctx).localChannel
+		first := wsMuxWaiter(0, nil)
+		sampling, sampled := make(chan struct{}), make(chan struct{})
+		var release sync.Once
+		finishSample := func() { release.Do(func() { close(sampled) }) }
+		defer finishSample()
+		second := wsMuxWaiter(0, func() int {
+			close(sampling)
+			<-sampled
+			return 0
+		})
+		q.wait(first)
+		q.wait(second)
+		if !q.push(LocalTCPConn{timeCreated: 1}, nil) || !q.push(LocalTCPConn{timeCreated: 2}, nil) {
+			t.Fatal("could not queue both connections")
+		}
+		assigned := make(chan int64, 1)
+		go func() {
+			<-first.ready
+			local, _ := q.popForAdmission(first, nil, nil)
+			assigned <- local.timeCreated
+		}()
+		<-sampling
+		synctest.Wait()
+		select {
+		case id := <-assigned:
+			if id != 1 {
+				t.Fatalf("first assignment = %d, want 1", id)
+			}
+		default:
+			t.Fatal("first assignment is waiting for the next carrier's sample")
+		}
+
+		finishSample()
+		synctest.Wait()
+		takeScheduledWSMux(t, q, second, 2)
+	})
 }
 
 func TestWSMuxDrainAfterNotificationPreservesFIFO(t *testing.T) {
