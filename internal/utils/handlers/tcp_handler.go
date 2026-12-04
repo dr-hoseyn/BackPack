@@ -109,7 +109,10 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	var buf relayCopyBuffer
 	if budget != nil {
 		buf = newMuxRelayCopyBuffer(budget)
-		buf.mux.tcp, _ = from.(*net.TCPConn)
+		// Interrupt only the socket read. A pacing wrapper can still be
+		// waiting for tokens after it has consumed bytes from the socket.
+		// Application I/O continues through the original relay endpoints.
+		buf.mux.tcp, _ = relayConn(from).(*net.TCPConn)
 	} else {
 		buf = newRelayCopyBuffer()
 	}
