@@ -577,10 +577,14 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 // opened it rather than with the generation — which now outlives its clients.
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
+	var udpWriteTimeout time.Duration
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
+		udpWriteTimeout = udpIdleTimeout
 	}
 	return muxSession{
+		udpWriteTimeout: udpWriteTimeout,
+
 		relayFrame:    frameSize,
 		tracePort:     s.tracePort,
 		ctx:           owner,

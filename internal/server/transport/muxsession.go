@@ -16,6 +16,7 @@ import (
 	"github.com/backpack/backpack/internal/traffic"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/handlers"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 // The owner travels through the queue with the session. Looking up the seat
@@ -122,6 +123,8 @@ type muxSession struct {
 	interactive   bool
 	relayFrame    int // WSSMux send frame size; zero for other carriers
 	tracePort     int // optional loopback WSSMux admission trace
+
+	udpWriteTimeout time.Duration // bounds writes to a WSSMux datagram stream
 
 	limits       *limiter
 	log          *logrus.Logger
@@ -411,6 +414,11 @@ func (m muxSession) run(session *smux.Session) {
 				if bulkStreams != nil {
 					tracked = &wssMuxBulkStream{Stream: stream, active: bulkStreams}
 					relay = tracked
+				}
+				if _, udp := network.SplitUDPTarget(incomingConn.remoteAddr); m.udpWriteTimeout > 0 && udp {
+					// Incoming datagrams can keep the flow active while
+					// the peer's stream receive window remains full.
+					relay = network.WithDatagramWriteTimeout(relay, m.udpWriteTimeout)
 				}
 				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
