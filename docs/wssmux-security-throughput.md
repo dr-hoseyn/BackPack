@@ -266,7 +266,9 @@ above. The experiment prefers a ready sibling in the same carrier class
 when its cached RTT is at least 25 ms and 25% below the normal choice and
 its send pressure is no higher. One active bulk relay may share the
 faster carrier. Above that, the faster carrier must carry no more bulk
-relays than the normal choice. A recent TCP retransmission suspends
+relays than the normal choice. If the scheduler finds a carrier without
+recent bulk traffic for an interactive request, RTT ranks only other
+carriers without recent bulk traffic. A recent TCP retransmission suspends
 use of that carrier's RTT while it recovers.
 
 The asymmetric workflow uses identical traffic on main and the candidate,
@@ -403,13 +405,18 @@ window expires.
 
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
-One physical carrier is preferred for that listener when healthy. Ordinary
-listeners use a healthy ordinary carrier first, including one carrying bulk
-traffic, and can borrow the reserved one when no healthy ordinary carrier is
-ready. The two request classes share the
+One physical carrier is preferred for that listener while it has no measured
+TCP send pressure or recent bulk activity, including on established streams.
+When it is busy, the scheduler can use a quieter ordinary carrier.
+Ordinary listeners use a healthy ordinary carrier first, including one
+carrying bulk traffic, and can borrow the reserved one when no healthy
+ordinary carrier is ready. The two request classes share the
 queue limit. Bulk leaves space for one interactive request when the queue has
 at least two slots, and a waiting bulk request gets a turn after at most three
 interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.
+
+If the reserved carrier drains or leaves, another ready carrier takes over
+the reservation.
 
 ## Experimental stream resume sidecar
 

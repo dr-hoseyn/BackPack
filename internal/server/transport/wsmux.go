@@ -35,7 +35,6 @@ type wsMuxGen struct {
 	openRetries       atomic.Uint64
 	admissionRejected atomic.Uint64
 	admissionSlots    chan struct{}
-	interactiveSlots  chan struct{}
 	ctx               context.Context
 	tunnelChannel     chan pooledMuxSession
 	localChannel      *muxLocalQueue
@@ -177,7 +176,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	}
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
 	var drain *wsMuxDrain
-	var interactiveSlots chan struct{}
 	var capacityRequests *wssMuxCapacityQueue
 	if s.config.Mode == config.WSSMUX {
 		capacityRequests = newWSSMuxCapacityQueue(s.config.ChannelSize)
@@ -187,7 +185,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				s.logger.Warn("ignoring invalid BP_WSSMUX_INTERACTIVE_PORT")
 			} else {
 				queue.interactive = &muxInteractiveQueue{port: number}
-				interactiveSlots = make(chan struct{}, 1)
 			}
 		}
 		queue.nextRank = make(chan struct{}, 1)
@@ -206,7 +203,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	}
 	g := &wsMuxGen{
 		admissionSlots:   slots,
-		interactiveSlots: interactiveSlots,
 		ctx:              ctx,
 		tunnelChannel:    make(chan pooledMuxSession, s.config.ChannelSize),
 		localChannel:     queue,
@@ -632,18 +628,6 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 		loop.idleTimeout = 60 * time.Second
 		loop.idleRetire = func() bool {
 			return s.retireIdleCarrier(g, session)
-		}
-	}
-	if g.interactiveSlots != nil {
-		select {
-		case g.interactiveSlots <- struct{}{}:
-			loop.interactive = true
-			go func() {
-				defer func() { <-g.interactiveSlots }()
-				loop.run(session.Session)
-			}()
-			return
-		default:
 		}
 	}
 	go loop.run(session.Session)

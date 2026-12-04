@@ -32,7 +32,7 @@ func BenchmarkWSMuxRankingPhases(b *testing.B) {
 				b.Run("preferLowerRTT", func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						preferLowerRTT(candidates, normal, now)
+						preferLowerRTT(candidates, normal, now, false)
 					}
 				})
 			})
