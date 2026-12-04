@@ -266,7 +266,9 @@ above. The experiment prefers a ready sibling in the same carrier class
 when its cached RTT is at least 25 ms and 25% below the normal choice and
 its send pressure is no higher. One active bulk relay may share the
 faster carrier. Above that, the faster carrier must carry no more bulk
-relays than the normal choice. A recent TCP retransmission suspends
+relays than the normal choice. If the scheduler finds a carrier without
+recent bulk traffic for an interactive request, RTT ranks only other
+carriers without recent bulk traffic. A recent TCP retransmission suspends
 use of that carrier's RTT while it recovers.
 
 The asymmetric workflow uses identical traffic on main and the candidate,
@@ -387,10 +389,12 @@ Set BP_WSSMUX_CONFIRM_ADMISSION=1 on a WSSMux client to try the negotiated
 carrier confirmation. An upgraded server sends it before the client marks the
 carrier ready. Keep this experiment disabled for the default deployment until
 its tail latency improves. Legacy peers keep their original wire format.
-The client counts a data upgrade as an admission-limit response when BackPack
-marks its HTTP 503 response. A plain 503 from an endpoint or proxy counts as
-a route failure. The diagnostic view shows the last failure and the active
-retry window. Set the server ceiling at or above the required client floor.
+The client treats a marked BackPack HTTP 503 response as an admission limit.
+When the ready queue fills after upgrade, negotiated confirmation reports the
+same admission limit with a WebSocket close code. A plain 503 from an endpoint
+or proxy counts as a route failure. The diagnostic view shows the last failure
+and the active retry window. Set the server ceiling at or above the required
+client floor.
 
 The authenticated /probe measures the upgrade route. Use a verified forwarded
 backend reply to verify that the data path can actually serve traffic. On
@@ -401,10 +405,12 @@ window expires.
 
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
-One physical carrier is preferred for that listener when healthy. Ordinary
-listeners use a healthy ordinary carrier first, including one carrying bulk
-traffic, and can borrow the reserved one when no healthy ordinary carrier is
-ready. The two request classes share the
+One physical carrier is preferred for that listener while it has no measured
+TCP send pressure or recent bulk activity, including on established streams.
+When it is busy, the scheduler can use a quieter ordinary carrier.
+Ordinary listeners use a healthy ordinary carrier first, including one
+carrying bulk traffic, and can borrow the reserved one when no healthy
+ordinary carrier is ready. The two request classes share the
 queue limit. Bulk leaves space for one interactive request when the queue has
 at least two slots, and a waiting bulk request gets a turn after at most three
 interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.

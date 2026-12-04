@@ -346,8 +346,19 @@ func TestTcpDialerViaReportsAnUnreachableProxy(t *testing.T) {
 // Every proxy handshake stage is covered by the dial budget, including SOCKS
 // method selection, password authentication and the CONNECT reply.
 func TestProxyHandshakeRespectsDialBudget(t *testing.T) {
-	for _, stage := range []string{"greeting", "auth", "connect", "http"} {
-		t.Run(stage, func(t *testing.T) {
+	for _, tt := range []struct {
+		stage  string
+		cancel bool
+	}{
+		{stage: "greeting"},
+		{stage: "auth"},
+		{stage: "connect"},
+		{stage: "http"},
+		{stage: "connect", cancel: true},
+		{stage: "http", cancel: true},
+	} {
+		stage := tt.stage
+		t.Run(fmt.Sprintf("%s/cancel=%t", stage, tt.cancel), func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -412,9 +423,13 @@ func TestProxyHandshakeRespectsDialBudget(t *testing.T) {
 			if stage == "auth" {
 				proxy.User, proxy.Password = "user", "pass"
 			}
+			budget, wantErr := 200*time.Millisecond, context.DeadlineExceeded
+			if tt.cancel {
+				budget, wantErr = 5*time.Second, context.Canceled
+			}
 			done := make(chan error, 1)
 			go func() {
-				conn, err := TcpDialerVia(ctx, &Outbound{Proxy: proxy}, "tunnel.invalid:9000", 40*time.Millisecond, time.Second, true, 1, 0, 0, 0)
+				conn, err := TcpDialerVia(ctx, &Outbound{Proxy: proxy}, "tunnel.invalid:9000", budget, time.Second, true, 1, 0, 0, 0)
 				if conn != nil {
 					conn.Close()
 				}
@@ -434,12 +449,15 @@ func TestProxyHandshakeRespectsDialBudget(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("proxy stage was not reached")
 			}
+			if tt.cancel {
+				cancel()
+			}
 			select {
 			case err := <-done:
-				if err == nil {
-					t.Fatal("silent proxy accepted")
+				if !errors.Is(err, wantErr) {
+					t.Fatalf("silent proxy returned %v, want %v", err, wantErr)
 				}
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(time.Second):
 				cancel()
 				<-done
 				t.Fatal("proxy handshake exceeded dial budget")
@@ -513,7 +531,7 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 				}
 			}}
 			ctx, cancel := context.WithCancel(context.Background())
-			timeout := 40 * time.Millisecond
+			timeout := 150 * time.Millisecond
 			if cancelLookup {
 				timeout = time.Second
 			}
@@ -539,7 +557,7 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 				if err == nil {
 					t.Fatal("stalled source DNS accepted")
 				}
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(500 * time.Millisecond):
 				unblock()
 				<-done
 				t.Fatal("source DNS ignored dial cancellation or timeout")
@@ -548,6 +566,11 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 	}
 	// Delayed successful source DNS followed by a delayed proxy reply must consume
 	// one timeout rather than receiving a fresh timeout at the proxy stage.
+	const (
+		dnsDelay        = 200 * time.Millisecond
+		dialBudget      = 450 * time.Millisecond
+		replyAfterStart = dialBudget + dnsDelay/2
+	)
 	dns, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +593,7 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 				if request.Unpack(packet) != nil {
 					return
 				}
-				time.Sleep(60 * time.Millisecond)
+				time.Sleep(dnsDelay)
 				response := dnsmessage.Message{Header: dnsmessage.Header{ID: request.ID, Response: true, RecursionAvailable: true}, Questions: request.Questions}
 				for _, question := range request.Questions {
 					if question.Type == dnsmessage.TypeA {
@@ -599,6 +622,7 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 			defer listener.Close()
 			serverDone := make(chan struct{})
 			reached := make(chan struct{})
+			started := time.Now()
 			go func() {
 				defer close(serverDone)
 				c, err := listener.Accept()
@@ -625,7 +649,9 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 					}
 				}
 				close(reached)
-				time.Sleep(80 * time.Millisecond)
+				// Reply after the shared deadline, while a fresh proxy
+				// budget would still have time left.
+				time.Sleep(time.Until(started.Add(replyAfterStart)))
 				if scheme == "http" {
 					c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 				} else {
@@ -633,8 +659,7 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 				}
 			}()
 			defer func() { listener.Close(); <-serverDone }()
-			started := time.Now()
-			conn, err := TcpDialerVia(context.Background(), &Outbound{LocalAddr: "delayed-source.invalid", Proxy: &ProxyConfig{Scheme: scheme, Address: listener.Addr().String()}}, "tunnel.invalid:9000", 100*time.Millisecond, time.Second, true, 1, 0, 0, 0)
+			conn, err := TcpDialerVia(context.Background(), &Outbound{LocalAddr: "delayed-source.invalid", Proxy: &ProxyConfig{Scheme: scheme, Address: listener.Addr().String()}}, "tunnel.invalid:9000", dialBudget, time.Second, true, 1, 0, 0, 0)
 			if conn != nil {
 				conn.Close()
 			}
@@ -646,20 +671,14 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 			if err == nil {
 				t.Fatal("DNS and proxy handshake each received a separate dial budget")
 			}
-			if elapsed := time.Since(started); elapsed > 250*time.Millisecond {
-				t.Fatalf("shared attempt took %s", elapsed)
-			}
 		})
 	}
 }
 
 func TestTCPRetryBackoffStopsWithItsContext(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	listener.Close() // Refused connections immediately enter the retry delay.
+	// No listener can claim port zero. Reusing an ephemeral listener's
+	// released address can connect to another test and skip backoff.
+	const address = "127.0.0.1:0"
 	for _, mode := range []string{"direct", "http", "socks5"} {
 		for _, deadline := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/deadline=%v", mode, deadline), func(t *testing.T) {

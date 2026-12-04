@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,7 +94,7 @@ func TestHealthSteeringChangesWebSocketDataWithoutMovingControl(t *testing.T) {
 	}
 	e.Prefer(v6)
 	scores[1].Reachable = false
-	e.applyHealthScores(t.Context(), choice, scores, policy, nil)
+	e.applyHealthScores(t.Context(), &healthChoice{}, scores, e.health.Load(), nil)
 	if e.Current() != v6 || e.Next() != v4 {
 		t.Fatalf("want IPv6 control and IPv4 data, got %s and %s", e.Current(), e.Next())
 	}
@@ -170,5 +171,50 @@ func TestHealthSwitchStopsWithContext(t *testing.T) {
 	e.applyHealthScores(ctx, &healthChoice{}, []EndpointScore{{}, {Reachable: true, Score: 1}}, e.health.Load(), nil)
 	if e.Current() != "v4:443" {
 		t.Fatal("cancelled scorer changed the active path")
+	}
+}
+
+func TestWebSocketHealthBatchStartedBeforeControlReconnect(t *testing.T) {
+	const primary, backup = "primary:443", "backup:443"
+	for _, connected := range []string{primary, backup} {
+		t.Run(connected, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				endpoints := NewEndpoints(primary, backup)
+				started := make(chan struct{}, 2)
+				release := make(chan struct{})
+				ctx, cancel := context.WithCancel(t.Context())
+				endpoints.SetHealthRouting(ctx, func(ctx context.Context, addr string, _ int) EndpointScore {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					return EndpointScore{Addr: addr, Reachable: addr != connected, Score: 1}
+				}, nil, true)
+				const interval = time.Second
+				stopped := endpoints.EnableHealthSteering(ctx, interval, nil)
+				defer func() { cancel(); <-stopped }()
+				<-started
+				<-started
+
+				// WSSMux pins the data route once its control upgrade succeeds.
+				endpoints.Prefer(connected)
+				close(release)
+				synctest.Wait()
+				if got := endpoints.Next(); got != connected {
+					t.Fatalf("pre-reconnect measurement moved data to %s, want %s", got, connected)
+				}
+
+				// A full, fresh batch can independently steer new data dials.
+				time.Sleep(interval)
+				synctest.Wait()
+				if got := endpoints.Next(); got == connected || endpoints.Current() != connected {
+					t.Fatalf("fresh measurement left data at %s or moved control to %s", got, endpoints.Current())
+				}
+			})
+		})
 	}
 }

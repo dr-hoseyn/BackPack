@@ -54,27 +54,30 @@ func WSMuxAnnouncementStream(conn *websocket.Conn) net.Conn {
 
 // WSMuxAdmissionStream keeps smux writes behind the negotiated admission
 // message. The caller resolves the gate on both successful and failed enqueue.
-func WSMuxAdmissionStream(conn *websocket.Conn) (net.Conn, func(bool) error) {
+// The resolver reports whether it sent the acknowledgement.
+func WSMuxAdmissionStream(conn *websocket.Conn) (net.Conn, func(bool) bool) {
 	stream := &webSocketStream{conn: conn, announceOpen: true}
 	stream.writeMu.Lock()
-	return stream, func(accepted bool) error {
+	return stream, func(accepted bool) bool {
 		defer stream.writeMu.Unlock()
 		if !accepted {
-			return stream.Close()
+			stream.Close()
+			return false
 		}
 		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			stream.Close()
-			return err
+			return false
 		}
 		if err := conn.WriteMessage(websocket.BinaryMessage, []byte{wsMuxAdmitted}); err != nil {
 			stream.Close()
-			return err
+			return false
 		}
 		if err := conn.SetWriteDeadline(time.Time{}); err != nil {
 			stream.Close()
-			return err
+		} else if err := conn.NetConn().SetWriteDeadline(time.Time{}); err != nil {
+			stream.Close()
 		}
-		return conn.NetConn().SetWriteDeadline(time.Time{})
+		return true
 	}
 }
 

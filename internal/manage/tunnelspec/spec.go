@@ -326,13 +326,13 @@ func (s Spec) Render() string {
 		}
 		if isMux(s.Transport) {
 			p("mux_con = %d\n", s.MuxCon)
-			if s.Transport == "wssmux" && s.WSSMuxMaxSessions > 0 {
-				p("wssmux_max_sessions = %d\n", s.WSSMuxMaxSessions)
-			}
 			p("mux_version = %d\n", s.MuxVersion)
 			p("mux_framesize = %d\n", s.MuxFrameSize)
 			p("mux_recievebuffer = %d\n", s.MuxRecvBuffer)
 			p("mux_streambuffer = %d\n", s.MuxStreamBuffer)
+		}
+		if s.WSSMuxMaxSessions > 0 && (s.Transport == "wssmux" || slices.Contains(s.FallbackTransports, "wssmux")) {
+			p("wssmux_max_sessions = %d\n", s.WSSMuxMaxSessions)
 		}
 		if supportsProxyProtocol(s.Transport) {
 			p("proxy_protocol = %t\n", s.ProxyProtocol)
@@ -420,7 +420,7 @@ func (s Spec) Render() string {
 			p("wss_http11_only = true\n")
 		}
 	}
-	if (s.Transport == "wsmux" || s.Transport == "wssmux") && s.WSMuxMaxSessions > 0 {
+	if s.WSMuxMaxSessions > 0 && (s.Transport == "wsmux" || s.Transport == "wssmux" || s.hasWSMuxFallback()) {
 		p("wsmux_max_sessions = %d\n", s.WSMuxMaxSessions)
 	}
 
@@ -509,6 +509,10 @@ func (s Spec) writeHelpers(b *strings.Builder) {
 	}
 }
 
+func (s Spec) hasWSMuxFallback() bool {
+	return slices.Contains(s.FallbackTransports, "wsmux") || slices.Contains(s.FallbackTransports, "wssmux")
+}
+
 // A nested Realm table must stay underneath this role's sing table. Encoding
 // the struct alone would emit [realm] at the document root after inline keys.
 func writeSingTable(b *strings.Builder, role string, value any) {
@@ -553,6 +557,17 @@ func (s Spec) validateHelpers() error {
 	if err := s.CarrierOptions.Validate(config.TransportType(s.Transport), s.Role == "client"); err != nil {
 		return err
 	}
+	var limits config.Config
+	if s.Role == "client" {
+		limits.Client.Transport = config.TransportType(s.Transport)
+		limits.Client.ConnectionPool = s.ConnectionPool
+		limits.Client.WSMuxMaxSessions = s.WSMuxMaxSessions
+	} else if s.Role == "server" {
+		limits.Server.WSSMuxMaxSessions = s.WSSMuxMaxSessions
+	}
+	if err := limits.ValidateWSMuxSessionLimits(); err != nil {
+		return err
+	}
 	if s.ConnectServer.Enabled() || s.ConnectClient.Enabled() {
 		var cfg config.Config
 		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
@@ -595,6 +610,14 @@ func (s Spec) validateHelpers() error {
 
 	if err := s.validateNaive(); err != nil {
 		return fmt.Errorf("Naive configuration: %w", err)
+	}
+	if s.Role == "client" && len(s.WSSMuxRoutes) > 0 {
+		client := config.ClientConfig{
+			RemoteAddr: s.RemoteAddr, FallbackAddrs: s.FallbackAddrs, WSSMuxRoutes: s.WSSMuxRoutes,
+		}
+		if err := client.NormalizeEndpoints(); err != nil {
+			return err
+		}
 	}
 	usesWSMux := func(transport string) bool { return isWS(transport) && isMux(transport) }
 	if usesWSMux(s.Transport) || slices.ContainsFunc(s.FallbackTransports, usesWSMux) {

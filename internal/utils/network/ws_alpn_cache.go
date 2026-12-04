@@ -6,7 +6,7 @@ import (
 )
 
 // Capability decisions are bounded and short lived. They never replace TLS
-// authentication, and a failed handshake clears them immediately.
+// authentication, and a failed handshake can clear the decision it used.
 const wssALPNTTL = 10 * time.Minute
 const wssALPNEntries = 128
 
@@ -17,15 +17,15 @@ type alpnCapabilityCache struct {
 	entries map[string]time.Time
 }
 
-func (c *alpnCapabilityCache) http11(key string, now time.Time) bool {
+func (c *alpnCapabilityCache) http11Until(key string, now time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	until, ok := c.entries[key]
 	if ok && now.Before(until) {
-		return true
+		return until
 	}
 	delete(c.entries, key)
-	return false
+	return time.Time{}
 }
 
 func (c *alpnCapabilityCache) remember(key string, now time.Time) {
@@ -34,7 +34,7 @@ func (c *alpnCapabilityCache) remember(key string, now time.Time) {
 	if c.entries == nil {
 		c.entries = make(map[string]time.Time)
 	}
-	if len(c.entries) >= wssALPNEntries {
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= wssALPNEntries {
 		oldestKey := ""
 		var oldest time.Time
 		for k, until := range c.entries {
@@ -47,8 +47,10 @@ func (c *alpnCapabilityCache) remember(key string, now time.Time) {
 	c.entries[key] = now.Add(wssALPNTTL)
 }
 
-func (c *alpnCapabilityCache) forget(key string) {
+func (c *alpnCapabilityCache) forget(key string, until time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.entries, key)
+	if c.entries[key] == until {
+		delete(c.entries, key)
+	}
 }

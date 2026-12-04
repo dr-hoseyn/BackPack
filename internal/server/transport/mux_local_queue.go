@@ -31,6 +31,7 @@ type muxLocalQueue struct {
 	lastDrainVersion uint64
 	ranking          bool
 	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
+	nextRank         chan struct{}     // WSSMux wake for the generation ranking worker
 	lastUse          uint64
 	warm             [num3WarmCarriers]*muxQueueWaiter
 	warmTimer        *time.Timer
@@ -151,6 +152,24 @@ func (q *muxLocalQueue) hasPending() bool {
 	return q.depth() != 0
 }
 
+// latestQueuedAdmission keeps a replacement request live for the newest
+// waiting user. Entries can be requeued out of admission order.
+func (q *muxLocalQueue) latestQueuedAdmission() int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	queues := []*list.List{&q.entries}
+	if q.interactive != nil {
+		queues = append(queues, &q.interactive.entries)
+	}
+	var latest int64
+	for _, entries := range queues {
+		for entry := entries.Front(); entry != nil; entry = entry.Next() {
+			latest = max(latest, entry.Value.(LocalTCPConn).timeCreated)
+		}
+	}
+	return latest
+}
+
 func (q *muxLocalQueue) push(local LocalTCPConn, queued func()) bool {
 	return q.pushLocal(local, queued, false)
 }
@@ -226,7 +245,14 @@ func (q *muxLocalQueue) notify() {
 			return
 		}
 		if q.balanced {
-			q.notifyBalanced()
+			if q.nextRank == nil {
+				q.notifyBalanced()
+			} else if len(q.readyWaiters) != 0 {
+				select {
+				case q.nextRank <- struct{}{}:
+				default:
+				}
+			}
 			return
 		}
 		var bestLoad int
@@ -295,12 +321,20 @@ func (q *muxLocalQueue) notifyBalanced() {
 		var choice muxCarrierChoice
 		if i != nil {
 			choice = chooseReadyCarrier(candidates, &interactive)
+			// A recently active bulk stream can outlive the frame-level
+			// hint. Let a quieter ordinary carrier serve this user.
+			if interactive && choice.waiter != nil && choice.waiter.bulkStreams.Load() > 0 {
+				choice = muxCarrierChoice{}
+			}
 		}
+		// A quiet interactive reserve already won its class. Ordinary
+		// traffic can still have multiple eligible carriers in its class.
+		usingReserve := interactive && choice.waiter != nil
 		if choice.waiter == nil {
 			choice = chooseReadyCarrier(candidates, nil)
-			if q.rankRTT {
-				choice = preferLowerRTT(candidates, choice, time.Now())
-			}
+		}
+		if q.rankRTT && !usingReserve {
+			choice = preferLowerRTT(candidates, choice, time.Now(), interactive)
 		}
 		next := choice.waiter
 		clear(candidates)
@@ -349,11 +383,40 @@ type muxCarrierChoice struct {
 func (q *muxLocalQueue) applyDrain(update func()) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// A policy update may mention only disconnected peers or carriers that
+	// are still serving a request. Only an eligibility change in the ready
+	// set invalidates samples taken during this update.
+	unavailable := make([]bool, len(q.readyWaiters))
+	for i, waiter := range q.readyWaiters {
+		unavailable[i] = waiter.unavailable()
+	}
 	update()
-	q.readyVersion++
-	q.readyInvalidated = q.readyVersion
-	q.lastDrainVersion = q.readyVersion
+	for i, waiter := range q.readyWaiters {
+		if unavailable[i] != waiter.unavailable() {
+			q.readyVersion++
+			q.readyInvalidated = q.readyVersion
+			q.lastDrainVersion = q.readyVersion
+			break
+		}
+	}
 	q.notify()
+}
+
+// rankReadyCarriers samples WSSMux carriers without delaying the workers
+// that assign, requeue, or release a connection.
+func (q *muxLocalQueue) rankReadyCarriers(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.nextRank:
+			q.mu.Lock()
+			if ctx.Err() == nil && q.selected == nil {
+				q.notifyBalanced()
+			}
+			q.mu.Unlock()
+		}
+	}
 }
 
 // Preserve the shared channel's readiness order among healthy carriers. Quiet
@@ -410,9 +473,9 @@ const (
 )
 
 // Keep the normal carrier class and TCP pressure limit even if a sibling
-// is substantially faster. Let a single bulk relay share a faster socket,
-// but do not steer into multiple bulk relays above the normal choice's load.
-func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
+// is substantially faster. Preserve a quiet carrier for an interactive
+// request. Other traffic can share a faster socket with a single bulk relay.
+func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time, interactive bool) muxCarrierChoice {
 	if preferred.waiter == nil || preferred.waiter.rtt == nil {
 		return preferred
 	}
@@ -421,7 +484,10 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		return preferred
 	}
 	maxRTT := preferred.rtt - max(muxRTTMinImprovement, preferred.rtt*muxRTTMinPercent/100)
-	bulkLimit := max(1, preferred.waiter.bulkStreams.Load())
+	preferredBulkStreams := preferred.waiter.bulkStreams.Load()
+	bulkLimit := max(1, preferredBulkStreams)
+	keepQuiet := interactive && preferredBulkStreams == 0 &&
+		(preferred.waiter.bulk == nil || !preferred.waiter.bulk())
 	var best muxCarrierChoice
 	var bestBulkStreams int32
 	var bestRecentBulk bool
@@ -451,7 +517,7 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		}
 		bulkStreams := waiter.bulkStreams.Load()
 		recentBulk := waiter.bulk != nil && waiter.bulk()
-		if bulkStreams > bulkLimit {
+		if bulkStreams > bulkLimit || (keepQuiet && (bulkStreams > 0 || recentBulk)) {
 			continue
 		}
 		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&

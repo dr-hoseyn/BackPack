@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"net"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -65,6 +66,14 @@ func TestWSSMuxControlSkipsCapacityRequestsForExpiredUsers(t *testing.T) {
 		if got := len(received); got != 1 {
 			t.Fatalf("fresh user triggered %d requests, want one", got)
 		}
+		<-received
+		for range 2 {
+			server.queueCapacityRequest(g, nowMillis())
+		}
+		synctest.Wait()
+		if got := len(received); got != 2 {
+			t.Fatalf("control delivered %d queued capacity requests, want two", got)
+		}
 	})
 }
 
@@ -87,13 +96,51 @@ func TestWSSMuxCapacityQueueKeepsFreshDemandWhenFull(t *testing.T) {
 			t.Fatal("fresh user was not queued")
 		}
 		want := created + pairingTimeout.Milliseconds()
-		select {
-		case got := <-g.capacityRequests:
-			if got != want {
-				t.Fatalf("queued capacity deadline = %d, want fresh deadline %d", got, want)
-			}
-		default:
-			t.Fatal("full request queue discarded the fresh request")
+		if got, ok := g.capacityRequests.take(); !ok || got != want {
+			t.Fatalf("queued capacity deadline = %d, present = %t, want fresh deadline %d", got, ok, want)
+		}
+	})
+}
+
+func TestWSSMuxFullCapacityQueueKeepsTheLaterDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		g := server.newGen(ctx)
+		newer := nowMillis()
+		older := newer - (pairingTimeout / 2).Milliseconds()
+
+		// Different forwarding workers can finish queueing out of order.
+		server.queueCapacityRequest(g, newer)
+		server.queueCapacityRequest(g, older)
+
+		want := newer + pairingTimeout.Milliseconds()
+		if got, ok := g.capacityRequests.take(); !ok || got != want {
+			t.Fatalf("capacity deadline = %d, present = %t, want later deadline %d", got, ok, want)
+		}
+	})
+}
+
+func TestWSSMuxFullCapacityQueueDiscardsItsEarliestDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1}, silentLogger())
+		g := server.newGen(ctx)
+		newest := nowMillis()
+		earliest := newest - 900
+		between := newest - 300
+
+		// Reports can arrive in an order unrelated to expiry.
+		server.queueCapacityRequest(g, newest)
+		server.queueCapacityRequest(g, earliest)
+		server.queueCapacityRequest(g, between)
+		var got []int64
+		for deadline, ok := g.capacityRequests.take(); ok; deadline, ok = g.capacityRequests.take() {
+			got = append(got, deadline)
+		}
+		want := []int64{between + pairingTimeout.Milliseconds(), newest + pairingTimeout.Milliseconds()}
+		if !slices.Equal(got, want) {
+			t.Fatalf("queued deadlines = %v, want the two latest deadlines %v", got, want)
 		}
 	})
 }

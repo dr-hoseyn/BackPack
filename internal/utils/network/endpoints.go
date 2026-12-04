@@ -277,8 +277,12 @@ func (e *Endpoints) Prefer(addr string) {
 		}
 		e.healthMu.Lock()
 		e.idx.Store(int64(i))
-		if e.DataHealthSteering() {
+		if policy := e.health.Load(); e.steer.Load() && policy != nil && policy.dataOnly {
 			e.preferred.Store(int64(i))
+			// Publish a new policy identity so a probe batch that started
+			// before this control reconnect cannot steer the new data pool.
+			current := *policy
+			e.health.Store(&current)
 		}
 		e.healthMu.Unlock()
 		return

@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"sync"
@@ -197,18 +198,17 @@ func (fw *udpForwarder) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-udpIdleTimeout).UnixNano()
+			now := time.Now()
 			fw.mu.Lock()
 			var stale []*udpFlow
 			for _, f := range fw.flows {
-				if f.lastSeen.Load() < cutoff {
+				if f.isIdleAt(now, f.lastSeen.Load()) {
 					stale = append(stale, f)
 				}
 			}
 			fw.mu.Unlock()
 			for _, f := range stale {
-				fw.logger.Debugf("closing idle UDP flow from %s", f.peer)
-				f.Close()
+				f.closeIfIdle(now)
 			}
 		}
 	}
@@ -269,10 +269,12 @@ type udpFlow struct {
 	once sync.Once
 
 	queueMu      sync.Mutex
+	cancelPacing context.CancelFunc // protected by queueMu
 	readMu       sync.Mutex
 	writeMu      sync.Mutex
 	pendingFrame []byte
-	lastSeen     atomic.Int64
+	started      time.Time    // elapsed idle time uses the monotonic clock
+	lastSeen     atomic.Int64 // nanoseconds since started, or udpFlowClosing
 
 	// pending holds the tail of a frame a short Read could not finish.
 	pending []byte
@@ -285,30 +287,49 @@ type udpFlow struct {
 }
 
 func newUDPFlow(fw *udpForwarder, peer netip.AddrPort) *udpFlow {
-	f := &udpFlow{
-		fwd:  fw,
-		peer: net.UDPAddrFromAddrPort(peer),
-		key:  peer,
-		in:   make(chan []byte, udpFlowQueue),
-		done: make(chan struct{}),
+	return &udpFlow{
+		fwd:     fw,
+		peer:    net.UDPAddrFromAddrPort(peer),
+		key:     peer,
+		in:      make(chan []byte, udpFlowQueue),
+		done:    make(chan struct{}),
+		started: time.Now(),
 	}
-	f.touch()
-	return f
 }
 
-func (f *udpFlow) touch() { f.lastSeen.Store(time.Now().UnixNano()) }
+const udpFlowClosing = math.MinInt64
+
+func (f *udpFlow) isIdleAt(now time.Time, seen int64) bool {
+	return seen != udpFlowClosing && time.Duration(seen) < now.Sub(f.started)-udpIdleTimeout
+}
+
+// Claim retirement only while the observed activity is still current.
+func (f *udpFlow) closeIfIdle(now time.Time) {
+	seen := f.lastSeen.Load()
+	if f.isIdleAt(now, seen) && f.lastSeen.CompareAndSwap(seen, udpFlowClosing) {
+		f.fwd.logger.Debugf("closing idle UDP flow from %s", f.peer)
+		f.Close()
+	}
+}
+
+func (f *udpFlow) touch() bool {
+	now := time.Since(f.started).Nanoseconds()
+	for seen := f.lastSeen.Load(); seen != udpFlowClosing; seen = f.lastSeen.Load() {
+		if now <= seen || f.lastSeen.CompareAndSwap(seen, now) {
+			return true
+		}
+	}
+	return false
+}
 
 // deliver returns false once the flow is closed so the caller can retry.
 // A full queue drops the datagram without blocking the shared port reader.
 func (f *udpFlow) deliver(payload []byte) bool {
 	f.queueMu.Lock()
 	defer f.queueMu.Unlock()
-	select {
-	case <-f.done:
+	if !f.touch() {
 		return false
-	default:
 	}
-	f.touch()
 	if len(f.in) == cap(f.in) {
 		return true
 	}
@@ -424,18 +445,36 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 // send puts one datagram back on the wire, from the forwarded port itself so
 // the source sees the reply coming from the address it sent to.
 func (f *udpFlow) send(payload []byte) error {
-	if _, err := f.fwd.conn.WriteToUDPAddrPort(payload, f.key); err != nil {
-		return err
+	if !f.touch() {
+		return net.ErrClosed
 	}
-	f.touch()
-	return nil
+	_, err := f.fwd.conn.WriteToUDPAddrPort(payload, f.key)
+	return err
+}
+
+// Idle expiration closes the flow directly, including any wait in its limiter.
+func (f *udpFlow) bindPacingCancel(cancel context.CancelFunc) {
+	f.queueMu.Lock()
+	defer f.queueMu.Unlock()
+	select {
+	case <-f.done:
+		cancel()
+	default:
+		f.cancelPacing = cancel
+	}
 }
 
 func (f *udpFlow) Close() error {
 	f.once.Do(func() {
 		f.queueMu.Lock()
+		f.lastSeen.Store(udpFlowClosing)
 		close(f.done)
+		cancelPacing := f.cancelPacing
+		f.cancelPacing = nil
 		f.queueMu.Unlock()
+		if cancelPacing != nil {
+			cancelPacing()
+		}
 		f.readMu.Lock()
 		network.PutDatagramBuffer(f.pendingFrame)
 		f.pendingFrame = nil

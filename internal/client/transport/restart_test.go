@@ -104,6 +104,8 @@ func TestARestartLeavesTheStatusClear(t *testing.T) {
 	for name, tr := range eachClientTransport(t, dead) {
 		t.Run(name, func(t *testing.T) {
 			setClientStatus(t, tr, "Connected (x)")
+			metrics.ReportPeer("127.0.0.1:1234")
+			t.Cleanup(metrics.ClearPeer)
 			if !tr.Running() {
 				t.Fatal("setup: the transport did not take the status")
 			}
@@ -113,6 +115,12 @@ func TestARestartLeavesTheStatusClear(t *testing.T) {
 			if tr.Running() {
 				t.Error("the status from the previous run survived a restart that gave " +
 					"up, so the panel and the watchdog still believe there is a peer")
+			}
+			if peer := metrics.SnapshotPeer(); peer != "" {
+				t.Errorf("restart kept reporting the previous peer %q", peer)
+			}
+			if connected := metrics.SnapshotConnected(); connected == nil || *connected {
+				t.Error("restart did not publish the disconnected state")
 			}
 		})
 	}
@@ -198,7 +206,7 @@ func TestARestartForgetsThePoolOfTheRunThatEnded(t *testing.T) {
 	})
 	for name, tr := range transports {
 		t.Run(name, func(t *testing.T) {
-			metrics.ReportPool(3, 4, 4, 10)
+			metrics.RegisterPool(ctx).Report(metrics.PoolStats{Live: 3, Target: 4, Configured: 4, Mbps: 10}, nil)
 			tr.Restart()
 			if live, _, _, _ := metrics.PoolState(); live != 0 {
 				t.Fatalf("after a restart the panel still shows a pool of %d", live)
