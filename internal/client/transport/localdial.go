@@ -3,6 +3,7 @@ package transport
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -100,8 +101,12 @@ func (r *localDialReporter) makeRoomLocked(now time.Time) {
 // message below distinguishes. The fix differs by case: a refusal is a service
 // that is not listening, a timeout is usually a firewall on the same machine.
 func whyLocalDialFailed(err error) string {
+	// Windows TCP dials wrap the Winsock errno, which differs from Go's
+	// portable syscall.ECONNREFUSED value on that platform.
+	const wsaConnectionRefused = syscall.Errno(10061)
 	switch {
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case errors.Is(err, syscall.ECONNREFUSED),
+		runtime.GOOS == "windows" && errors.Is(err, wsaConnectionRefused):
 		return "refused"
 	case isTimeout(err):
 		return "timeout"
@@ -119,25 +124,32 @@ func ReportLocalDialOK() { metrics.ReportLocalDialSuccess() }
 func localDialMessage(addr string, err error) string {
 	var b strings.Builder
 
-	switch {
-	case errors.Is(err, syscall.ECONNREFUSED):
+	reason := whyLocalDialFailed(err)
+	switch reason {
+	case "refused":
 		fmt.Fprintf(&b, "nothing is listening on %s on THIS server.\n", addr)
 		b.WriteString("  The tunnel delivered the connection correctly — the problem is the\n")
 		b.WriteString("  service being forwarded to. Either it is not running, or it is bound\n")
 		b.WriteString("  to a different address (many panels bind a public IP, not 127.0.0.1).\n")
-		fmt.Fprintf(&b, "  Check with:  ss -tlnp | grep %s", portOnly(addr))
 
-	case isTimeout(err):
+	case "timeout":
 		fmt.Fprintf(&b, "timed out connecting to %s on THIS server.\n", addr)
 		b.WriteString("  The tunnel delivered the connection correctly. Something is listening\n")
 		b.WriteString("  but not answering — a firewall rule on this machine, or a service\n")
 		b.WriteString("  that is up but wedged.\n")
-		fmt.Fprintf(&b, "  Check with:  ss -tlnp | grep %s", portOnly(addr))
 
 	default:
 		fmt.Fprintf(&b, "could not reach %s on THIS server: %v\n", addr, err)
 		b.WriteString("  The tunnel delivered the connection correctly — this is the last hop,\n")
 		b.WriteString("  from this machine to the service it forwards to.")
+	}
+	if reason == "refused" || reason == "timeout" {
+		port := portOnly(addr)
+		if runtime.GOOS == "windows" {
+			fmt.Fprintf(&b, "  Check with:  Get-NetTCPConnection -State Listen -LocalPort %s", port)
+		} else {
+			fmt.Fprintf(&b, "  Check with:  ss -tlnp | grep %s", port)
+		}
 	}
 
 	b.WriteString("\n  (repeats are suppressed for 30s)")

@@ -36,6 +36,11 @@ import (
 // as gone, which is what it is.
 const WriteTimeout = 10 * time.Second
 
+// ForwardPairingTimeout bounds how long the server queues a forwarded user
+// while it waits for a tunnel connection. The client uses it to bound how
+// long it can defer a capacity request during route recovery.
+const ForwardPairingTimeout = 3 * time.Second
+
 // Signals contain one byte. Allow small malformed messages to be skipped,
 // but never accumulate an unbounded message on a control connection.
 const maxWSControlMessage = 1024
