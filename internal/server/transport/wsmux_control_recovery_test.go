@@ -250,7 +250,6 @@ func TestWSSMuxDeliversAnAcknowledgedCarrierThatClosesBeforeHandoff(t *testing.T
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		g := &wsMuxGen{ctx: ctx, tunnelChannel: make(chan pooledMuxSession)}
 		local, peer := net.Pipe()
 		defer peer.Close()
 		cfg := smux.DefaultConfig()
@@ -263,9 +262,10 @@ func TestWSSMuxDeliversAnAcknowledgedCarrierThatClosesBeforeHandoff(t *testing.T
 		defer carrier.Close()
 
 		confirmation := make(chan bool, 1)
-		go awaitWSMuxCarrierConfirmation(g, pooledMuxSession{
+		handedOff := make(chan struct{})
+		go awaitWSMuxCarrierConfirmation(ctx, pooledMuxSession{
 			Session: carrier, owner: ctx, confirmation: confirmation,
-		})
+		}, func() { close(handedOff) })
 		synctest.Wait()
 		// The socket can close after the write succeeds and before the
 		// handler delivers its result.
@@ -274,12 +274,71 @@ func TestWSSMuxDeliversAnAcknowledgedCarrierThatClosesBeforeHandoff(t *testing.T
 		confirmation <- true
 		synctest.Wait()
 		select {
-		case ready := <-g.tunnelChannel:
-			if ready.Session != carrier || ready.confirmation != nil {
-				t.Fatal("worker received a carrier with the wrong admission state")
-			}
+		case <-handedOff:
 		default:
 			t.Fatal("closed carrier with a successful acknowledgement never reached the worker")
+		}
+	})
+}
+
+type wssMuxPausedClose struct {
+	net.Conn
+	resume <-chan struct{}
+}
+
+func (c wssMuxPausedClose) Close() error {
+	<-c.resume
+	return c.Conn.Close()
+}
+
+func TestWSSMuxAcknowledgedCarrierStartsWhileTheReadyQueueIsFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		g := s.newGen(ctx)
+		go s.handleLoop(g)
+		newCarrier := func(pauseClose <-chan struct{}) *smux.Session {
+			t.Helper()
+			local, peer := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			if pauseClose != nil {
+				local = wssMuxPausedClose{Conn: local, resume: pauseClose}
+			}
+			cfg := smux.DefaultConfig()
+			cfg.KeepAliveDisabled = true
+			session, err := smux.Client(local, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { session.Close() })
+			return session
+		}
+
+		confirmation := make(chan bool, 1)
+		g.tunnelChannel <- pooledMuxSession{Session: newCarrier(nil), owner: ctx, confirmation: confirmation}
+		synctest.Wait()
+		if got := atomic.LoadInt32(&s.sessionCounter); got != 0 {
+			t.Fatalf("started %d carriers before confirmation, want none", got)
+		}
+
+		// Hold the dispatcher in an unrelated rejected carrier's close,
+		// then fill its queue with another admission.
+		resume := make(chan struct{})
+		defer close(resume)
+		rejected := make(chan bool, 1)
+		rejected <- false
+		g.tunnelChannel <- pooledMuxSession{Session: newCarrier(resume), owner: ctx, confirmation: rejected}
+		synctest.Wait()
+		g.tunnelChannel <- pooledMuxSession{Session: newCarrier(nil), owner: ctx}
+
+		confirmation <- true
+		synctest.Wait()
+		if got := atomic.LoadInt32(&s.sessionCounter); got != 1 {
+			t.Fatalf("started %d carriers after confirmation, want one", got)
+		}
+		if len(g.tunnelChannel) != 1 {
+			t.Fatal("confirmation displaced a separate ready queue entry")
 		}
 	})
 }

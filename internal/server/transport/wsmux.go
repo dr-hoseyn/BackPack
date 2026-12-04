@@ -538,74 +538,63 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 					}
 				default:
 					// Keep the pool free to pick up other carriers.
-					go awaitWSMuxCarrierConfirmation(g, session)
+					go awaitWSMuxCarrierConfirmation(g.ctx, session, func() {
+						s.startCarrier(g, session)
+					})
 					continue
 				}
 			}
-			if session.owner.Err() != nil {
-				session.Close()
-				continue
-			}
-			// +1 for session counter
-			if !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
-				session.Close()
-				continue
-			}
-
-			loop := s.session(g, session.owner)
-			loop.pressure = session.pressure
-			loop.rtt = session.rtt
-			loop.bulk = session.bulk
-			loop.draining = session.draining
-			loop.traceCarrier = session.traceCarrier
-			if session.idleFloor > 0 {
-				loop.idleTimeout = 60 * time.Second
-				loop.idleRetire = func() bool {
-					return s.retireIdleCarrier(g, session)
-				}
-			}
-			if g.interactiveSlots != nil {
-				select {
-				case g.interactiveSlots <- struct{}{}:
-					loop.interactive = true
-					go func() {
-						defer func() { <-g.interactiveSlots }()
-						loop.run(session.Session)
-					}()
-					continue
-				default:
-				}
-			}
-			go loop.run(session.Session)
+			s.startCarrier(g, session)
 		}
 	}
 }
 
-func awaitWSMuxCarrierConfirmation(g *wsMuxGen, session pooledMuxSession) {
-	select {
-	case sent := <-session.confirmation:
-		if !sent {
-			session.Close()
-			return
-		}
-	case <-session.owner.Done():
-		session.Close()
-		return
-	case <-g.ctx.Done():
+func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
+	if session.owner.Err() != nil || !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
 		session.Close()
 		return
 	}
 
-	// A confirmed carrier can be lost before a worker starts. Hand it off
-	// even when closed so the worker can account for the lost capacity.
-	session.confirmation = nil
-	select {
-	case g.tunnelChannel <- session:
-	case <-session.owner.Done():
-		session.Close()
-	case <-g.ctx.Done():
-		session.Close()
+	loop := s.session(g, session.owner)
+	loop.pressure = session.pressure
+	loop.rtt = session.rtt
+	loop.bulk = session.bulk
+	loop.draining = session.draining
+	loop.traceCarrier = session.traceCarrier
+	if session.idleFloor > 0 {
+		loop.idleTimeout = 60 * time.Second
+		loop.idleRetire = func() bool {
+			return s.retireIdleCarrier(g, session)
+		}
 	}
+	if g.interactiveSlots != nil {
+		select {
+		case g.interactiveSlots <- struct{}{}:
+			loop.interactive = true
+			go func() {
+				defer func() { <-g.interactiveSlots }()
+				loop.run(session.Session)
+			}()
+			return
+		default:
+		}
+	}
+	go loop.run(session.Session)
+}
+
+func awaitWSMuxCarrierConfirmation(gen context.Context, session pooledMuxSession, start func()) {
+	select {
+	case sent := <-session.confirmation:
+		if sent {
+			// A confirmed carrier can close before startup. The worker
+			// still accounts for the lost capacity.
+			start()
+			return
+		}
+	case <-session.owner.Done():
+	case <-gen.Done():
+	}
+	session.Close()
 }
 
 func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession) bool {
