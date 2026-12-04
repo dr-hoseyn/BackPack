@@ -107,15 +107,17 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	c.restart(nil, c.resetAfterRestart, c.Start)
+	c.restartWithCheck(nil)
 }
 
-func (c *WsMuxTransport) resetAfterRestart() {
-	drain(c.poolLost)
-	if c.poolReady != nil {
-		drain(c.poolReady)
-	}
-	c.dataRoutes.reset()
+func (c *WsMuxTransport) restartWithCheck(canRestart func() bool) {
+	c.restartWhen(canRestart, nil, func() {
+		drain(c.poolLost)
+		if c.poolReady != nil {
+			drain(c.poolReady)
+		}
+		c.dataRoutes.reset()
+	}, c.Start)
 }
 
 func (c *WsMuxTransport) channelDialer() {
@@ -238,9 +240,9 @@ func (c *WsMuxTransport) poolMaintainer() {
 func (c *WsMuxTransport) control() controlLoop {
 	owner := c.state.Ctx()
 	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, func() {
-		c.restartWhen(func() bool {
+		c.restartWithCheck(func() bool {
 			return c.state.Ctx() == owner && owner.Err() == nil
-		}, nil, c.resetAfterRestart, c.Start)
+		})
 	})
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
