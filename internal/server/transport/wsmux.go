@@ -430,8 +430,16 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					wire = network.WSMuxStream(conn)
 				}
 				var carrier net.Conn
+				var onDiscard func()
 				if s.config.Mode == config.WSSMUX {
 					carrier = conn.NetConn()
+					onDiscard = func() {
+						if owner.Err() != nil && g.ctx.Err() == nil {
+							// The seat may be draining its queue under lock.
+							// Wait for physical release outside that lock.
+							go s.retryQueuedDemandAfterOwnerLoss(g, admissionReleased)
+						}
+					}
 				}
 				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release)
 				if err != nil {
@@ -469,6 +477,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 						traceCarrier: traceCarrier,
 
 						admissionReleased: admissionReleased,
+						onDiscard:         onDiscard,
 					})
 				})
 				if confirm != nil {

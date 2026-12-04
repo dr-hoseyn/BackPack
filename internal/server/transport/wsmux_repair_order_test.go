@@ -14,6 +14,7 @@ import (
 	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
 )
 
@@ -32,6 +33,76 @@ func TestWSSMuxRequestsRepairAfterTheAdmissionSlotIsFree(t *testing.T) {
 	t.Run("replacement receives queued user demand", func(t *testing.T) {
 		testWSSMuxRepairAfterAdmission(t, true)
 	})
+}
+
+func TestWSSMuxReplacementRecoversDemandFromCarrierDiscardedBeforeStartup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	server := listenerRecoveryServer(t, config.WSSMUX, freeAddr(t), ctx)
+	server.config.MaxSessions = 1
+	g := server.newGen(server.run.context())
+	// Keep the admitted carrier in the ready queue until the seat changes.
+	g.serving.Do(func() {})
+	server.start(g)
+	t.Cleanup(func() {
+		cancel()
+		server.run.stop()
+		server.Wait(context.Background())
+	})
+	dial := func(path string, opts ...network.WSDialOption) (*websocket.Conn, error) {
+		return network.WebSocketDialer(ctx, nil, server.config.BindAddr, "", path,
+			time.Second, time.Second, true, server.config.Token, config.WSSMUX, false, 1, 0, 0, 0, opts...)
+	}
+	wait := func(ready func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !ready() {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for WSSMux state")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	readDemand := func(peer *websocket.Conn) {
+		t.Helper()
+		link := controlwire.WS(peer)
+		if err := link.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			signal, err := link.Receive()
+			if err != nil {
+				t.Fatalf("no capacity request reached the control peer: %v", err)
+			}
+			if signal == utils.SG_Chan {
+				return
+			}
+		}
+	}
+	var old *websocket.Conn
+	wait(func() bool { old, _ = dial("/channel"); return old != nil })
+	defer old.Close()
+	wait(server.Running)
+	if !server.forwarder(g).offer(LocalTCPConn{timeCreated: nowMillis()}) {
+		t.Fatal("forwarded user was not queued")
+	}
+	readDemand(old)
+	carrier, err := dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer carrier.Close()
+	if len(g.tunnelChannel) != 1 || len(g.admissionSlots) != 1 {
+		t.Fatal("fixture did not leave the carrier queued with an admission slot")
+	}
+	replacement, err := dial("/channel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	readDemand(replacement)
+	if len(g.admissionSlots) != 0 || !g.localChannel.hasPending() || atomic.LoadInt32(&server.streamCounter) != 1 {
+		t.Fatal("replayed demand did not preserve the queued user and released slot")
+	}
 }
 
 func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testing.T) {

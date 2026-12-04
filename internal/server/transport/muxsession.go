@@ -32,6 +32,16 @@ type pooledMuxSession struct {
 	traceCarrier net.Conn
 
 	admissionReleased <-chan struct{}
+	onDiscard         func()
+}
+
+// Close discards a carrier before a relay worker takes ownership.
+func (entry pooledMuxSession) Close() error {
+	err := entry.Session.Close()
+	if entry.onDiscard != nil {
+		entry.onDiscard()
+	}
+	return err
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.
