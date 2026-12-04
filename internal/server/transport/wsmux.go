@@ -174,10 +174,8 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	var drain *wsMuxDrain
 	var interactiveSlots chan struct{}
 	var capacityRequests chan int64
-	var confirmSlots chan struct{}
 	if s.config.Mode == config.WSSMUX {
 		capacityRequests = make(chan int64, max(s.config.ChannelSize, 1))
-		confirmSlots = make(chan struct{}, max(s.config.ChannelSize, 1))
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
 			if err != nil || number < 1 || number > 65535 {
@@ -209,9 +207,9 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		reqNewConnChan:   make(chan struct{}, s.config.ChannelSize),
 		capacityRequests: capacityRequests,
 		usageMonitor:     s.usageMonitor(ctx),
-		confirmSlots:     confirmSlots,
 	}
 	if s.config.Mode == config.WSSMUX {
+		g.confirmSlots = make(chan struct{}, max(s.config.ChannelSize, 1))
 		metrics.RegisterWSMuxAdmission(ctx, func() metrics.WSMuxAdmissionStats {
 			return metrics.WSMuxAdmissionStats{
 				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
