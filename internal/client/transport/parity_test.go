@@ -132,10 +132,8 @@ func TestEveryEngineReportsWhetherItIsConnected(t *testing.T) {
 				t.Errorf("the %s %s engine never reports its peer, so the watchdog has "+
 					"nothing to go on but the socket table", side, name)
 			}
-			// The peer is cleared on every restart by the shared lifecycle
-			// (lifecycle.go on each side); an engine that restarts through it
-			// inherits that.
-			if !strings.Contains(src, "metrics.ClearPeer(") && !restartsThroughLifecycle(t, side, src) {
+			// The client restart table exercises the published peer directly.
+			if side == "server" && !strings.Contains(src, "metrics.ClearPeer(") && !serverRestartsThroughLifecycle(t, src) {
 				t.Errorf("the %s %s engine never clears its peer, so a tunnel that has "+
 					"dropped keeps reporting the peer it used to have", side, name)
 			}
@@ -143,14 +141,14 @@ func TestEveryEngineReportsWhetherItIsConnected(t *testing.T) {
 	}
 }
 
-// restartsThroughLifecycle reports whether an engine's Restart delegates to its
-// side's shared lifecycle, and that lifecycle clears the peer.
-func restartsThroughLifecycle(t *testing.T, side, src string) bool {
+// serverRestartsThroughLifecycle reports whether an engine inherits peer
+// cleanup from the shared server lifecycle.
+func serverRestartsThroughLifecycle(t *testing.T, src string) bool {
 	t.Helper()
 	if !regexp.MustCompile(`(?m)^func \([a-z] \*\w+\) Restart\(\) \{\n\t[a-z]\.restart\(`).MatchString(src) {
 		return false
 	}
-	return strings.Contains(readEngine(t, side, "lifecycle"), "metrics.ClearPeer(")
+	return strings.Contains(readEngine(t, "server", "lifecycle"), "metrics.ClearPeer(")
 }
 
 // servesThroughSharedLoop reports whether an engine serves its control channel
