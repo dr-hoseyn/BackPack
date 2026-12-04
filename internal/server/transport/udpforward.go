@@ -68,6 +68,7 @@ type udpForwarder struct {
 
 	mu        sync.Mutex
 	flows     map[netip.AddrPort]*udpFlow
+	retiring  map[*udpFlow]struct{} // replaced flows whose cleanup is still running
 	closed    bool
 	closeOnce sync.Once
 }
@@ -143,32 +144,47 @@ func (fw *udpForwarder) run(admit func(conn net.Conn, target string) bool) {
 			continue
 		}
 
-		// A value address is already a comparable flow key, including its
-		// IPv6 zone. Keep address allocation and string formatting off the
-		// per-datagram path; net.Conn's address is built once on admission.
-		key := peer
+		if !fw.deliver(peer, buf[:n], admit) {
+			return
+		}
+	}
+}
+
+// deliver passes the datagram to the current flow or admits a replacement.
+// A closed flow can remain in the map while it finishes cleaning up.
+func (fw *udpForwarder) deliver(peer netip.AddrPort, payload []byte, admit func(net.Conn, string) bool) bool {
+	var closed *udpFlow
+	for {
 		fw.mu.Lock()
-		flow, known := fw.flows[key]
-		if !known && !fw.closed {
+		if fw.closed {
+			fw.mu.Unlock()
+			return false
+		}
+		// The value key preserves IPv6 zones without formatting the address.
+		flow, known := fw.flows[peer]
+		if known && flow == closed {
+			if fw.retiring == nil {
+				fw.retiring = make(map[*udpFlow]struct{})
+			}
+			fw.retiring[flow] = struct{}{}
+			known = false
+		}
+		if !known {
 			flow = newUDPFlow(fw, peer)
-			fw.flows[key] = flow
+			fw.flows[peer] = flow
 		}
 		fw.mu.Unlock()
-		if flow == nil {
-			return // the forwarder is shutting down
-		}
 
-		// The first datagram is queued before the flow is offered, so the
-		// session's opening packet is the first thing the tunnel carries rather
-		// than something that arrived while nobody was listening yet.
-		flow.deliver(buf[:n])
-
-		if !known {
-			if !admit(flow, fw.target) {
-				fw.logger.Warnf("could not start a UDP flow from %s — dropping it; the next packet will try again", key)
-				flow.Close()
-			}
+		// Queue the opening datagram before admitting a new stream.
+		if !flow.deliver(payload) {
+			closed = flow
+			continue
 		}
+		if !known && !admit(flow, fw.target) {
+			fw.logger.Warnf("could not start a UDP flow from %s — dropping it; the next packet will try again", peer)
+			flow.Close()
+		}
+		return true
 	}
 }
 
@@ -208,8 +224,11 @@ func (fw *udpForwarder) Close() error {
 	fw.closeOnce.Do(func() {
 		fw.mu.Lock()
 		fw.closed = true
-		flows := make([]*udpFlow, 0, len(fw.flows))
+		flows := make([]*udpFlow, 0, len(fw.flows)+len(fw.retiring))
 		for _, f := range fw.flows {
+			flows = append(flows, f)
+		}
+		for f := range fw.retiring {
 			flows = append(flows, f)
 		}
 		fw.mu.Unlock()
@@ -229,6 +248,7 @@ func (fw *udpForwarder) forget(key netip.AddrPort, f *udpFlow) {
 	if fw.flows[key] == f {
 		delete(fw.flows, key)
 	}
+	delete(fw.retiring, f)
 	fw.mu.Unlock()
 }
 
@@ -278,27 +298,28 @@ func newUDPFlow(fw *udpForwarder, peer netip.AddrPort) *udpFlow {
 
 func (f *udpFlow) touch() { f.lastSeen.Store(time.Now().UnixNano()) }
 
-// deliver queues a datagram for the tunnel. A full queue means the tunnel is
-// not keeping up; dropping is what a congested UDP path does anyway, and it is
-// better than blocking the one goroutine that serves every flow on this port.
-func (f *udpFlow) deliver(payload []byte) {
+// deliver returns false once the flow is closed so the caller can retry.
+// A full queue drops the datagram without blocking the shared port reader.
+func (f *udpFlow) deliver(payload []byte) bool {
 	f.queueMu.Lock()
 	defer f.queueMu.Unlock()
 	select {
 	case <-f.done:
-		return
+		return false
 	default:
 	}
 	f.touch()
 	if len(f.in) == cap(f.in) {
-		return
+		return true
 	}
 	frame := network.GetDatagramBuffer(2 + len(payload))
 	frame[0] = byte(len(payload) >> 8)
 	frame[1] = byte(len(payload))
 	copy(frame[2:], payload)
 	f.in <- frame
+	return true
 }
+
 func (f *udpFlow) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
