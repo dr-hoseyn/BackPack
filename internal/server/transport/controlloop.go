@@ -33,11 +33,13 @@ type controlLoop struct {
 	// readTimeout bounds replies without changing the heartbeat warm-up.
 	readTimeout   time.Duration
 	requests      <-chan struct{}
-	timedRequests <-chan int64 // current user pairing deadlines in Unix milliseconds
+	timedRequests *wssMuxCapacityQueue // current user pairing deadlines in Unix milliseconds
 	log           *logrus.Logger
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.
 	restart func()
+	// retryTimedRequest returns unsent user demand to the listener's queue.
+	retryTimedRequest func(deadline int64)
 
 	// probeRTT sends SG_RTT once the loop starts and logs the round trip
 	// when the client echoes it.
@@ -87,6 +89,7 @@ func (c controlLoop) run() {
 		probed = time.Now()
 	}
 
+	timedReady := c.timedRequests.wakeups()
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -98,10 +101,22 @@ func (c controlLoop) run() {
 				return
 			}
 
-		case deadline := <-c.timedRequests:
-			if nowMillis() < deadline && !c.requestConnection() {
-				return
+		case <-timedReady:
+			deadline, ok := c.timedRequests.take()
+			if !ok || nowMillis() >= deadline {
+				continue
 			}
+			// A replacement can cancel this peer on either side of the write.
+			if c.ctx.Err() == nil && c.requestConnectionBefore(deadline) && c.ctx.Err() == nil {
+				continue
+			}
+			if c.retryTimedRequest != nil {
+				c.retryTimedRequest(deadline)
+			}
+			if c.ctx.Err() != nil {
+				c.farewell()
+			}
+			return
 
 		case <-beats:
 			if err := c.link.Send(utils.SG_HB); err != nil {
@@ -134,7 +149,19 @@ func (c controlLoop) run() {
 }
 
 func (c controlLoop) requestConnection() bool {
-	if err := c.link.Send(utils.SG_Chan); err != nil {
+	return c.connectionRequestResult(c.link.Send(utils.SG_Chan))
+}
+
+func (c controlLoop) requestConnectionBefore(deadline int64) bool {
+	err := controlwire.SendBefore(c.link, utils.SG_Chan, time.UnixMilli(deadline))
+	if errors.Is(err, controlwire.ErrSignalExpired) {
+		return true
+	}
+	return c.connectionRequestResult(err)
+}
+
+func (c controlLoop) connectionRequestResult(err error) bool {
+	if err != nil {
 		c.log.Errorf("failed to ask the client for a connection: %v", err)
 		go c.restart()
 		return false

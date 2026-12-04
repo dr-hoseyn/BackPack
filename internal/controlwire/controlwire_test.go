@@ -93,6 +93,29 @@ func TestAnAbsentChannelIsAnErrorNotAPanic(t *testing.T) {
 	}
 }
 
+func TestAnExpiredSignalLeavesTheChannelUsable(t *testing.T) {
+	a, b := tcpPair(t)
+	ws1, ws2 := wsPair(t)
+	for name, pair := range map[string][2]Link{
+		"stream":    {Net(a), Net(b)},
+		"websocket": {WS(ws1), WS(ws2)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := SendBefore(pair[0], 9, time.Now().Add(-time.Millisecond)); !errors.Is(err, ErrSignalExpired) {
+				t.Fatalf("expired signal returned %v, want %v", err, ErrSignalExpired)
+			}
+			deadline := time.Now().Add(time.Second)
+			if err := SendBefore(pair[0], 7, deadline); err != nil {
+				t.Fatal(err)
+			}
+			_ = pair[1].SetReadDeadline(deadline)
+			if got, err := pair[1].Receive(); err != nil || got != 7 {
+				t.Fatalf("received %d, %v; want the live signal", got, err)
+			}
+		})
+	}
+}
+
 // A websocket frame that is not a single-byte binary message carries no
 // signal; it is reported as such, and the channel stays usable.
 func TestAFrameThatIsNotASignalIsSkippable(t *testing.T) {
