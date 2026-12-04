@@ -393,7 +393,7 @@ func TestConnTestUnavailableHelpersAreSkipped(t *testing.T) {
 	s := &ConnTestIran{}
 	for _, tr := range []string{"naive", "xhttp", "reality"} {
 		c := &connTestCase{kind: "reverse", tr: tr}
-		s.startManagedCase(c, map[int]bool{}, ConnTestOptions{skipKernel: true})
+		s.startManagedCase(t.Context(), c, map[int]bool{}, ConnTestOptions{skipKernel: true})
 		if !strings.Contains(c.skip, "unavailable") {
 			t.Errorf("%s did not explain the missing helper: %q", tr, c.skip)
 		}
@@ -416,6 +416,43 @@ func TestConnTestCancellationDuringStartupCleansEarlierEngines(t *testing.T) {
 	files, err := os.ReadDir(dir)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("cancelled startup left temporary files: %v %v", files, err)
+	}
+}
+
+func TestConnTestEngineCancellationDuringLookupLeavesNoFiles(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	previous := connTestBinary
+	connTestBinary = func() (string, error) {
+		cancel()
+		return filepath.Join(dir, "engine"), nil
+	}
+	t.Cleanup(func() { connTestBinary = previous })
+	engine, err := startCTEngine(ctx, dir, "cancelled", "[client]\n")
+	if engine != nil || !errors.Is(err, ctx.Err()) {
+		t.Errorf("cancelled engine startup = %v, %v", engine, err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("cancelled engine startup left files: %v, %v", files, err)
+	}
+}
+
+func TestConnTestKharejCancellationSkipsListenerSetup(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	link := ConnTestLink{
+		Until: time.Now().Add(time.Minute).Unix(),
+		TCP:   listener.Addr().(*net.TCPAddr).Port,
+	}
+	if _, _, err := runConnTestKharejLink(ctx, link, io.Discard, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled setup returned %v, want context cancellation", err)
 	}
 }
 
@@ -578,7 +615,7 @@ func TestConnTestStopsAllUnresponsiveEnginesWithinOneDeadline(t *testing.T) {
 	var engines []*ctEngine
 	defer func() { ctStopAll(engines) }()
 	for i := 0; i < 3; i++ {
-		e, err := startCTEngine(dir, fmt.Sprintf("stubborn-%d", i), "")
+		e, err := startCTEngine(t.Context(), dir, fmt.Sprintf("stubborn-%d", i), "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -97,3 +97,27 @@ func TestWSSMuxCapacityQueueKeepsFreshDemandWhenFull(t *testing.T) {
 		}
 	})
 }
+
+func TestWSSMuxFullCapacityQueueKeepsTheLaterDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		g := server.newGen(ctx)
+		newer := nowMillis()
+		older := newer - (pairingTimeout / 2).Milliseconds()
+
+		// Different forwarding workers can finish queueing out of order.
+		server.queueCapacityRequest(g, newer)
+		server.queueCapacityRequest(g, older)
+
+		want := newer + pairingTimeout.Milliseconds()
+		select {
+		case got := <-g.capacityRequests:
+			if got != want {
+				t.Fatalf("capacity deadline = %d, want the later deadline %d", got, want)
+			}
+		default:
+			t.Fatal("the full capacity queue lost both requests")
+		}
+	})
+}

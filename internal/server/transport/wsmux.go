@@ -101,14 +101,9 @@ type WsMuxConfig struct {
 func NewWSMuxServer(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.Logger) *WsMuxTransport {
 	// Initialize the TcpTransport struct
 	server := &WsMuxTransport{
-		smuxConfig: &smux.Config{
-			Version:           network.ResolveStaticMuxVersion(cfg.MuxVersion),
-			KeepAliveInterval: 20 * time.Second,
-			KeepAliveTimeout:  40 * time.Second,
-			MaxFrameSize:      network.WSMuxFrameSize(cfg.MaxFrameSize, cfg.Mode == config.WSSMUX),
-			MaxReceiveBuffer:  cfg.MaxReceiveBuffer,
-			MaxStreamBuffer:   cfg.MaxStreamBuffer,
-		},
+		smuxConfig: network.WSMuxSessionConfig(cfg.MuxVersion, network.MuxSettings{
+			MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
+		}, cfg.Mode == config.WSSMUX),
 		config: cfg,
 		lifecycle: lifecycle{
 			parentctx: parentCtx,
@@ -168,6 +163,7 @@ func (s *WsMuxTransport) startAfterRestart(ctx context.Context) {
 // newGen builds one generation's channels and usage monitor.
 func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	queue := newBalancedMuxLocalQueue(s.config.ChannelSize)
+	queue.rankRTT = s.config.Mode == config.WSSMUX && os.Getenv("BP_WSSMUX_RTT_PREFERENCE") == "1"
 	queue.tracePort = s.tracePort
 	queue.traceStages = queue.tracePort != 0 && os.Getenv("BP_WSSMUX_TRACE_STAGES") != "0"
 	if queue.traceStages {
@@ -200,7 +196,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	if s.config.Mode == config.WSSMUX && s.config.MaxSessions > 0 {
 		slots = make(chan struct{}, s.config.MaxSessions)
 	}
-	return &wsMuxGen{
+	g := &wsMuxGen{
 		admissionSlots:   slots,
 		interactiveSlots: interactiveSlots,
 		ctx:              ctx,
@@ -211,6 +207,16 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		capacityRequests: capacityRequests,
 		usageMonitor:     s.usageMonitor(ctx),
 	}
+	if s.config.Mode == config.WSSMUX {
+		metrics.RegisterWSMuxAdmission(ctx, func() metrics.WSMuxAdmissionStats {
+			return metrics.WSMuxAdmissionStats{
+				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
+				OpenRetries: g.openRetries.Load(), Rejected: g.admissionRejected.Load(),
+				MaxCarriers: cap(g.admissionSlots), Reserved: len(g.admissionSlots),
+			}
+		})
+	}
+	return g
 }
 
 // control is this generation's control loop, bound to the control channel
@@ -429,10 +435,18 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					draining = g.drain.forPeer(conn.RemoteAddr().String())
 					s.logger.Debugf("WSSMux data carrier peer %s", conn.RemoteAddr())
 				}
+				var pressure func() int
+				var rtt func(time.Time) time.Duration
+				if g.localChannel.rankRTT {
+					pressure, rtt = network.WSMuxPressureWithRTT(conn.NetConn())
+				} else {
+					pressure = network.WSMuxPressure(conn.NetConn())
+				}
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
-						pressure:     network.WSMuxPressure(conn.NetConn()),
+						pressure:     pressure,
+						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
 						traceCarrier: traceCarrier,
@@ -482,23 +496,11 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 }
 
 func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
-	var report <-chan time.Time
-	if s.config.Mode == config.WSSMUX {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		report = ticker.C
-	}
 	for {
 		select {
 		case <-g.ctx.Done():
 			return
 
-		case <-report:
-			metrics.ReportWSMuxAdmission(metrics.WSMuxAdmissionStats{
-				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
-				OpenRetries: g.openRetries.Load(), Rejected: g.admissionRejected.Load(),
-				MaxCarriers: cap(g.admissionSlots), Reserved: len(g.admissionSlots),
-			})
 		case session := <-g.tunnelChannel:
 			// +1 for session counter
 			if !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
@@ -508,23 +510,14 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
+			loop.rtt = session.rtt
 			loop.bulk = session.bulk
 			loop.draining = session.draining
 			loop.traceCarrier = session.traceCarrier
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {
-					if session.localIdle {
-						if g.localChannel.hasPending() {
-							return false
-						}
-					} else {
-						in, out := metrics.Traffic()
-						if !g.idleTraffic.quiet(time.Now(), in, out) {
-							return false
-						}
-					}
-					return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
+					return s.retireIdleCarrier(g, session)
 				}
 			}
 			if g.interactiveSlots != nil {
@@ -542,6 +535,27 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			go loop.run(session.Session)
 		}
 	}
+}
+
+func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession) bool {
+	if !session.localIdle {
+		in, out := metrics.Traffic()
+		if !g.idleTraffic.quiet(time.Now(), in, out) {
+			return false
+		}
+	}
+	if s.config.Mode == config.WSSMUX {
+		// Commit retirement and observe both user queues under one lock.
+		// Otherwise a forwarder can enqueue between the empty check and
+		// the carrier count update.
+		queue := g.localChannel
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		if queue.depth() != 0 {
+			return false
+		}
+	}
+	return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
 }
 
 // tlsSettings describes how this listener should obtain its certificate:
@@ -627,17 +641,7 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	if nowMillis() >= deadline {
 		return
 	}
-	select {
-	case g.capacityRequests <- deadline:
-	default:
-		// Prefer a recent request when the queue is full. All sends to the
-		// channel are serialized by counterMutex.
-		select {
-		case <-g.capacityRequests:
-		default:
-		}
-		g.capacityRequests <- deadline
-	}
+	g.enqueueCapacityDeadline(deadline)
 }
 
 func (s *WsMuxTransport) retryCapacityRequest(g *wsMuxGen, deadline int64) {
@@ -646,10 +650,20 @@ func (s *WsMuxTransport) retryCapacityRequest(g *wsMuxGen, deadline int64) {
 	if g.ctx.Err() != nil || nowMillis() >= deadline {
 		return
 	}
-	// The user was already counted. Keep its deadline and give newer requests
-	// priority if the queue filled while the old control channel was writing.
+	g.enqueueCapacityDeadline(deadline)
+}
+
+// enqueueCapacityDeadline keeps the later deadline when the queue is full.
+// The server's counterMutex serializes producers, including failed writes.
+func (g *wsMuxGen) enqueueCapacityDeadline(deadline int64) {
 	select {
 	case g.capacityRequests <- deadline:
 	default:
+		select {
+		case queued := <-g.capacityRequests:
+			deadline = max(queued, deadline)
+		default:
+		}
+		g.capacityRequests <- deadline
 	}
 }

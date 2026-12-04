@@ -51,6 +51,9 @@ func runConnTestKharejLink(ctx context.Context, link ConnTestLink, out io.Writer
 	}
 	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, ConnTestBest{}, err
+	}
 	root := os.Geteuid() == 0
 
 	dir, err := os.MkdirTemp("", "backpack-conntest-")
@@ -79,6 +82,9 @@ func runConnTestKharejLink(ctx context.Context, link ConnTestLink, out io.Writer
 	caseOf := map[string]string{} // engine name → kind/transport
 	usedDirectPorts := map[int]bool{link.TCP: true, link.UDP: true, link.L3: true}
 	for i, c := range link.Cases {
+		if err := ctx.Err(); err != nil {
+			return nil, ConnTestBest{}, err
+		}
 		name := c.Name
 		key := ctLinkCaseKey(link, c)
 		caseOf[name] = c.Kind + "/" + key
@@ -180,7 +186,7 @@ func runConnTestKharejLink(ctx context.Context, link ConnTestLink, out io.Writer
 			}
 			echoes.l3(ctx, strings.SplitN(spec.LocalIP, "/", 2)[0], link.L3)
 		}
-		e, err := startCTEngine(dir, name, body)
+		e, err := startCTEngine(ctx, dir, name, body)
 		if err != nil {
 			local[c.Kind+"/"+key] = err.Error()
 			if managedTransport(c.Tr) {
@@ -189,6 +195,9 @@ func runConnTestKharejLink(ctx context.Context, link ConnTestLink, out io.Writer
 			continue
 		}
 		engines = append(engines, e)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, ConnTestBest{}, err
 	}
 	fmt.Fprintf(out, "Started %d test tunnels to %s (preset %s). Checking in with the Iran server...\n",
 		len(engines), link.Host, link.Preset)

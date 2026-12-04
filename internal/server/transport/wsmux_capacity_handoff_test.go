@@ -13,12 +13,17 @@ import (
 )
 
 func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
-	for _, expired := range []bool{false, true} {
-		name := "live demand"
-		if expired {
-			name = "expired demand"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		expired   bool
+		competing time.Duration
+	}{
+		{name: "live demand"},
+		{name: "expired demand", expired: true},
+		{name: "older deadline queued during the write", competing: -time.Second},
+		{name: "later deadline queued during the write", competing: time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -47,14 +52,23 @@ func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
 				if len(g.capacityRequests) != 0 {
 					t.Fatal("old control did not take a capacity request into its blocked write")
 				}
-				if expired {
+				want := created + pairingTimeout.Milliseconds()
+				if tt.competing != 0 {
+					if tt.competing > 0 {
+						time.Sleep(tt.competing)
+					}
+					other := created + tt.competing.Milliseconds()
+					s.queueCapacityRequest(g, other)
+					want = max(want, other+pairingTimeout.Milliseconds())
+				}
+				if tt.expired {
 					time.Sleep(pairingTimeout + time.Millisecond)
 				}
 				cancelOld()
 				oldPeer.Close()
 				<-oldDone
 
-				if expired {
+				if tt.expired {
 					if len(g.capacityRequests) != 0 {
 						t.Fatal("failed write restored an expired capacity request")
 					}
@@ -63,8 +77,8 @@ func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
 
 				select {
 				case deadline := <-g.capacityRequests:
-					if want := created + pairingTimeout.Milliseconds(); deadline != want {
-						t.Fatalf("restored deadline = %d, want original deadline %d", deadline, want)
+					if deadline != want {
+						t.Fatalf("restored deadline = %d, want latest live deadline %d", deadline, want)
 					}
 					g.capacityRequests <- deadline
 				default:

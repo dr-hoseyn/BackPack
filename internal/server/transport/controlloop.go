@@ -108,7 +108,9 @@ func (c controlLoop) run() {
 			if c.ctx.Err() == nil && c.requestConnection() && c.ctx.Err() == nil {
 				continue
 			}
-			c.retryTimedRequest(deadline)
+			if c.retryTimedRequest != nil {
+				c.retryTimedRequest(deadline)
+			}
 			if c.ctx.Err() != nil {
 				c.farewell()
 			}
