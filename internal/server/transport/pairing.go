@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/sirupsen/logrus"
 )
 
@@ -25,7 +26,7 @@ import (
 // against max_connections was never returned, and the socket stayed open for
 // the life of the run. The timeout now runs on a timer, so it fires whether or
 // not anything arrives.
-const pairingTimeout = 3 * time.Second
+const pairingTimeout = controlwire.ForwardPairingTimeout
 
 // pairingWait returns how long is left of a connection's pairing timeout.
 //

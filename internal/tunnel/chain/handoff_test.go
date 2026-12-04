@@ -128,3 +128,24 @@ func TestCandidateSettledBetweenTheLastPollAndTheDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestCandidateIsNotRememberedAfterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := fast("first", "second")
+		c.poll = 2 * c.attemptWindow(false)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var remembered string
+		c.OnSettled(func(name string) { remembered = name })
+		c.Run(ctx, false, func(_ context.Context, _ string) Attempt {
+			return Attempt{Settled: func() bool {
+				// Stop while the final status check is still in progress.
+				cancel()
+				return true
+			}}
+		})
+		if remembered != "" {
+			t.Fatalf("recorded %q as connected after shutdown", remembered)
+		}
+	})
+}

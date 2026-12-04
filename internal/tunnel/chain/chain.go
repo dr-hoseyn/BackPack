@@ -211,6 +211,9 @@ func (c *Chain) attempt(parent context.Context, name string, window time.Duratio
 			}
 		}
 
+		if ctx.Err() != nil {
+			return
+		}
 		c.logf("transport " + name + " is up")
 		if c.remember != nil {
 			c.remember(name)
