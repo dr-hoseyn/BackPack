@@ -602,8 +602,12 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
 	requests := g.reqNewConnChan
+	var retryAfterOwnerLoss func(int64, <-chan struct{})
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
+		retryAfterOwnerLoss = func(created int64, released <-chan struct{}) {
+			s.retryQueuedUserAfterOwnerLoss(g, created, released)
+		}
 		requests = nil
 		if owner != g.ctx {
 			g.seat.admitFor(g.ctx, owner, func(context.Context) bool {
@@ -629,6 +633,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		count: func(counter *int32, delta int32) {
 			s.countGeneration(g.ctx, counter, delta)
 		},
+		retryAfterOwnerLoss: retryAfterOwnerLoss,
 	}
 }
 
@@ -661,9 +666,30 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 // Keep the user's original deadline on the capacity request, even if the
 // control channel only becomes writable after their connection expires.
 func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
+	s.offerCapacityForUser(g, created, true)
+}
+
+func (s *WsMuxTransport) retryQueuedUserAfterOwnerLoss(g *wsMuxGen, created int64, released <-chan struct{}) {
+	if released != nil {
+		wait, cancel := context.WithTimeout(g.ctx, pairingWait(created))
+		defer cancel()
+		select {
+		case <-released:
+		case <-wait.Done():
+			return
+		}
+	}
+	// The user belongs to the listener. Only carrier repair is tied to
+	// the failed control owner.
+	if g.localChannel.hasPending() {
+		s.offerCapacityForUser(g, created, false)
+	}
+}
+
+func (s *WsMuxTransport) offerCapacityForUser(g *wsMuxGen, created int64, newUser bool) {
 	s.counterMutex.Lock()
 	defer s.counterMutex.Unlock()
-	if g.ctx.Err() != nil || !recordMuxDemand(&s.streamCounter, &s.sessionCounter, s.config.MuxCon, s.logger) {
+	if g.ctx.Err() != nil || (newUser && !recordMuxDemand(&s.streamCounter, &s.sessionCounter, s.config.MuxCon, s.logger)) {
 		return
 	}
 	deadline := created + pairingTimeout.Milliseconds()

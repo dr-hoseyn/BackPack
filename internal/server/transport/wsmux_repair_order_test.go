@@ -5,10 +5,13 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 )
@@ -25,7 +28,7 @@ func TestWSSMuxRequestsRepairAfterTheAdmissionSlotIsFree(t *testing.T) {
 	t.Run("live control owner receives repair", func(t *testing.T) {
 		testWSSMuxRepairAfterAdmission(t, false)
 	})
-	t.Run("replaced control owner skips repair", func(t *testing.T) {
+	t.Run("replacement receives queued user demand", func(t *testing.T) {
 		testWSSMuxRepairAfterAdmission(t, true)
 	})
 }
@@ -89,8 +92,35 @@ func testWSSMuxRepairAfterAdmission(t *testing.T, replaceOwner bool) {
 		t.Fatal("replacement requested while the old carrier still holds admission")
 	case <-time.After(100 * time.Millisecond):
 	}
+	var replacement net.Conn
+	readDemand := func(peer net.Conn, wait time.Duration) bool {
+		t.Helper()
+		if err := peer.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			signal, err := utils.ReceiveBinaryByte(peer)
+			if err != nil {
+				return false
+			}
+			if signal == utils.SG_Chan {
+				return true
+			}
+		}
+	}
 	if replaceOwner {
 		cancelOwner()
+		newOwner, stopReplacement := context.WithCancel(g.ctx)
+		defer stopReplacement()
+		peer, wire := net.Pipe()
+		replacement = peer
+		defer peer.Close()
+		control := server.control(g, newOwner, func() {})
+		control.link = controlwire.Net(wire)
+		go control.run()
+		if readDemand(peer, 20*time.Millisecond) {
+			t.Fatal("replacement received demand before the physical slot was free")
+		}
 	}
 	finishClose()
 	if !replaceOwner {
@@ -117,6 +147,12 @@ func testWSSMuxRepairAfterAdmission(t *testing.T, replaceOwner bool) {
 	case <-released:
 	case <-ctx.Done():
 		t.Fatal("the carrier never released its admission slot")
+	}
+	if replacement != nil && !readDemand(replacement, 500*time.Millisecond) {
+		t.Fatal("replacement did not receive queued user demand")
+	}
+	if count := atomic.LoadInt32(&server.streamCounter); count != 1 {
+		t.Fatalf("requeued user counted %d times, want one", count)
 	}
 	select {
 	case g.admissionSlots <- struct{}{}:

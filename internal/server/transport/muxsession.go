@@ -115,6 +115,7 @@ type muxSession struct {
 	// repairPendingOnLoss rechecks waiting users after a WSSMux carrier
 	// fails or a retiring carrier releases a bounded admission slot.
 	repairPendingOnLoss bool
+	retryAfterOwnerLoss func(int64, <-chan struct{})
 
 	// muxCon is how many streams one session may carry at once.
 	muxCon int
@@ -189,10 +190,13 @@ func (m muxSession) run(session *smux.Session) {
 	}
 	stop := context.AfterFunc(m.ctx, func() { session.Close() })
 	repairAfterClose := false
+	var requeuedAt int64
 	fail := func(local *LocalTCPConn, err error) {
 		retired = true
 		repairAfterClose = m.admissionReleased != nil
-		m.failed(local, err)
+		if m.failed(local, err) {
+			requeuedAt = local.timeCreated
+		}
 	}
 	defer func() {
 		stop()
@@ -211,6 +215,9 @@ func (m muxSession) run(session *smux.Session) {
 			if owner.Err() == nil && (repairAfterClose || m.local.hasPending()) {
 				m.requestReplacement()
 			}
+		}
+		if requeuedAt != 0 && owner.Err() != nil && m.retryAfterOwnerLoss != nil {
+			m.retryAfterOwnerLoss(requeuedAt, m.admissionReleased)
 		}
 		workers.Wait()
 		if !retired && !checkQueuedDemand {
@@ -452,7 +459,7 @@ func (m muxSession) run(session *smux.Session) {
 
 // failed retires a session that can no longer open streams and requests a
 // replacement. A local connection still owned by the worker can be requeued.
-func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
+func (m muxSession) failed(incomingConn *LocalTCPConn, err error) bool {
 	m.log.Tracef("failed to handle session: %v", err)
 
 	// decrease session value
@@ -463,13 +470,18 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 	// goroutine left to drain the channel it is sending into. See requeueLocal.
 	// A connection there was no room for is counted out, since nothing
 	// downstream will do it.
-	if incomingConn != nil && !requeueLocal(m.local, *incomingConn, m.limits, m.log) {
-		m.add(m.streams, -1)
+	requeued := false
+	if incomingConn != nil {
+		requeued = requeueLocal(m.local, *incomingConn, m.limits, m.log)
+		if !requeued {
+			m.add(m.streams, -1)
+		}
 	}
 
 	if m.admissionReleased == nil {
 		m.requestReplacement()
 	}
+	return requeued
 }
 
 func (m muxSession) waitForAdmissionRelease(owner context.Context) {
