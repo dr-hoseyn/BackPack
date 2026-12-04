@@ -66,7 +66,7 @@ func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
 
 			// A dial from an earlier request finishes successfully and frees
 			// the route while this request still has time to connect.
-			client.dataRoutes.finish(addr, started, blocked.probe, nil)
+			client.dataRoutes.finish(addr, started, time.Time{}, blocked.probe, nil)
 			select {
 			case <-received:
 			case <-time.After(time.Second):

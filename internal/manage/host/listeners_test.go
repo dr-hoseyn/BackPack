@@ -3,17 +3,20 @@ package host
 import (
 	"net"
 	"reflect"
+	"strconv"
 	"testing"
+
+	"github.com/backpack/backpack/internal/testport"
 )
 
 func TestTunnelPortChecksUseTheActualListenerProtocol(t *testing.T) {
-	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	port := strconv.Itoa(testport.Free(t))
+	addr := net.JoinHostPort("127.0.0.1", port)
+	tcp, err := net.Listen("tcp4", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tcp.Close()
-	addr := tcp.Addr().String()
-	_, port, _ := net.SplitHostPort(addr)
 	if !PortInUse(port) || !TunnelPortInUse("tcp", addr) || !TunnelPortInUse("pck", addr) {
 		t.Fatal("live TCP listener was not detected")
 	}

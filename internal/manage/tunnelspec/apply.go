@@ -14,6 +14,7 @@ import (
 	"github.com/backpack/backpack/internal/enginectl"
 	"github.com/backpack/backpack/internal/manage/core"
 	"github.com/backpack/backpack/internal/manage/host"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 // Apply writes a changed tunnel config and verifies startup. Failed startup
@@ -86,6 +87,9 @@ func applyWith(name string, body []byte, note, revision string, prepare func() e
 func prepareEditResources(name string, body []byte) error {
 	var cfg config.Config
 	if _, err := toml.Decode(string(body), &cfg); err != nil {
+		return err
+	}
+	if err := network.ValidateWSMuxSessionSettings(&cfg); err != nil {
 		return err
 	}
 	s := cfg.Server
