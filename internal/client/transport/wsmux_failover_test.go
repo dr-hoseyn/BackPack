@@ -670,6 +670,68 @@ func TestWSSMuxLaterStartedSuccessKeepsAnActiveCapacityCooldown(t *testing.T) {
 	})
 }
 
+func TestWSSMuxLateCapacityRejectionStartsACooldownAfterAParallelSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+
+		rejected := time.Now()
+		if _, err := routes.begin(addr, rejected, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		accepted := time.Now()
+		if _, err := routes.begin(addr, accepted, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, accepted, time.Time{}, false, nil)
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, rejected, time.Time{}, false, network.ErrWSMuxCapacity)
+
+		state := routes.routes[addr]
+		if !state.fullUntil.After(time.Now()) || !state.retryAt.IsZero() || state.capacity != 1 || state.failures != 0 {
+			t.Fatalf("late server admission rejection did not set a capacity cooldown: %+v", state)
+		}
+		if _, err := routes.begin(addr, time.Now(), time.Time{}); !errors.Is(err, network.ErrWSMuxCapacity) {
+			t.Fatalf("new dial during the server's admission cooldown returned %v", err)
+		}
+	})
+}
+
+func TestWSSMuxLateParallelSuccessKeepsAnInFlightFailureFromReopeningTheRoute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+
+		slow := time.Now()
+		if _, err := routes.begin(addr, slow, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		fast := time.Now()
+		if _, err := routes.begin(addr, fast, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, fast, time.Time{}, false, nil)
+
+		time.Sleep(time.Millisecond)
+		failed := time.Now()
+		if _, err := routes.begin(addr, failed, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, slow, time.Time{}, false, nil)
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, failed, time.Time{}, false, context.DeadlineExceeded)
+		if state := routes.routes[addr]; !state.available(time.Now()) || state.failures != 1 {
+			t.Fatalf("an in-flight failure reopened the route after the late success: %+v", state)
+		}
+	})
+}
+
 func TestWSSMuxCapacityDoesNotCountAsRouteFailure(t *testing.T) {
 	var routes wsMuxDataRoutes
 	now := time.Now()

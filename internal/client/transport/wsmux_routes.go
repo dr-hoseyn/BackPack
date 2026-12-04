@@ -173,19 +173,20 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		r.routes = make(map[string]wsMuxDataRoute)
 	}
 	state := r.routes[addr]
-	capacityRetryAt := state.fullUntil
 	state.attempts++
 	now := time.Now()
 	full := errors.Is(err, network.ErrWSMuxCapacity)
 	if full {
 		state.capacity++
-		// The admission gate answered, superseding a transient failure
-		// even if this upgrade began before the failed one.
-		if adaptive && !state.retryAt.IsZero() {
-			if started.After(state.started) {
-				state.started = started
+		if adaptive {
+			// A capacity response reflects the server's admission decision.
+			// Parallel responses share any cooldown already in progress.
+			if !now.Before(state.fullUntil) {
+				if started.After(state.started) {
+					state.started = started
+				}
+				state.recordCapacityCooldown(now)
 			}
-			state.recordCapacityCooldown(now)
 			r.routes[addr] = state
 			return
 		}
@@ -201,14 +202,18 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 	// needs its own cooldown since the successful carrier can be using a slot.
 	recoversRoute := adaptive && err == nil && !state.retryAt.IsZero()
 	olderAttempt := started.Before(state.started)
-	staleFailure := adaptive && err != nil && !full && started.Before(state.lastSuccessAt)
+	staleFailure := adaptive && err != nil && started.Before(state.lastSuccessAt)
 	if (!olderAttempt || recoversRoute) && !inFlightFailure && !staleFailure {
 		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
 		if !olderAttempt {
 			state.started = started
 		}
 		state.retryAt = time.Time{}
-		state.fullUntil = time.Time{}
+		// A parallel result may update reachability and handshake timing
+		// while a server admission cooldown is still in effect.
+		if !adaptive || !now.Before(state.fullUntil) {
+			state.fullUntil = time.Time{}
+		}
 		if err != nil && !full {
 			state.lastFailureAt = now
 			switch {
@@ -235,7 +240,6 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 			state.retryAt = now.Add(wsMuxDataRetryDelay)
 		default:
 			state.failureStreak = 0
-			state.lastSuccessAt = now
 			elapsed := now.Sub(started)
 			if state.handshake == 0 {
 				state.handshake = elapsed
@@ -244,10 +248,10 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 			}
 		}
 	}
-	// An upgrade already in flight can use a slot granted before the
-	// rejection. Its success cannot clear an active admission cooldown.
-	if adaptive && err == nil && now.Before(capacityRetryAt) {
-		state.fullUntil = capacityRetryAt
+	// Completion proves reachability even for an older dial whose
+	// handshake sample was skipped.
+	if adaptive && err == nil {
+		state.lastSuccessAt = now
 	}
 	r.routes[addr] = state
 }
