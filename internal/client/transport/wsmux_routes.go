@@ -19,6 +19,7 @@ type wsMuxDataRoute struct {
 	started       time.Time
 	lastFailure   string
 	lastFailureAt time.Time
+	lastSuccessAt time.Time
 	retryAt       time.Time
 	attempts      uint64
 	failures      uint64
@@ -176,9 +177,17 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 	// the opening failure or an admitted probe can advance the backoff.
 	inFlightFailure := adaptive && err != nil && !probe &&
 		(!state.retryAt.IsZero() || !state.fullUntil.IsZero()) && started.Before(state.lastFailureAt)
-	if !started.Before(state.started) && !inFlightFailure {
+	// A handshake that succeeds after a transient failure proves the route
+	// works again, even if it started first. A capacity rejection still
+	// needs its own cooldown since the successful carrier can be using a slot.
+	recoversRoute := adaptive && err == nil && !state.retryAt.IsZero()
+	olderAttempt := started.Before(state.started)
+	staleFailure := adaptive && err != nil && !full && started.Before(state.lastSuccessAt)
+	if (!olderAttempt || recoversRoute) && !inFlightFailure && !staleFailure {
 		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
-		state.started = started
+		if !olderAttempt {
+			state.started = started
+		}
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}
 		if err != nil {
@@ -210,6 +219,7 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 			state.retryAt = now.Add(wsMuxDataRetryDelay)
 		default:
 			state.failureStreak = 0
+			state.lastSuccessAt = now
 			elapsed := now.Sub(started)
 			if state.handshake == 0 {
 				state.handshake = elapsed

@@ -196,6 +196,61 @@ func TestWSMuxRouteCooldownExpiresAndIgnoresAnOlderFailure(t *testing.T) {
 	}
 }
 
+func TestWSSMuxSuccessfulUpgradeRecoversAnOverlappingRouteFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+		first := time.Now()
+		time.Sleep(time.Millisecond)
+		second := time.Now()
+		time.Sleep(time.Millisecond)
+		third := time.Now()
+		for _, started := range []time.Time{first, second, third} {
+			if probe, err := routes.begin(addr, started, time.Time{}); err != nil || probe {
+				t.Fatalf("healthy route rejected a parallel upgrade: %v", err)
+			}
+		}
+
+		routes.finish(addr, second, time.Time{}, false, network.ErrWSMuxUnavailable)
+		if routes.available(addr, time.Now()) {
+			t.Fatal("a failed upgrade should start a cooldown")
+		}
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, first, time.Time{}, false, nil)
+		if state := routes.routes[addr]; !state.available(time.Now()) || state.failureStreak != 0 || state.handshake <= 0 {
+			t.Fatalf("successful upgrade did not recover the route: %+v", state)
+		}
+		routes.finish(addr, third, time.Time{}, false, context.DeadlineExceeded)
+		if !routes.available(addr, time.Now()) {
+			t.Fatal("an upgrade already in flight reopened the cooldown after a success")
+		}
+
+		time.Sleep(time.Millisecond)
+		fresh := time.Now()
+		routes.finish(addr, fresh, time.Time{}, false, network.ErrWSMuxUnavailable)
+		if routes.available(addr, time.Now()) {
+			t.Fatal("a new failure after recovery should start a new cooldown")
+		}
+	})
+}
+
+func TestWSSMuxOverlappingSuccessKeepsNewerCapacityCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+		first := time.Now()
+		time.Sleep(time.Millisecond)
+		second := time.Now()
+		routes.finish(addr, second, time.Time{}, false, network.ErrWSMuxCapacity)
+		fullUntil := routes.routes[addr].fullUntil
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, first, time.Time{}, false, nil)
+		if got := routes.routes[addr].fullUntil; got.IsZero() || !got.Equal(fullUntil) || routes.available(addr, time.Now()) {
+			t.Fatalf("an overlapping success changed the server's admission cooldown to %v", got)
+		}
+	})
+}
+
 func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 	// TCP connects on the first two routes, but neither answers the TLS ClientHello.
 	primary, err := net.Listen("tcp4", "127.0.0.1:0")
