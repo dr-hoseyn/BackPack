@@ -173,12 +173,11 @@ func (m muxSession) run(session *smux.Session) {
 	// no streams at all — so it is not left to the caller.
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
+	var idleClock *muxIdleClock
 	retired := false
-	var activity chan struct{}
-	idleSince := time.Now()
 	var idleTick <-chan time.Time
 	if m.idleRetire != nil && m.idleTimeout > 0 {
-		activity = make(chan struct{}, 1)
+		idleClock = &muxIdleClock{since: time.Now()}
 		ticker := time.NewTicker(min(m.idleTimeout, 5*time.Second))
 		defer ticker.Stop()
 		idleTick = ticker.C
@@ -239,7 +238,7 @@ func (m muxSession) run(session *smux.Session) {
 			// slot and retire only when no worker or stream remains; checking
 			// NumStreams from a concurrent client-side timer cannot do that.
 			<-counter
-			if session.NumStreams() == 0 && muxIdleLongEnough(counter, activity, &idleSince, m.idleTimeout) && m.idleRetire() {
+			if session.NumStreams() == 0 && idleClock.elapsed(counter, m.idleTimeout) && m.idleRetire() {
 				retired = true
 				return
 			}
@@ -256,7 +255,9 @@ func (m muxSession) run(session *smux.Session) {
 				<-counter
 				continue
 			}
-			idleSince = time.Now()
+			if idleClock != nil {
+				idleClock.reset()
+			}
 			if !incomingConn.pairing.startOpen(incomingConn.timeCreated) {
 				<-counter
 				continue
@@ -411,11 +412,7 @@ func (m muxSession) run(session *smux.Session) {
 					tracked.release()
 				}
 				m.add(m.streams, -1)
-				select {
-				case activity <- struct{}{}:
-				default:
-				}
-				<-counter // publish completion only after its idle notification
+				idleClock.releaseSlot(counter)
 			}()
 		}
 	}

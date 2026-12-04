@@ -5,19 +5,34 @@ import (
 	"time"
 )
 
-func muxIdleLongEnough(slots, activity <-chan struct{}, idleSince *time.Time, timeout time.Duration) bool {
-	// Each relay publishes completion before returning its slot. Once
-	// there are no slots in use, the final completion is visible here.
-	if len(slots) != 0 {
-		return false
+type muxIdleClock struct {
+	mu    sync.Mutex
+	since time.Time
+}
+
+func (c *muxIdleClock) reset() {
+	c.mu.Lock()
+	c.since = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *muxIdleClock) releaseSlot(slots chan struct{}) {
+	if c == nil {
+		<-slots
+		return
 	}
-	select {
-	case <-activity:
-		*idleSince = time.Now()
-		return false
-	default:
-		return time.Since(*idleSince) >= timeout
-	}
+	// Record the actual slot return. The idle check must observe both the
+	// released slot and its timestamp together.
+	c.mu.Lock()
+	<-slots
+	c.since = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *muxIdleClock) elapsed(slots <-chan struct{}, timeout time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(slots) == 0 && time.Since(c.since) >= timeout
 }
 
 // Do not recycle warm TCP capacity during ongoing transfers: that reserve is

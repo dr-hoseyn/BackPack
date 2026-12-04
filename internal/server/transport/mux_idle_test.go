@@ -7,32 +7,35 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/xtaci/smux"
 )
 
-func TestMuxIdleRetirementStartsAfterTheLastRelayReturnsItsSlot(t *testing.T) {
-	const timeout = time.Minute
-	idleSince := time.Now().Add(-2 * timeout)
-	slots, activity := make(chan struct{}, 1), make(chan struct{}, 1)
-	slots <- struct{}{}
-	// A relay publishes completion before returning its slot. The idle
-	// tick can run while the worker is still between those two operations.
-	activity <- struct{}{}
-	if muxIdleLongEnough(slots, activity, &idleSince, timeout) {
-		t.Fatal("carrier was eligible while the final relay still occupied its slot")
-	}
-	if len(activity) != 1 {
-		t.Fatal("idle check consumed the final completion before the relay returned its slot")
-	}
-
-	<-slots
-	returned := time.Now()
-	if muxIdleLongEnough(slots, activity, &idleSince, timeout) || idleSince.Before(returned) {
-		t.Fatal("carrier did not get a full idle interval after the last slot returned")
-	}
+func TestMuxIdleDeadlineUsesSlotReturnTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Minute
+		idle := muxIdleClock{since: time.Now()}
+		slots := make(chan struct{}, 2)
+		slots <- struct{}{}
+		slots <- struct{}{}
+		idle.releaseSlot(slots)
+		time.Sleep(2 * timeout)
+		if idle.elapsed(slots, timeout) {
+			t.Fatal("carrier was eligible while the final relay occupied its slot")
+		}
+		idle.releaseSlot(slots)
+		time.Sleep(timeout / 2)
+		if idle.elapsed(slots, timeout) {
+			t.Fatal("carrier was eligible before the last relay had been idle long enough")
+		}
+		time.Sleep(timeout / 2)
+		if !idle.elapsed(slots, timeout) {
+			t.Fatal("the first idle check extended the carrier's idle window")
+		}
+	})
 }
 
 func TestMuxIdleRetirementNeverClosesAnOpenStream(t *testing.T) {
