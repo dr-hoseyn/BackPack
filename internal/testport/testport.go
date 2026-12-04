@@ -43,6 +43,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 )
@@ -90,13 +92,14 @@ func startFor(pid int) int {
 // Free returns a loopback port that is free for both TCP and UDP and has not
 // been issued before in this run.
 //
-// The race cannot be closed completely without binding on the caller's behalf,
-// which would defeat the purpose. What it does is make a collision rare enough
-// to be a real event rather than a routine one — and when the caller's bind does
-// fail, it fails at the bind, where the error says so, rather than as silence
-// somewhere downstream.
+// Test binaries on the same host reserve the number until the test finishes.
+// An unrelated process can still bind it before the caller does.
 func Free(t *testing.T) int {
 	t.Helper()
+	dir := filepath.Join(os.TempDir(), "backpack-testport")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatalf("create loopback port reservation directory: %v", err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -106,9 +109,27 @@ func Free(t *testing.T) int {
 		if next >= high {
 			next = low
 		}
-		if issued[port] || !IsFree(port) {
+		if issued[port] {
 			continue
 		}
+		reservation := filepath.Join(dir, strconv.Itoa(port))
+		if err := os.Mkdir(reservation, 0700); err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			t.Fatalf("reserve loopback port %d: %v", port, err)
+		}
+		if !IsFree(port) {
+			if err := os.Remove(reservation); err != nil {
+				t.Fatalf("release loopback port %d: %v", port, err)
+			}
+			continue
+		}
+		t.Cleanup(func() {
+			if err := os.Remove(reservation); err != nil {
+				t.Errorf("release loopback port %d: %v", port, err)
+			}
+		})
 		issued[port] = true
 		return port
 	}
