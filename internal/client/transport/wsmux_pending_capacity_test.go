@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,7 +102,7 @@ func TestWSSMuxPendingCapacityWaitStopsAtItsDeadlineOrCancellation(t *testing.T)
 				client.dialingConnections = int32(client.maxPendingDials())
 				deadline := time.Now().Add(time.Second)
 				done := make(chan func(), 1)
-				go func() { done <- client.waitForTunnelDial(ctx, deadline, func() bool { return true }) }()
+				go func() { done <- client.waitForTunnelDial(ctx, deadline, []string{"127.0.0.1:443"}) }()
 				synctest.Wait()
 				select {
 				case <-done:
@@ -120,4 +121,36 @@ func TestWSSMuxPendingCapacityWaitStopsAtItsDeadlineOrCancellation(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestWSSMuxCapacitySurvivesCooldownWithAllPendingSlotsOccupied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const addr = "127.0.0.1:443"
+		ctx := t.Context()
+		client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1, MaxSessions: 32}, silentLogger())
+		client.dialingConnections = int32(client.maxPendingDials())
+		client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: {retryAt: time.Now().Add(time.Second)}}
+
+		done := make(chan func(), 1)
+		deadline := time.Now().Add(2 * time.Second)
+		go func() { done <- client.waitForTunnelDial(ctx, deadline, []string{addr}) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case finish := <-done:
+			if finish != nil {
+				finish()
+			}
+			t.Fatal("request did not wait for a pending slot after the route cooled down")
+		default:
+		}
+
+		atomic.AddInt32(&client.dialingConnections, -1)
+		client.poolDialFinished <- struct{}{}
+		finish := <-done
+		if finish == nil {
+			t.Fatal("released slot did not wake the request")
+		}
+		finish()
+	})
 }

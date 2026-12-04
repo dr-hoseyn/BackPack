@@ -1,6 +1,7 @@
 package manage
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 //	config <token>  → config <c>  the test, for the kharej to build its end from
 //	hello <token>   → ok          the kharej is in; its address is noted
 //	result <token>  → wait | done <verdict>
+//	result-ack <token>            the UDP verdict was received
 type ctCoordinator struct {
 	kernelWire                 string // cached for one immutable kernel generation
 	kernelCommand              ctKernelCommand
@@ -45,6 +47,7 @@ type ctCoordinator struct {
 	live                       func() []ConnTestResult
 	joined                     chan struct{}
 	fetched                    chan struct{}
+	udpVerdictSent             chan struct{}
 	joinOne                    sync.Once
 	fetchOn                    sync.Once
 	sockets                    ctEchoes
@@ -63,7 +66,8 @@ type ctCoordinator struct {
 
 func startCTCoordinator(port int, tok string) (*ctCoordinator, error) {
 	c := &ctCoordinator{tok: tok, joined: make(chan struct{}), fetched: make(chan struct{}), slots: make(chan struct{}, 128),
-		spoofArrived: make(chan int, 1), pmtu: make(chan int, 1)}
+		udpVerdictSent: make(chan struct{}, 1),
+		spoofArrived:   make(chan int, 1), pmtu: make(chan int, 1)}
 	var err error
 	if c.tcp, err = net.Listen("tcp", fmt.Sprintf(":%d", port)); err != nil {
 		return nil, err
@@ -141,7 +145,15 @@ func (c *ctCoordinator) serveUDP() {
 				continue
 			}
 			n, err := c.udp.WriteTo(wire, from)
-			if err == nil && n == len(wire) && (strings.HasPrefix(reply, "done ") || reply == "stopped" && ctStopAcknowledged(line)) {
+			if err != nil || n != len(wire) {
+				continue
+			}
+			if strings.HasPrefix(reply, "done ") {
+				select {
+				case c.udpVerdictSent <- struct{}{}:
+				default:
+				}
+			} else if reply == "stopped" && ctStopAcknowledged(line) {
 				c.fetchOn.Do(func() { close(c.fetched) })
 			}
 		}
@@ -357,6 +369,13 @@ func (c *ctCoordinator) answer(line, from string) string {
 			return "live " + gzipB64(raw)
 		}
 		return "done " + v
+	case "result-ack":
+		c.mu.Lock()
+		published := c.verdict != ""
+		c.mu.Unlock()
+		if published {
+			c.fetchOn.Do(func() { close(c.fetched) })
+		}
 	}
 	return ""
 }
@@ -444,6 +463,28 @@ func (c *ctCoordinator) publish(results []ConnTestResult, best ConnTestBest) {
 	c.mu.Lock()
 	c.verdict = gzipB64(raw)
 	c.mu.Unlock()
+}
+
+// Keep the path available for a retry if a UDP verdict was lost. Six seconds
+// covers one four-second request timeout and the next result poll. It also
+// bounds the wait for older clients and for a receipt that was itself lost.
+func (c *ctCoordinator) waitForVerdict(ctx context.Context) {
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	select {
+	case <-c.fetched:
+	case <-ctx.Done():
+	case <-deadline.C:
+	case <-c.udpVerdictSent:
+		grace := time.NewTimer(6 * time.Second)
+		defer grace.Stop()
+		select {
+		case <-c.fetched:
+		case <-ctx.Done():
+		case <-deadline.C:
+		case <-grace.C:
+		}
+	}
 }
 
 func (c *ctCoordinator) close() {

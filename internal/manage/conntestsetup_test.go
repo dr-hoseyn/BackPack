@@ -97,6 +97,27 @@ func TestConnTestSetupRefusesUntestedPortsExpiredAndDuplicateRequests(t *testing
 	}
 }
 
+func TestConnTestSetupCancelledSubmissionLeavesSessionAvailable(t *testing.T) {
+	link, results := ctSetupFixture()
+	setup := newCTSetup(link, "198.51.100.2", results)
+	setup.answer("setup-poll", "")
+	request := ConnTestSetupRequest{ID: "cancelled", Kind: "reverse", Transport: "kcp", Ports: "443"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := setup.start(ctx, request); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled setup submission returned %v", err)
+	}
+	if view := setup.View(); view.State != "waiting" || view.ID != "" {
+		t.Fatalf("cancelled setup submission changed the session: %+v", view)
+	}
+
+	request.ID = "next-request"
+	if err := setup.Start(request); err != nil {
+		t.Fatalf("active request after cancellation failed: %v", err)
+	}
+}
+
 // A real TCP/UDP coordinator connects two agents with fake service operations.
 // No systemd, root privileges or production hosts are used by these tests.
 func TestConnTestAutomaticSetupAcrossCoordinator(t *testing.T) {
