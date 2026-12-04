@@ -219,6 +219,7 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		p.startReservedDial = c.startPoolDial
 		p.dialSlotReleased = c.poolDialReleased
 		p.dialFailed = c.poolDialFailed
 		endpoints := c.config.Endpoints.All()
@@ -250,11 +251,26 @@ func (c *WsMuxTransport) dataDialGate() func() bool {
 	return func() bool { return c.dataRoutes.anyAvailable(endpoints, time.Now()) }
 }
 
+func (c *WsMuxTransport) startPoolDial(target int) bool {
+	finish, ok := c.beginPoolDial(min(target, c.poolLimit()), c.maxPendingDials())
+	if !ok {
+		return false
+	}
+	if !c.state.tryGo(func() { c.dialTunnelWithSlot(finish) }) {
+		finish()
+		return false
+	}
+	return true
+}
+
 func (c *WsMuxTransport) tunnelDialer() {
 	finishDial, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
-	if !ok {
-		return
+	if ok {
+		c.dialTunnelWithSlot(finishDial)
 	}
+}
+
+func (c *WsMuxTransport) dialTunnelWithSlot(finishDial func()) {
 	ready := func() {
 		finishDial()
 		finishDial = nil

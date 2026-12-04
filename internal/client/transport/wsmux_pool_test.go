@@ -337,6 +337,60 @@ func TestWSSMuxPendingRepairSurvivesASizingTick(t *testing.T) {
 	})
 }
 
+func TestWSSMuxRepairStaysPendingWhenCapacityTakesTheLastDialSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1}, silentLogger())
+		var taken int32
+		dials := make(chan func(), 2)
+		const floor, pendingLimit = 1, 1
+		var afterFirstDial func()
+		tryDial := func(target int) bool {
+			if afterFirstDial != nil {
+				afterFirstDial()
+				afterFirstDial = nil
+			}
+			finish, ok := client.beginPoolDial(target, pendingLimit)
+			if !ok {
+				return false
+			}
+			dials <- finish
+			return true
+		}
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: floor, maxSize: 2, maxPending: pendingLimit, mux: true,
+			open: &client.poolConnections, pending: &client.dialingConnections, taken: &taken,
+			sessionLost: client.poolLost, dialSlotReleased: client.poolDialReleased,
+			startReservedDial: tryDial,
+		}.maintain()
+		synctest.Wait()
+		first := <-dials
+		atomic.AddInt32(&client.poolConnections, 1)
+		first()
+		synctest.Wait()
+
+		// A capacity request can reserve between the pool's occupancy
+		// snapshot and the repair's attempt to claim the pending slot.
+		var releaseCapacity func()
+		afterFirstDial = func() {
+			releaseCapacity, _ = client.beginPoolDial(2, pendingLimit)
+		}
+		atomic.AddInt32(&client.poolConnections, -1)
+		client.poolLost <- struct{}{}
+		synctest.Wait()
+		if releaseCapacity == nil || len(dials) != 0 {
+			t.Fatal("the capacity request did not take the only pending slot")
+		}
+		releaseCapacity()
+		synctest.Wait()
+		if len(dials) != 1 {
+			t.Fatal("repair did not start when the capacity request released the slot")
+		}
+		(<-dials)()
+	})
+}
+
 func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 	upgrades := make(chan time.Time, 16)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

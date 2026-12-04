@@ -71,6 +71,8 @@ type poolSizer struct {
 	// dial starts one new pool connection. It is expected to return when that
 	// connection ends, so the loop starts it on its own goroutine.
 	dial func()
+	// startReservedDial reports whether a dial reserved capacity and started.
+	startReservedDial func(target int) bool
 	// spawn registers workers with their generation; nil is useful to callers
 	// that run the sizing policy on its own.
 	spawn      func(func())
@@ -90,12 +92,16 @@ type poolSizer struct {
 	routeRetryAt func(time.Time) time.Time
 }
 
-func (p poolSizer) launch() {
+func (p poolSizer) launch(target int) bool {
+	if p.startReservedDial != nil {
+		return p.startReservedDial(target)
+	}
 	if p.spawn != nil {
 		p.spawn(p.dial)
 	} else {
 		go p.dial()
 	}
+	return true
 }
 
 func (p poolSizer) repair(target int) bool {
@@ -106,10 +112,14 @@ func (p poolSizer) repair(target int) bool {
 	if p.maxPending > 0 {
 		missing = min(missing, p.maxPending-int(atomic.LoadInt32(p.pending)))
 	}
+	launched := false
 	for i := 0; i < missing && p.ctx.Err() == nil; i++ {
-		p.launch()
+		if !p.launch(target) {
+			break
+		}
+		launched = true
 	}
-	return missing > 0
+	return launched
 }
 
 // maintain reacts once a second. Growing by one every ten seconds took minutes
@@ -125,7 +135,9 @@ func (p poolSizer) maintain() {
 		initial = min(initial, p.maxPending)
 	}
 	for i := 0; i < initial; i++ { // initial pool filling
-		p.launch()
+		if !p.launch(p.size) {
+			break
+		}
 	}
 
 	// The factors. a and b decide when the pool is too small, x and y when it
@@ -298,7 +310,7 @@ func (p poolSizer) maintain() {
 					newPoolSize, next, openAvg, taken, mbps)
 				if p.pending == nil {
 					for i := newPoolSize; i < next; i++ {
-						p.launch()
+						p.launch(next)
 					}
 				}
 				newPoolSize = next
