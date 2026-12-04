@@ -76,7 +76,7 @@ func (l *lifecycle) dialBackend(addr string, o backendOpts) net.Conn {
 	}
 	// Health is shared by all carriers in this generation. The foreground
 	// dial still belongs to the individual carrier that needs it.
-	candidates := backends.candidates(generation, addr)
+	candidates, group := backends.candidates(generation, addr)
 	dialCtx := ctx
 	if len(candidates) > 1 && o.dialTimeout > 0 {
 		var cancel context.CancelFunc
@@ -102,7 +102,14 @@ func (l *lifecycle) dialBackend(addr string, o backendOpts) net.Conn {
 		if isLoopback(candidate) {
 			rcv, snd = loopbackBuffer, loopbackBuffer
 		}
+		var started time.Time
+		if group != nil {
+			started = time.Now()
+		}
 		conn, err := network.TcpDialer(dialCtx, candidate, timeout, o.keepAlive, true, 1, rcv, snd, o.mss)
+		if group != nil {
+			group.recordDial(ctx, candidate, started, err)
+		}
 		if err != nil {
 			lastAddr, lastErr = candidate, err
 			continue
