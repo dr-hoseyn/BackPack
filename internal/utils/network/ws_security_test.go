@@ -3,6 +3,8 @@ package network
 import (
 	"context"
 	"encoding/pem"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +30,13 @@ func trustTestWSS(t *testing.T, srv *httptest.Server) *WSSClientOptions {
 		t.Fatal(err)
 	}
 	return o
+}
+
+func resetTestALPN(t *testing.T, key string) {
+	t.Helper()
+	clear := func() { wssALPN.forget(key, wssALPN.http11Until(key, time.Now())) }
+	clear()
+	t.Cleanup(clear)
 }
 
 func TestWSSBearerTokenRequiresVerifiedCertificate(t *testing.T) {
@@ -126,8 +135,7 @@ func TestWSSCachesH2FallbackWithoutChangingDirectOffer(t *testing.T) {
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "https://")
 	key := addr + "\x00" + addr + "\x00"
-	wssALPN.forget(key)
-	defer wssALPN.forget(key)
+	resetTestALPN(t, key)
 	for i := 0; i < 2; i++ {
 		c, e := WebSocketDialer(context.Background(), nil, addr, "", "/channel", time.Second, time.Second, true, "token", config.WSS, false, 1, 0, 0, 0)
 		if e != nil {
@@ -141,7 +149,8 @@ func TestWSSCachesH2FallbackWithoutChangingDirectOffer(t *testing.T) {
 	var cache alpnCapabilityCache
 	now := time.Now()
 	cache.remember("peer", now)
-	if !cache.http11("peer", now) || cache.http11("other", now) || cache.http11("peer", now.Add(wssALPNTTL)) {
+	if cache.http11Until("peer", now).IsZero() || !cache.http11Until("other", now).IsZero() ||
+		!cache.http11Until("peer", now.Add(wssALPNTTL)).IsZero() {
 		t.Fatal("cache isolation/expiration")
 	}
 	for i := 0; i < wssALPNEntries+10; i++ {
@@ -149,6 +158,73 @@ func TestWSSCachesH2FallbackWithoutChangingDirectOffer(t *testing.T) {
 	}
 	if len(cache.entries) > wssALPNEntries {
 		t.Fatal("unbounded cache")
+	}
+}
+
+func TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		stop       error
+		refresh    bool
+		keepCached bool
+	}{
+		{name: "canceled dial", stop: context.Canceled, keepCached: true},
+		{name: "expired dial budget", stop: context.DeadlineExceeded, keepCached: true},
+		{name: "refreshed decision", refresh: true, keepCached: true},
+		{name: "TLS closed by peer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			_ = ln.SetDeadline(time.Now().Add(2 * time.Second))
+			addr := ln.Addr().String()
+			key := addr + "\x00" + addr + "\x00"
+			resetTestALPN(t, key)
+			wssALPN.remember(key, time.Now().Add(-time.Minute))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			timeout := 2 * time.Second
+			if tt.stop == context.DeadlineExceeded {
+				timeout = 200 * time.Millisecond
+			}
+			result := make(chan error, 1)
+			go func() {
+				conn, err := WebSocketDialer(ctx, nil, addr, "", "/tunnel", timeout, time.Second, true, "token", config.WSSMUX, false, 1, 0, 0, 0)
+				if conn != nil {
+					conn.Close()
+				}
+				result <- err
+			}()
+			peer, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+			var hello [1]byte
+			if _, err := io.ReadFull(peer, hello[:]); err != nil {
+				t.Fatalf("no TLS handshake reached the peer: %v", err)
+			}
+			switch tt.stop {
+			case context.Canceled:
+				cancel()
+			case nil:
+				if tt.refresh {
+					wssALPN.remember(key, time.Now())
+				}
+				peer.Close()
+			}
+			if err := <-result; err == nil || (tt.stop != nil && !errors.Is(err, tt.stop)) {
+				t.Fatalf("TLS attempt returned %v, want failure %v", err, tt.stop)
+			}
+			if got := !wssALPN.http11Until(key, time.Now()).IsZero(); got != tt.keepCached {
+				t.Fatalf("cached ALPN decision present = %t, want %t", got, tt.keepCached)
+			}
+		})
 	}
 }
 
@@ -167,8 +243,7 @@ func TestWSSUnprovenPeerCannotPopulateALPNCache(t *testing.T) {
 	defer srv.Close()
 	addr := srv.Listener.Addr().String()
 	key := addr + "\x00" + addr + "\x00"
-	wssALPN.forget(key)
-	defer wssALPN.forget(key)
+	resetTestALPN(t, key)
 	c, e := WebSocketDialer(context.Background(), nil, addr, "", "/channel", time.Second, time.Second, true, "secret-not-known-to-peer", config.WSS, false, 3, 0, 0, 0)
 	if c != nil {
 		c.Close()
@@ -179,7 +254,7 @@ func TestWSSUnprovenPeerCannotPopulateALPNCache(t *testing.T) {
 	if requests.Load() != 1 {
 		t.Fatal("same unproven peer was retried inside the dial attempt")
 	}
-	if wssALPN.http11(key, time.Now()) {
+	if !wssALPN.http11Until(key, time.Now()).IsZero() {
 		t.Fatal("unauthenticated peer changed future ClientHello behavior")
 	}
 }
