@@ -238,13 +238,8 @@ func (s *ConnTestSuite) Run(ctx context.Context, progress func([]ConnTestPath)) 
 		}
 		s.mu.Unlock()
 		report()
-		// Wait until the peer has its result and has stopped its measurement,
-		// before allowing the next path to start. Cancellation interrupts this.
-		select {
-		case <-test.Fetched():
-		case <-ctx.Done():
-		case <-time.After(30 * time.Second):
-		}
+		// Give the peer time to receive its result before releasing this path.
+		test.coord.waitForVerdict(ctx)
 		if ctx.Err() == nil {
 			// Release listeners before the next path, while retaining the
 			// authenticated coordinator for optional setup after the suite.
