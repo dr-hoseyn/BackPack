@@ -149,11 +149,12 @@ func (r *wsMuxDataRoutes) quickBudget(addr string, fallback, limit time.Duration
 func (r *wsMuxDataRoutes) prioritizeContinuation(addrs []string, quickStarted []time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now()
 	best := -1
 	var oldest time.Time
 	for i, addr := range addrs {
 		state := r.routes[addr]
-		if state.probe || state.retryAt.IsZero() || !state.started.Equal(quickStarted[i]) {
+		if state.probe || now.Before(state.fullUntil) || state.retryAt.IsZero() || !state.started.Equal(quickStarted[i]) {
 			continue
 		}
 		if best == -1 || state.lastFullContinuation.Before(oldest) {
@@ -163,13 +164,19 @@ func (r *wsMuxDataRoutes) prioritizeContinuation(addrs []string, quickStarted []
 	if best == -1 {
 		return false
 	}
-	addr := addrs[best]
-	state := r.routes[addr]
-	state.lastFullContinuation = time.Now()
-	r.routes[addr] = state
 	addrs[0], addrs[best] = addrs[best], addrs[0]
 	quickStarted[0], quickStarted[best] = quickStarted[best], quickStarted[0]
 	return true
+}
+
+func (r *wsMuxDataRoutes) recordFullContinuation(addr string, started time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state := r.routes[addr]
+	if started.After(state.lastFullContinuation) {
+		state.lastFullContinuation = started
+		r.routes[addr] = state
+	}
 }
 
 func (r *wsMuxDataRoutes) record(addr string, started time.Time, success bool) {
