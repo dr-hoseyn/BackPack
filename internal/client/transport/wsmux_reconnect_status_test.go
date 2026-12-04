@@ -18,6 +18,14 @@ func TestWSSMuxReportsDisconnectedWhileAnOldGenerationStops(t *testing.T) {
 			DialTimeOut: time.Second, RetryInterval: time.Second}, silentLogger())
 		defer func() { client.state.Stop(); client.state.Wait() }()
 		defer metrics.ClearPeer()
+		defer metrics.ClearPool()
+		collector := metrics.NewCollector("", "", "wssmux", "client", nil, nil)
+		old := client.state.Ctx()
+		pool := metrics.RegisterPool(old)
+		report := func() {
+			pool.Report(metrics.PoolStats{Live: 4, Target: 4, Configured: 4, Mbps: 20},
+				&metrics.WSMuxDataStats{Idle: 3, Routes: []metrics.WSMuxRouteStats{{Endpoint: "old.example:443", LastOK: true}}})
+		}
 		release := make(chan struct{})
 		resume := sync.OnceFunc(func() { close(release) })
 		defer resume()
@@ -28,12 +36,16 @@ func TestWSSMuxReportsDisconnectedWhileAnOldGenerationStops(t *testing.T) {
 			// publication before its generation worker exits.
 			client.status.set("Connected (wssmux)")
 			metrics.ReportPeer("127.0.0.1:443")
+			report()
 			close(workerDone)
 		})
 		client.status.set("Connected (wssmux)")
 		metrics.ReportPeer("127.0.0.1:443")
+		report()
+		if snap := collector.Snapshot(); snap.Pool == nil || snap.WSMuxData == nil {
+			t.Fatal("live WSSMux pool and routes were not reported")
+		}
 
-		old := client.state.Ctx()
 		restarted := make(chan struct{})
 		go func() { defer close(restarted); client.Restart() }()
 		<-old.Done()
@@ -42,6 +54,9 @@ func TestWSSMuxReportsDisconnectedWhileAnOldGenerationStops(t *testing.T) {
 			t.Helper()
 			if client.Running() || metrics.SnapshotPeer() != "" || *metrics.SnapshotConnected() {
 				t.Fatalf("the old control peer was still reported %s", phase)
+			}
+			if snap := collector.Snapshot(); snap.Pool != nil || snap.WSMuxData != nil {
+				t.Errorf("the old pool or routes were still reported %s: %+v, %+v", phase, snap.Pool, snap.WSMuxData)
 			}
 		}
 		assertDisconnected("while old workers were still stopping")
