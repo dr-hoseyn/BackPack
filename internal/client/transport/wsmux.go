@@ -225,11 +225,11 @@ func (c *WsMuxTransport) poolMaintainer() {
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
 		p.canDial = c.dataDialGate()
-		p.reportData = func(idle int) {
-			metrics.ReportWSMuxData(metrics.WSMuxDataStats{
+		p.dataStats = func(idle int) *metrics.WSMuxDataStats {
+			return &metrics.WSMuxDataStats{
 				Pending: int(atomic.LoadInt32(&c.dialingConnections)), Idle: idle,
 				Routes: c.dataRoutes.snapshot(c.config.Endpoints.InPreferenceOrder()),
-			})
+			}
 		}
 	}
 	p.maintain()

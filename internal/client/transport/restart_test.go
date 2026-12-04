@@ -206,7 +206,7 @@ func TestARestartForgetsThePoolOfTheRunThatEnded(t *testing.T) {
 	})
 	for name, tr := range transports {
 		t.Run(name, func(t *testing.T) {
-			metrics.ReportPool(3, 4, 4, 10)
+			metrics.RegisterPool(ctx).Report(metrics.PoolStats{Live: 3, Target: 4, Configured: 4, Mbps: 10}, nil)
 			tr.Restart()
 			if live, _, _, _ := metrics.PoolState(); live != 0 {
 				t.Fatalf("after a restart the panel still shows a pool of %d", live)

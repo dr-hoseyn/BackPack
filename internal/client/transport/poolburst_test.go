@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/sirupsen/logrus"
 )
 
@@ -63,7 +64,7 @@ func TestMuxPoolUsesElapsedTimeAfterADelayedSizingTick(t *testing.T) {
 			open: &open, taken: &taken,
 			spawn: func(fn func()) { fn() },
 			dial:  func() { atomic.AddInt32(&open, 1) },
-			reportData: func(int) {
+			dataStats: func(int) *metrics.WSMuxDataStats {
 				if firstReport {
 					firstReport = false
 					select {
@@ -71,6 +72,7 @@ func TestMuxPoolUsesElapsedTimeAfterADelayedSizingTick(t *testing.T) {
 					case <-ctx.Done():
 					}
 				}
+				return nil
 			},
 		}.maintain()
 		synctest.Wait()
