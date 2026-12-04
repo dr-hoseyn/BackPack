@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/config"
@@ -16,6 +17,56 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
 )
+
+func TestWSSMuxBlockedCarrierRepairLeavesTimeForQueuedDemand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		g := server.newGen(ctx)
+
+		startControl := func(repairs <-chan struct{}) (net.Conn, <-chan struct{}) {
+			peer, wire := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			loop := server.control(g, ctx, func() {})
+			loop.link = controlwire.Net(wire)
+			loop.carrierRepairs = repairs
+			done := make(chan struct{})
+			go func() { defer close(done); loop.run() }()
+			return peer, done
+		}
+
+		repairs := make(chan struct{}, 1)
+		repairs <- struct{}{}
+		_, blocked := startControl(repairs)
+		synctest.Wait()
+		if len(repairs) != 0 {
+			t.Fatal("control did not start writing the carrier repair")
+		}
+
+		time.Sleep(pairingTimeout - time.Second)
+		server.queueCapacityRequest(g, nowMillis())
+		synctest.Wait()
+		select {
+		case <-blocked:
+			t.Fatal("carrier repair stopped before its pairing write budget elapsed")
+		default:
+		}
+
+		time.Sleep(time.Second + time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-blocked:
+		default:
+			t.Fatal("blocked carrier repair still held the writer after the pairing budget")
+		}
+
+		replacement, _ := startControl(nil)
+		if got := readSignal(t, replacement, time.Second); got != utils.SG_Chan {
+			t.Fatalf("replacement received signal %d, want the queued capacity request", got)
+		}
+	})
+}
 
 func TestWSSMuxRepairsAnAdmittedCarrierThatClosesBeforeItsWorkerStarts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
