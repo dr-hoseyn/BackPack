@@ -161,6 +161,32 @@ func TestWSSCachesH2FallbackWithoutChangingDirectOffer(t *testing.T) {
 	}
 }
 
+func TestWSSALPNRefreshAtCapacityPreservesOtherRoutes(t *testing.T) {
+	var cache alpnCapabilityCache
+	now := time.Now()
+	cache.remember("oldest", now)
+	for i := 1; i < wssALPNEntries-1; i++ {
+		cache.remember(time.Unix(int64(i), 0).String(), now.Add(time.Second))
+	}
+	cache.remember("active", now.Add(time.Second))
+	later := now.Add(2 * time.Second)
+	cache.remember("active", later)
+	if got := cache.http11Until("active", later); !got.Equal(later.Add(wssALPNTTL)) {
+		t.Fatalf("refreshed decision expires at %s", got)
+	}
+	if cache.http11Until("oldest", later).IsZero() {
+		t.Fatal("refreshing an existing route evicted a valid decision")
+	}
+
+	cache.remember("new", later)
+	if !cache.http11Until("oldest", later).IsZero() {
+		t.Fatal("adding a new route at capacity kept the oldest decision")
+	}
+	if got := len(cache.entries); got != wssALPNEntries {
+		t.Fatalf("cache has %d decisions, want %d", got, wssALPNEntries)
+	}
+}
+
 func TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed(t *testing.T) {
 	for _, tt := range []struct {
 		name       string

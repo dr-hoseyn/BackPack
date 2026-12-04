@@ -34,7 +34,7 @@ func (c *alpnCapabilityCache) remember(key string, now time.Time) {
 	if c.entries == nil {
 		c.entries = make(map[string]time.Time)
 	}
-	if len(c.entries) >= wssALPNEntries {
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= wssALPNEntries {
 		oldestKey := ""
 		var oldest time.Time
 		for k, until := range c.entries {
