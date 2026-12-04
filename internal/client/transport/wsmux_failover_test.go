@@ -125,6 +125,56 @@ func TestWSSMuxSpreadRecoversDataSessionOnControlRoute(t *testing.T) {
 	replacement.Close()
 }
 
+func TestWSSMuxSpreadBalancesHealthyRoutesWhileSiblingsCoolDown(t *testing.T) {
+	const token = "spread-during-cooldown-test"
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			conn.Close()
+		}
+	})
+	control, sibling := httptest.NewTLSServer(handler), httptest.NewTLSServer(handler)
+	defer control.Close()
+	defer sibling.Close()
+	first, second := control.Listener.Addr().String(), sibling.Listener.Addr().String()
+	const downA, downB = "127.0.0.1:0", "127.0.0.2:0"
+	endpoints := network.NewEndpoints(downA, first, downB, second)
+	endpoints.SetSpread(true)
+	endpoints.Prefer(first)
+	client := &WsMuxTransport{
+		config: &WsMuxConfig{Endpoints: endpoints, Token: token, Mode: config.WSSMUX, DialTimeOut: time.Second},
+	}
+	client.logger = silentLogger()
+	retryAt := time.Now().Add(time.Minute)
+	client.dataRoutes.routes = map[string]wsMuxDataRoute{downA: {retryAt: retryAt}, downB: {fullUntil: retryAt}}
+
+	counts := make(map[string]int)
+	for range 12 {
+		conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts[conn.RemoteAddr().String()]++
+		conn.Close()
+	}
+	if counts[first] != 6 || counts[second] != 6 {
+		t.Fatalf("healthy routes carried %d and %d connections, want six each", counts[first], counts[second])
+	}
+	if got := client.dataRoutes.snapshot([]string{downA, downB}); len(got) != 0 {
+		t.Fatalf("data dials retried a route during cooldown: %+v", got)
+	}
+	if endpoints.Current() != first {
+		t.Fatal("data fallback moved the control preference")
+	}
+}
+
 func TestWSMuxRouteCooldownExpiresAndIgnoresAnOlderFailure(t *testing.T) {
 	var routes wsMuxDataRoutes
 	now := time.Now()
