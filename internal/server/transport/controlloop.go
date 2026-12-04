@@ -105,7 +105,7 @@ func (c controlLoop) run() {
 				continue
 			}
 			// A replacement can cancel this peer on either side of the write.
-			if c.ctx.Err() == nil && c.requestConnection() && c.ctx.Err() == nil {
+			if c.ctx.Err() == nil && c.requestConnectionBefore(deadline) && c.ctx.Err() == nil {
 				continue
 			}
 			if c.retryTimedRequest != nil {
@@ -147,7 +147,19 @@ func (c controlLoop) run() {
 }
 
 func (c controlLoop) requestConnection() bool {
-	if err := c.link.Send(utils.SG_Chan); err != nil {
+	return c.connectionRequestResult(c.link.Send(utils.SG_Chan))
+}
+
+func (c controlLoop) requestConnectionBefore(deadline int64) bool {
+	err := controlwire.SendBefore(c.link, utils.SG_Chan, time.UnixMilli(deadline))
+	if errors.Is(err, controlwire.ErrSignalExpired) {
+		return true
+	}
+	return c.connectionRequestResult(err)
+}
+
+func (c controlLoop) connectionRequestResult(err error) bool {
+	if err != nil {
 		c.log.Errorf("failed to ask the client for a connection: %v", err)
 		go c.restart()
 		return false

@@ -93,3 +93,49 @@ func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestWSSMuxBlockedCapacityWriteEndsAtTheUsersDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1}, silentLogger())
+		g := s.newGen(ctx)
+		startControl := func() (net.Conn, <-chan struct{}) {
+			peer, wire := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			loop := s.control(g, ctx, func() {})
+			loop.link = controlwire.Net(wire)
+			done := make(chan struct{})
+			go func() { loop.run(); close(done) }()
+			return peer, done
+		}
+
+		s.queueCapacityRequest(g, nowMillis())
+		_, blocked := startControl()
+		synctest.Wait()
+		time.Sleep(pairingTimeout - time.Second)
+		s.queueCapacityRequest(g, nowMillis())
+		synctest.Wait()
+		select {
+		case <-blocked:
+			t.Fatal("blocked write ended before the first user's deadline")
+		default:
+		}
+		time.Sleep(time.Second + time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-blocked:
+		default:
+			t.Fatal("expired capacity request still held the control writer")
+		}
+
+		replacement, _ := startControl()
+		if got := readSignal(t, replacement, time.Second); got != utils.SG_Chan {
+			t.Fatalf("replacement received signal %d, want the fresh request", got)
+		}
+		synctest.Wait()
+		if len(g.capacityRequests) != 0 {
+			t.Fatal("expired capacity request returned to the queue")
+		}
+	})
+}
