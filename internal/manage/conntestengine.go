@@ -1,6 +1,7 @@
 package manage
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"net"
@@ -83,8 +84,14 @@ type ctEngine struct {
 	done chan struct{}
 }
 
-func startCTEngine(dir, name, body string) (*ctEngine, error) {
+func startCTEngine(ctx context.Context, dir, name, body string) (*ctEngine, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	bin, err := connTestBinary()
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -97,9 +104,15 @@ func startCTEngine(dir, name, body string) (*ctEngine, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Once launched, the caller owns the engine. A start that races
+	// cancellation joins the same graceful stop deadline as its siblings.
 	cmd := exec.Command(bin, "-c", cfg)
 	cmd.Stdout, cmd.Stderr = f, f
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := ctx.Err(); err != nil {
+		f.Close()
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("starting the %s engine: %w", name, err)

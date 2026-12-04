@@ -593,7 +593,7 @@ func StartConnTestIran(o ConnTestOptions) (*ConnTestIran, string, error) {
 		}
 		c := &connTestCase{kind: "reverse", tr: tr, name: "ct-" + id + "-" + tr, udp: tr == "udp"}
 		if managedTransport(tr) {
-			s.startManagedCase(c, used, o)
+			s.startManagedCase(ctx, c, used, o)
 			s.cases = append(s.cases, c)
 			continue
 		}
@@ -638,7 +638,7 @@ func StartConnTestIran(o ConnTestOptions) (*ConnTestIran, string, error) {
 			return fail(fmt.Errorf("building the %s test link: %w", tr, err))
 		}
 		c.link.Name = c.name
-		e, err := startCTEngine(dir, c.name, ctQuiet(spec.Render()))
+		e, err := startCTEngine(ctx, dir, c.name, ctQuiet(spec.Render()))
 		if err != nil {
 			return fail(err)
 		}
@@ -700,7 +700,7 @@ func StartConnTestIran(o ConnTestOptions) (*ConnTestIran, string, error) {
 		}
 	}
 	if o.Direct && !o.skipAWG {
-		s.startAWGCase(id, used, true)
+		s.startAWGCase(ctx, id, used, true)
 	}
 	// IP spoofing, checked the way Manage → IP Spoofing Tester checks it: a
 	// receiver on one server counts the probes that arrive from the forged
@@ -936,7 +936,7 @@ func ctFindRealityCover(ctx context.Context, targets []string, probe func(contex
 	return "", fmt.Errorf("no usable REALITY cover from Iran (%s)", strings.Join(failures, "; "))
 }
 
-func (s *ConnTestIran) startManagedCase(c *connTestCase, used map[int]bool, o ConnTestOptions) {
+func (s *ConnTestIran) startManagedCase(ctx context.Context, c *connTestCase, used map[int]bool, o ConnTestOptions) {
 	tool := "xray"
 	if c.tr == "naive" || config.SingProtocol(c.tr) {
 		tool = "sing-box"
@@ -967,10 +967,6 @@ func (s *ConnTestIran) startManagedCase(c *connTestCase, used map[int]bool, o Co
 	}
 	if config.XrayREALITY(c.tr) {
 		if coverTarget == "" {
-			ctx := o.Context
-			if ctx == nil {
-				ctx = context.Background()
-			}
 			// The temporary loopback helpers emit banners and generic deployment
 			// warnings. Keep them out of the menu without discarding diagnostics.
 			s.realityLog = filepath.Join(s.dir, "reality-cover.log")
@@ -980,8 +976,8 @@ func (s *ConnTestIran) startManagedCase(c *connTestCase, used map[int]bool, o Co
 				return
 			}
 			defer output.Close()
-			ctx = naive.WithHelperOutput(ctx, output)
-			coverTarget, err = ctFindRealityCover(ctx, []string{"www.microsoft.com:443", "www.bing.com:443", "www.apple.com:443"},
+			probeCtx := naive.WithHelperOutput(ctx, output)
+			coverTarget, err = ctFindRealityCover(probeCtx, []string{"www.microsoft.com:443", "www.bing.com:443", "www.apple.com:443"},
 				func(ctx context.Context, target string) error {
 					fmt.Fprintf(output, "\nREALITY cover probe: %s\n", target)
 					if err := ctProbeRealityCover(ctx, target, nil); err != nil {
@@ -1092,7 +1088,7 @@ func (s *ConnTestIran) startManagedCase(c *connTestCase, used map[int]bool, o Co
 		c.skip = "invalid helper settings: " + err.Error()
 		return
 	}
-	engine, err := startCTEngine(s.dir, c.name, ctQuiet(spec.Render()))
+	engine, err := startCTEngine(ctx, s.dir, c.name, ctQuiet(spec.Render()))
 	if err != nil {
 		c.skip = "could not start here: " + err.Error()
 		return
@@ -1273,7 +1269,7 @@ func (s *ConnTestIran) Run(ctx context.Context, progress func(int, ConnTestResul
 		_, body, err := directBodyFromSpec(c.l3)
 		if err == nil {
 			var e *ctEngine
-			if e, err = startCTEngine(s.dir, c.name, body); err == nil {
+			if e, err = startCTEngine(ctx, s.dir, c.name, body); err == nil {
 				s.mu.Lock()
 				s.engines = append(s.engines, e)
 				s.mu.Unlock()
