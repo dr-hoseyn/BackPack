@@ -41,6 +41,17 @@ func TestSafePortClearingIsExplicitAndKeepsRelay(t *testing.T) {
 	}
 }
 
+func TestSafeReviewRefusesSSHWithoutTheFallbackLogin(t *testing.T) {
+	withTempConfigDir(t)
+	s := TunnelSpec{
+		Name: "missing-ssh-login", Role: "client", Transport: "tcp",
+		RemoteAddr: "example.test:443", FallbackTransports: []string{"ssh"},
+	}
+	if err := reviewSpec(s); err == nil || !strings.Contains(err.Error(), "SSH requires ssh_user") {
+		t.Fatalf("expected a missing SSH login error before review, got %v", err)
+	}
+}
+
 func TestSafeTLSPlanningDoesNotGenerateCertificates(t *testing.T) {
 	previous := EnsureSelfSignedCert
 	EnsureSelfSignedCert = func(string, string) (string, string, error) {
