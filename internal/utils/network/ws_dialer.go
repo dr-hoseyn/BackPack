@@ -18,7 +18,7 @@ import (
 )
 
 // ErrWSMuxCapacity identifies a data upgrade rejected by a Backpack admission limit.
-var ErrWSMuxCapacity = errors.New("wssmux data capacity unavailable (HTTP 503)")
+var ErrWSMuxCapacity = errors.New("wssmux data capacity unavailable")
 
 // ErrWSMuxUnavailable identifies an unclassified 503, including proxy failures.
 var ErrWSMuxUnavailable = errors.New("wssmux data upgrade unavailable (HTTP 503)")

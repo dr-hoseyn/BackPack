@@ -387,10 +387,12 @@ Set BP_WSSMUX_CONFIRM_ADMISSION=1 on a WSSMux client to try the negotiated
 carrier confirmation. An upgraded server sends it before the client marks the
 carrier ready. Keep this experiment disabled for the default deployment until
 its tail latency improves. Legacy peers keep their original wire format.
-The client counts a data upgrade as an admission-limit response when BackPack
-marks its HTTP 503 response. A plain 503 from an endpoint or proxy counts as
-a route failure. The diagnostic view shows the last failure and the active
-retry window. Set the server ceiling at or above the required client floor.
+The client treats a marked BackPack HTTP 503 response as an admission limit.
+When the ready queue fills after upgrade, negotiated confirmation reports the
+same admission limit with a WebSocket close code. A plain 503 from an endpoint
+or proxy counts as a route failure. The diagnostic view shows the last failure
+and the active retry window. Set the server ceiling at or above the required
+client floor.
 
 The authenticated /probe measures the upgrade route. Use a verified forwarded
 backend reply to verify that the data path can actually serve traffic. On

@@ -417,3 +417,65 @@ func TestWSSMuxAdmissionConfirmationHasItsOwnCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestWSSMuxReportsAFullReadyQueueDuringConfirmation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	s := listenerRecoveryServer(t, config.WSSMUX, freeAddr(t), ctx)
+	s.config.ChannelSize = 1
+	g := s.newGen(s.run.context())
+	// Keep the queue filled by a real upgrade without letting the worker
+	// take its entry before the second handshake checks admission.
+	g.serving.Do(func() {})
+	s.start(g)
+	t.Cleanup(func() {
+		cancel()
+		s.run.stop()
+		s.Wait(context.Background())
+	})
+
+	dial := func(path string, opts ...network.WSDialOption) (*websocket.Conn, error) {
+		return network.WebSocketDialer(ctx, nil, s.config.BindAddr, "", path,
+			time.Second, time.Second, true, s.config.Token, config.WSSMUX, false, 1, 0, 0, 0, opts...)
+	}
+	wait := func(ready func() bool) {
+		t.Helper()
+		for !ready() {
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for WSSMux admission")
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	var control *websocket.Conn
+	wait(func() bool { control, _ = dial("/channel"); return control != nil })
+	defer control.Close()
+	wait(s.Running)
+
+	dialData := func() (*websocket.Conn, error) {
+		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	}
+	first, err := dialData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	wait(func() bool { return len(g.confirmSlots) == 0 })
+	if len(g.tunnelChannel) != 1 {
+		t.Fatal("first acknowledgement did not fill the ready queue")
+	}
+	rejected, err := dialData()
+	if rejected != nil {
+		rejected.Close()
+	}
+	if !errors.Is(err, network.ErrWSMuxCapacity) {
+		t.Fatalf("full ready queue returned %v, want the capacity rejection", err)
+	}
+	wait(func() bool { return len(g.confirmSlots) == 0 })
+	(<-g.tunnelChannel).Close()
+	replacement, err := dialData()
+	if err != nil {
+		t.Fatalf("released queue slot rejected another carrier: %v", err)
+	}
+	replacement.Close()
+}

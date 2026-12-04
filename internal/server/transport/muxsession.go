@@ -46,9 +46,18 @@ func enqueueMuxSession(queue chan pooledMuxSession, owner context.Context, sessi
 }
 
 func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
+	if tryEnqueueMuxEntry(queue, entry) {
+		return true
+	}
+	entry.Close()
+	return false
+}
+
+// tryEnqueueMuxEntry leaves rejection cleanup to the caller. A negotiated
+// WSSMux handshake can still send a capacity response before closing.
+func tryEnqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 	owner, session := entry.owner, entry.Session
 	if owner.Err() != nil {
-		session.Close()
 		return false
 	}
 	select {
@@ -67,7 +76,6 @@ func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 		}()
 		return true
 	default:
-		session.Close()
 		return false
 	}
 }

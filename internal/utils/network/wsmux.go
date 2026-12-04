@@ -1,12 +1,14 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -100,10 +102,23 @@ func SelectWSMux(h http.Header, configured int) (version, floor int, err error) 
 }
 
 const wsMuxAdmitted = 1
+const wsMuxAdmissionCapacityClose = 4429
+
+// RejectWSMuxAdmissionCapacity reports a full queue after a negotiated
+// upgrade. Before upgrade, the listener can still return HTTP 503.
+func RejectWSMuxAdmissionCapacity(conn *websocket.Conn) error {
+	return conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(wsMuxAdmissionCapacityClose, "wssmux capacity unavailable"),
+		time.Now().Add(time.Second))
+}
 
 func readWSMuxAdmission(conn *websocket.Conn) error {
 	kind, reader, err := conn.NextReader()
 	if err != nil {
+		var closed *websocket.CloseError
+		if errors.As(err, &closed) && closed.Code == wsMuxAdmissionCapacityClose {
+			return ErrWSMuxCapacity
+		}
 		return fmt.Errorf("websocket mux admission: %w", err)
 	}
 	var frame [2]byte

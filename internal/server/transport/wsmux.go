@@ -458,8 +458,9 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				} else {
 					pressure = network.WSMuxPressure(conn.NetConn())
 				}
+				queueFull := false
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
-					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
+					enqueued := tryEnqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
 						confirmation: confirmation,
 						pressure:     pressure,
@@ -469,9 +470,14 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 						traceCarrier: traceCarrier,
 						release:      release,
 					})
+					queueFull = !enqueued && ctx.Err() == nil
+					return enqueued
 				})
 				handedOff = accepted
 				if confirm != nil {
+					if queueFull {
+						_ = network.RejectWSMuxAdmissionCapacity(conn)
+					}
 					sent := confirm(accepted)
 					if accepted {
 						confirmation <- sent
