@@ -513,6 +513,112 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 	}
 }
 
+func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
+	now := time.Now()
+	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil), now)
+}
+
+// The RTT fallback retains readiness order unless a faster ready socket
+// has comparable pressure and room alongside existing bulk traffic.
+func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
+	slow := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 200 * time.Millisecond }}
+	observed := 160 * time.Millisecond
+	pressure := 0
+	bulk := false
+	fast := &muxQueueWaiter{
+		rtt:      func(time.Time) time.Duration { return observed },
+		pressure: func() int { return pressure },
+		bulk:     func() bool { return bulk },
+	}
+	carriers := []*muxQueueWaiter{slow, fast}
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("a small RTT difference displaced the ready carrier")
+	}
+	observed = 40 * time.Millisecond
+	if got := rankReadyCarrier(carriers).waiter; got != fast {
+		t.Fatal("a much faster ready carrier was overlooked")
+	}
+	pressure = 1
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("the RTT fallback bypassed TCP pressure")
+	}
+	pressure, bulk = 0, true
+	fast.bulkStreams.Store(1)
+	if got := rankReadyCarrier(carriers).waiter; got != fast {
+		t.Fatal("a single bulk relay disqualified a faster idle TCP send queue")
+	}
+	fast.bulkStreams.Store(2)
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("the RTT fallback steered into multiple bulk relays")
+	}
+	fast.bulkStreams.Store(0)
+	fast.interactive = true
+	if got := rankReadyCarrier(carriers).waiter; got != slow {
+		t.Fatal("the RTT fallback displaced the normal carrier class")
+	}
+}
+
+func TestWSMuxRTTRankingPreservesAdmissionConstraints(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		rtt, pressure    [3]int
+		closed, draining bool
+		want             int
+	}{
+		{name: "fastest later", rtt: [3]int{200, 80, 20}, want: 2},
+		{name: "below old gate", rtt: [3]int{80, 40, 100}, want: 1},
+		{name: "insignificant absolute difference", rtt: [3]int{40, 20, 200}},
+		{name: "insignificant relative difference", rtt: [3]int{200, 160, 200}},
+		{name: "missing preferred RTT", rtt: [3]int{0, 40, 20}},
+		{name: "missing challenger RTT", rtt: [3]int{80, 0, 40}, want: 2},
+		{name: "expired preferred RTT", rtt: [3]int{-1, 40, 20}},
+		{name: "expired challenger RTT", rtt: [3]int{80, -1, 40}, want: 2},
+		{name: "equal RTT different pressure", rtt: [3]int{40, 40, 40}, pressure: [3]int{1, 0, 2}, want: 1},
+		{name: "all pressured with faster equal pressure", rtt: [3]int{200, 80, 20}, pressure: [3]int{2, 2, 3}, want: 1},
+		{name: "normal lower pressure still wins", rtt: [3]int{200, 80, 20}, pressure: [3]int{2, 1, 2}, want: 1},
+		{name: "faster carrier with higher pressure", rtt: [3]int{100, 40, 20}, pressure: [3]int{0, 0, 1}, want: 1},
+		{name: "lowest RTT within a small gap", rtt: [3]int{100, 24, 21}, want: 2},
+		{name: "readiness breaks exact RTT tie", rtt: [3]int{100, 24, 24}, want: 1},
+		{name: "skip closed and draining siblings", rtt: [3]int{200, 40, 20}, closed: true, draining: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var carriers [3]muxQueueWaiter
+			for i := range carriers {
+				carriers[i].pressure = func() int { return tt.pressure[i] }
+				carriers[i].rtt = func(time.Time) time.Duration { return time.Duration(tt.rtt[i]) * time.Millisecond }
+			}
+			if tt.closed {
+				done := make(chan struct{})
+				close(done)
+				carriers[1].done = done
+			}
+			if tt.draining {
+				carriers[2].draining = func() bool { return true }
+			}
+			waiters := []*muxQueueWaiter{&carriers[0], &carriers[1], &carriers[2]}
+			if got := rankReadyCarrier(waiters).waiter; got != &carriers[tt.want] {
+				t.Fatalf("selected carrier %p, want %d (%p)", got, tt.want, &carriers[tt.want])
+			}
+		})
+	}
+}
+
+func TestWSMuxRTTRankingAvoidsSamplingSiblingsThatCannotWin(t *testing.T) {
+	slower := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 200 * time.Millisecond }}
+	fast := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 40 * time.Millisecond }}
+	tied := &muxQueueWaiter{
+		rtt: func(time.Time) time.Duration { return 40 * time.Millisecond },
+		pressure: func() int {
+			t.Error("inspected the socket of a later equivalent sibling")
+			return 0
+		},
+	}
+	fastest := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 20 * time.Millisecond }}
+	if got := rankReadyCarrier([]*muxQueueWaiter{slower, fast, tied, fastest}).waiter; got != fastest {
+		t.Fatal("missed a faster carrier after an equivalent sibling")
+	}
+}
+
 func TestWSMuxRankingAllowsQueueProgressAndRevalidatesCarrier(t *testing.T) {
 	for _, change := range []string{"close", "drain", "unwait and rejoin"} {
 		t.Run(change, func(t *testing.T) {

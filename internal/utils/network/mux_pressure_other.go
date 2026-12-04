@@ -9,7 +9,7 @@ import (
 
 func tcpMuxSocketPressure(net.Conn) (int, bool) { return 0, false }
 
-func newTCPMuxPressureReader(net.Conn) func() (int, bool) { return nil }
+func newTCPMuxPressureReader(net.Conn, func(time.Duration)) func() (int, bool) { return nil }
 
 func sampleMuxTCP(net.Conn) MuxTCPSnapshot { return MuxTCPSnapshot{} }
 

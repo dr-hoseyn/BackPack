@@ -258,6 +258,25 @@ to netem. Local application sockets can share a carrier's numeric source
 port on a different connection. The fixture smoke test verifies that those
 sockets bypass the impaired qdisc.
 
+### Experimental WSSMux RTT preference
+
+Set `BP_WSSMUX_RTT_PREFERENCE=1` on a Linux WSSMux server to try RTT-aware
+admission. The default uses the congestion and readiness scheduler described
+above. The experiment prefers a ready sibling in the same carrier class
+when its cached RTT is at least 25 ms and 25% below the normal choice and
+its send pressure is no higher. One active bulk relay may share the
+faster carrier. Above that, the faster carrier must carry no more bulk
+relays than the normal choice. A recent TCP retransmission suspends
+use of that carrier's RTT while it recovers.
+
+The asymmetric workflow uses identical traffic on main and the candidate,
+with RTT disabled and enabled on the same candidate binary. It verifies
+payload integrity and checks paired p99, CPU/GiB and goodput under healthy
+and asymmetric conditions. It resolves both revisions once for the full
+seed matrix. To replay a comparison, dispatch
+`wssmux-asymmetric-bench.yml` at the candidate ref with the recorded
+`baseline_ref` SHA.
+
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the

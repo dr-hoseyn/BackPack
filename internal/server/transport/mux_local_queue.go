@@ -22,6 +22,7 @@ type muxLocalQueue struct {
 	// WebSocket mux spreads new users over healthy carriers; it must not
 	// inherit TCP Forward's preference for concentrating work on a warm pair.
 	balanced         bool
+	rankRTT          bool
 	retrySlowOpen    bool              // only secure WebSocket mux admissions
 	readyWaiters     []*muxQueueWaiter // readiness order for WebSocket carriers
 	selected         *muxQueueWaiter
@@ -56,6 +57,7 @@ type muxQueueWaiter struct {
 	warm        bool
 	interactive bool
 	pressure    func() int
+	rtt         func(time.Time) time.Duration
 	bulk        func() bool
 	bulkStreams atomic.Int32
 	draining    func() bool
@@ -255,6 +257,9 @@ func (q *muxLocalQueue) notifyBalanced() {
 		}
 		if choice.waiter == nil {
 			choice = chooseReadyCarrier(candidates, nil)
+			if q.rankRTT {
+				choice = preferLowerRTT(candidates, choice, time.Now())
+			}
 		}
 		next := choice.waiter
 		clear(candidates)
@@ -288,6 +293,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 type muxCarrierChoice struct {
 	waiter   *muxQueueWaiter
 	pressure int
+	rtt      time.Duration
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {
@@ -345,6 +351,69 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		}
 	}
 	return best
+}
+
+const (
+	muxRTTMinImprovement = 25 * time.Millisecond
+	muxRTTMinPercent     = 25
+)
+
+// Keep the normal carrier class and TCP pressure limit even if a sibling
+// is substantially faster. Let a single bulk relay share a faster socket,
+// but do not steer into multiple bulk relays above the normal choice's load.
+func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
+	if preferred.waiter == nil || preferred.waiter.rtt == nil {
+		return preferred
+	}
+	preferred.rtt = preferred.waiter.rtt(now)
+	if preferred.rtt <= muxRTTMinImprovement {
+		return preferred
+	}
+	maxRTT := preferred.rtt - max(muxRTTMinImprovement, preferred.rtt*muxRTTMinPercent/100)
+	bulkLimit := max(1, preferred.waiter.bulkStreams.Load())
+	var best muxCarrierChoice
+	var bestBulkStreams int32
+	var bestRecentBulk bool
+	for _, waiter := range candidates {
+		if waiter == preferred.waiter || waiter.rtt == nil || waiter.interactive != preferred.waiter.interactive {
+			continue
+		}
+		rtt := waiter.rtt(now)
+		if rtt <= 0 || rtt > maxRTT {
+			continue
+		}
+		if best.waiter != nil && (rtt > best.rtt || (rtt == best.rtt && best.pressure == 0 && !bestRecentBulk && bestBulkStreams == 0)) {
+			continue
+		}
+		// Reading a cached RTT does not touch the socket. Check lifecycle
+		// here, where the candidate can actually displace the current best.
+		if waiter.unavailable() {
+			continue
+		}
+		pressure := 0
+		if waiter.pressure != nil {
+			pressure = waiter.pressure()
+			rtt = waiter.rtt(now)
+		}
+		if rtt <= 0 || rtt > maxRTT || pressure > preferred.pressure {
+			continue
+		}
+		bulkStreams := waiter.bulkStreams.Load()
+		recentBulk := waiter.bulk != nil && waiter.bulk()
+		if bulkStreams > bulkLimit {
+			continue
+		}
+		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&
+			(pressure < best.pressure || (pressure == best.pressure &&
+				((bestRecentBulk && !recentBulk) || (bestRecentBulk == recentBulk && bulkStreams < bestBulkStreams))))) {
+			best = muxCarrierChoice{waiter: waiter, pressure: pressure, rtt: rtt}
+			bestRecentBulk, bestBulkStreams = recentBulk, bulkStreams
+		}
+	}
+	if best.waiter != nil {
+		return best
+	}
+	return preferred
 }
 
 func (q *muxLocalQueue) warmCarrier(waiter *muxQueueWaiter) {
@@ -535,6 +604,7 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	if selection != nil && local.pairing != nil && local.pairing.trace != nil && waiter != nil {
 		selection.at = time.Now()
 		if q.traceStages {
+			selection.rtt = choice.rtt
 			selection.pressure = choice.pressure
 			selection.carriers = q.traceCarrierCounts(waiter)
 		}
