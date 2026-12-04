@@ -420,7 +420,7 @@ func (s Spec) Render() string {
 			p("wss_http11_only = true\n")
 		}
 	}
-	if s.WSMuxMaxSessions > 0 && (s.Transport == "wsmux" || s.Transport == "wssmux" || s.hasWSMuxFallback()) {
+	if s.WSMuxMaxSessions != 0 && s.usesWSMux() {
 		p("wsmux_max_sessions = %d\n", s.WSMuxMaxSessions)
 	}
 
@@ -509,6 +509,10 @@ func (s Spec) writeHelpers(b *strings.Builder) {
 	}
 }
 
+func (s Spec) usesWSMux() bool {
+	return s.Transport == "wsmux" || s.Transport == "wssmux" || s.hasWSMuxFallback()
+}
+
 func (s Spec) hasWSMuxFallback() bool {
 	return slices.Contains(s.FallbackTransports, "wsmux") || slices.Contains(s.FallbackTransports, "wssmux")
 }
@@ -558,7 +562,7 @@ func (s Spec) validateHelpers() error {
 		return err
 	}
 	var limits config.Config
-	if s.Role == "client" {
+	if s.Role != "server" && s.usesWSMux() {
 		limits.Client.Transport = config.TransportType(s.Transport)
 		limits.Client.ConnectionPool = s.ConnectionPool
 		limits.Client.WSMuxMaxSessions = s.WSMuxMaxSessions
@@ -619,8 +623,7 @@ func (s Spec) validateHelpers() error {
 			return err
 		}
 	}
-	usesWSMux := func(transport string) bool { return isWS(transport) && isMux(transport) }
-	if usesWSMux(s.Transport) || slices.ContainsFunc(s.FallbackTransports, usesWSMux) {
+	if s.usesWSMux() {
 		var cfg config.Config
 		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
 			return err
