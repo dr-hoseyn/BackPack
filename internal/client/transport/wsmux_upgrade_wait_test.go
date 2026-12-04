@@ -15,9 +15,9 @@ import (
 func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
 	for _, name := range []string{"active recovery probe", "cached admission limit"} {
 		t.Run(name, func(t *testing.T) {
-			received := make(chan struct{}, 10)
+			received := make(chan time.Time, 10)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				received <- struct{}{}
+				received <- time.Now()
 				w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			}))
@@ -51,25 +51,27 @@ func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
 			started := time.Now()
 			blocked := wsMuxDataRoute{probe: true}
 			if name == "cached admission limit" {
-				blocked = wsMuxDataRoute{fullUntil: started.Add(2 * time.Second)}
+				blocked = wsMuxDataRoute{fullUntil: started.Add(300 * time.Millisecond)}
 			}
 			client.dataRoutes.mu.Lock()
 			client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: blocked}
 			client.dataRoutes.mu.Unlock()
 			<-client.upgradeSlots
 			waitForPending(0)
-			select {
-			case <-received:
-				t.Fatal("data upgrade bypassed the route gate")
-			default:
+			if blocked.probe {
+				select {
+				case <-received:
+					t.Fatal("data upgrade bypassed the running probe")
+				default:
+				}
+				client.dataRoutes.finish(addr, started, time.Time{}, true, nil)
 			}
-
-			// A dial from an earlier request finishes successfully and frees
-			// the route while this request still has time to connect.
-			client.dataRoutes.finish(addr, started, time.Time{}, blocked.probe, nil)
 			select {
-			case <-received:
-			case <-time.After(time.Second):
+			case at := <-received:
+				if at.Before(blocked.fullUntil) {
+					t.Fatal("data upgrade bypassed the admission cooldown")
+				}
+			case <-ctx.Done():
 				t.Fatal("the request was lost when the upgrade was deferred")
 			}
 			client.state.Wait()
