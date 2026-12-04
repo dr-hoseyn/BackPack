@@ -26,12 +26,13 @@ func TestWSSMuxCapacityRequestExpiresWhileWaitingForTLSUpgradeSlot(t *testing.T)
 			client.upgradeSlots <- struct{}{}
 		}
 
-		client.control().asked()
+		const receiptDelay = time.Second
+		client.control().asked(time.Now().Add(-receiptDelay))
 		synctest.Wait()
 		if got := atomic.LoadInt32(&client.dialingConnections); got != 1 {
 			t.Fatalf("queued request reserved %d pending dials, want 1", got)
 		}
-		time.Sleep(controlwire.ForwardPairingTimeout + time.Millisecond)
+		time.Sleep(controlwire.ForwardPairingTimeout - receiptDelay + time.Millisecond)
 		synctest.Wait()
 		if got := atomic.LoadInt32(&client.dialingConnections); got != 0 {
 			t.Fatalf("expired request kept %d pending dials reserved", got)

@@ -37,7 +37,7 @@ func TestWSSMuxCapacityRequestSurvivesARecoveryProbe(t *testing.T) {
 	}
 	request := client.control().asked
 	for range 8 {
-		request()
+		request(time.Now())
 	}
 	select {
 	case <-upgrades:
@@ -71,7 +71,7 @@ func TestWSSMuxCapacityRequestExpiresDuringRecoveryProbe(t *testing.T) {
 		if err != nil || !probe {
 			t.Fatalf("failed to start a recovery probe: %v", err)
 		}
-		client.control().asked()
+		client.control().asked(time.Now())
 		synctest.Wait()
 		time.Sleep(controlwire.ForwardPairingTimeout + time.Millisecond)
 		client.dataRoutes.finish(addr, started, time.Time{}, probe, nil)

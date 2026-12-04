@@ -45,7 +45,7 @@ func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
 					}
 				}
 			}
-			client.control().asked()
+			client.control().asked(time.Now())
 			waitForPending(1)
 
 			started := time.Now()

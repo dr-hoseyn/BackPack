@@ -15,12 +15,15 @@ import (
 // Coalesce capacity requests blocked by a route cooldown or probe. Floor repair
 // still owns the configured pool size, so a full floor cannot cover a lost
 // request for an extra carrier.
-func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
+func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func(time.Time) {
 	endpoints := c.config.Endpoints.All()
 	var waiting atomic.Bool
-	return func() {
+	return func(receivedAt time.Time) {
+		expires := receivedAt.Add(controlwire.ForwardPairingTimeout)
+		if ctx.Err() != nil || !time.Now().Before(expires) {
+			return
+		}
 		atomic.AddInt32(&c.loadConnections, 1)
-		expires := time.Now().Add(controlwire.ForwardPairingTimeout)
 		c.state.Go(func() {
 			if ctx.Err() != nil || !time.Now().Before(expires) {
 				return
