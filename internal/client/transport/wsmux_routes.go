@@ -199,9 +199,6 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		(!state.retryAt.IsZero() || !state.fullUntil.IsZero()) && started.Before(state.lastFailureAt)
 	if !started.Before(state.started) && !inFlightFailure {
 		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
-		if sameRound {
-			state.lastContinuation = started
-		}
 		state.started = started
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}
@@ -240,6 +237,9 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 			} else {
 				state.handshake = (3*state.handshake + elapsed) / 4
 			}
+		}
+		if sameRound {
+			state.lastContinuation = started
 		}
 	}
 	r.routes[addr] = state
