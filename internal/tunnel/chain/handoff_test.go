@@ -91,3 +91,61 @@ func TestChainShutdownJoinsEvenASingleCandidate(t *testing.T) {
 		<-done
 	})
 }
+
+func TestCandidateSettledBetweenTheLastPollAndTheDeadline(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		sweep bool
+	}{
+		{name: "server dwell"},
+		{name: "client sweep", sweep: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := fast("first", "second")
+				window := c.attemptWindow(tt.sweep)
+				c.poll = 2 * window / 5
+				ctx, cancel := context.WithTimeout(t.Context(), 2*window)
+				defer cancel()
+				var settled string
+				c.OnSettled(func(name string) {
+					settled = name
+					cancel()
+				})
+
+				var starts []string
+				c.Run(ctx, tt.sweep, func(_ context.Context, name string) Attempt {
+					starts = append(starts, name)
+					started := time.Now()
+					return Attempt{Settled: func() bool {
+						return name == "first" && time.Since(started) >= 9*window/10
+					}}
+				})
+				if settled != "first" || len(starts) != 1 {
+					t.Fatalf("settled on %q after starting %v, want to keep the first candidate", settled, starts)
+				}
+			})
+		})
+	}
+}
+
+func TestCandidateIsNotRememberedAfterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := fast("first", "second")
+		c.poll = 2 * c.attemptWindow(false)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var remembered string
+		c.OnSettled(func(name string) { remembered = name })
+		c.Run(ctx, false, func(_ context.Context, _ string) Attempt {
+			return Attempt{Settled: func() bool {
+				// Stop while the final status check is still in progress.
+				cancel()
+				return true
+			}}
+		})
+		if remembered != "" {
+			t.Fatalf("recorded %q as connected after shutdown", remembered)
+		}
+	})
+}
