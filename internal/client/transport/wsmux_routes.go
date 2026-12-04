@@ -160,6 +160,14 @@ func (r *wsMuxDataRoutes) recordResult(addr string, started time.Time, err error
 	r.recordLocked(addr, started, time.Time{}, err, adaptive, false)
 }
 
+func (s *wsMuxDataRoute) recordCapacityCooldown(now time.Time) {
+	s.retryAt = time.Time{}
+	s.fullUntil = now.Add(wsMuxDataRetryDelay + rand.N(time.Second))
+	s.lastFailureAt = now
+	s.lastFailure = "BackPack admission limit"
+	s.failureStreak = 0
+}
+
 func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, err error, adaptive, probe bool) {
 	if r.routes == nil {
 		r.routes = make(map[string]wsMuxDataRoute)
@@ -170,6 +178,16 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 	full := errors.Is(err, network.ErrWSMuxCapacity)
 	if full {
 		state.capacity++
+		// The admission gate answered, superseding a transient failure
+		// even if this upgrade began before the failed one.
+		if adaptive && !state.retryAt.IsZero() {
+			if started.After(state.started) {
+				state.started = started
+			}
+			state.recordCapacityCooldown(now)
+			r.routes[addr] = state
+			return
+		}
 	} else if err != nil {
 		state.failures++
 	}
@@ -190,11 +208,9 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		}
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}
-		if err != nil {
+		if err != nil && !full {
 			state.lastFailureAt = now
 			switch {
-			case full:
-				state.lastFailure = "BackPack admission limit"
 			case errors.Is(err, network.ErrWSMuxUnavailable):
 				state.lastFailure = "HTTP 503 from endpoint or proxy"
 			case errors.Is(err, context.DeadlineExceeded):
@@ -205,8 +221,7 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		}
 		switch {
 		case full:
-			state.failureStreak = 0
-			state.fullUntil = now.Add(wsMuxDataRetryDelay + rand.N(time.Second))
+			state.recordCapacityCooldown(now)
 		case err != nil && adaptive:
 			// A continuation uses the original round's remaining budget.
 			// Restart the cooldown when it ends, with one backoff step per round.

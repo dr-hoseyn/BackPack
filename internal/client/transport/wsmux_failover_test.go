@@ -644,6 +644,43 @@ func TestWSSMuxCapacityDoesNotCountAsRouteFailure(t *testing.T) {
 	}
 }
 
+func TestWSSMuxOverlappingCapacityRejectionUpdatesRouteCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+		var started [4]time.Time
+		for i := range started {
+			started[i] = time.Now()
+			if probe, err := routes.begin(addr, started[i], time.Time{}); err != nil || probe {
+				t.Fatalf("healthy route rejected upgrade %d: %v", i, err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		// The transport error may finish first even if it started later.
+		routes.finish(addr, started[1], time.Time{}, false, context.DeadlineExceeded)
+		if got := routes.blockedReason([]string{addr}, time.Now()); !errors.Is(got, errWSMuxCooldown) {
+			t.Fatalf("transport failure reported %v, want the route cooldown", got)
+		}
+		routes.finish(addr, started[0], time.Time{}, false, network.ErrWSMuxCapacity)
+		state := routes.routes[addr]
+		if !state.fullUntil.After(time.Now()) || !state.retryAt.IsZero() || state.failureStreak != 0 {
+			t.Fatalf("explicit admission rejection did not replace the transient cooldown: %+v", state)
+		}
+		if got := routes.blockedReason([]string{addr}, time.Now()); !errors.Is(got, network.ErrWSMuxCapacity) {
+			t.Fatalf("explicit rejection reported %v, want the capacity cooldown", got)
+		}
+
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, started[2], time.Time{}, false, network.ErrWSMuxCapacity)
+		routes.finish(addr, started[3], time.Time{}, false, network.ErrWSMuxUnavailable)
+		got := routes.routes[addr]
+		if !got.fullUntil.Equal(state.fullUntil) || !got.retryAt.IsZero() || got.capacity != 2 || got.failures != 2 {
+			t.Fatalf("other in-flight results changed admission cooldown or its counters: %+v", got)
+		}
+	})
+}
+
 func expireWSMuxRetry(routes *wsMuxDataRoutes, addr string) {
 	routes.mu.Lock()
 	defer routes.mu.Unlock()
