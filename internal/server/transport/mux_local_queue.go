@@ -127,35 +127,27 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	p := local.pairing
 	if p != nil {
 		p.mu.Lock()
-		defer p.mu.Unlock()
 	}
 	q.mu.Lock()
 	entries := &q.entries
-	if q.closed || q.entries.Len() >= q.limit {
+	if i := q.interactive; i != nil && local.conn != nil && localForwardPort(local.conn) == i.port {
+		entries = &i.entries
+	}
+	reserved := q.interactive != nil && entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1
+	// A WSSMux opener is off the ready list until OpenStream returns.
+	if q.closed || q.depth() >= q.limit || reserved ||
+		(requireWaiter && !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() })) {
 		q.mu.Unlock()
+		if p != nil {
+			p.mu.Unlock()
+		}
 		return false
 	}
-	if i := q.interactive; i != nil {
-		if local.conn != nil && localForwardPort(local.conn) == i.port {
-			entries = &i.entries
-		}
-		if q.depth() >= q.limit || (entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1) {
-			q.mu.Unlock()
-			return false
-		}
-	}
-	if requireWaiter {
-		// A WSSMux opener is off this list until OpenStream returns.
-		if !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() }) {
-			q.mu.Unlock()
-			return false
-		}
-	}
 	entry := entries.PushBack(local)
-	q.notify()
-	q.mu.Unlock()
-
 	if queued != nil {
+		// Record the request before expiry can release its accounting.
+		// A worker that already woke waits on the pairing lock.
+		q.mu.Unlock()
 		queued()
 	}
 	if p != nil {
@@ -168,7 +160,15 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 			q.mu.Unlock()
 		}
 		p.arm(local.timeCreated)
+		p.mu.Unlock()
 	}
+	if queued != nil {
+		q.mu.Lock()
+	}
+	// Ranking can release the queue lock to sample TCP pressure. Publish
+	// the timer and release pairing ownership before starting a rank pass.
+	q.notify()
+	q.mu.Unlock()
 	return true
 }
 
