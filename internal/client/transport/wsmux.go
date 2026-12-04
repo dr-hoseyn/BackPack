@@ -56,6 +56,7 @@ type WsMuxConfig struct {
 	MaxFrameSize     int
 	MaxReceiveBuffer int
 	MaxStreamBuffer  int
+	HalfClose        time.Duration
 	ConnPoolSize     int
 	MaxSessions      int
 	Mode             config.TransportType
@@ -807,7 +808,11 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 		carrierClosed = make(chan struct{})
 		onClose = func() { close(carrierClosed) }
 	}
-	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, onClose)
+	var muxProgress *network.MuxWriteProgress
+	if c.config.HalfClose > 0 {
+		muxProgress = new(network.MuxWriteProgress)
+	}
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, onClose, muxProgress)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
@@ -844,6 +849,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	}
 
 	backend := c.backend()
+	backend.muxProgress = muxProgress
 	if backend.relayFrame > 0 {
 		backend.relayBudget = new(handlers.MuxRelayBufferBudget)
 	}
@@ -863,6 +869,7 @@ func (c *WsMuxTransport) backend() backendOpts {
 	}
 	return backendOpts{
 		relayFrame:  frameSize,
+		halfClose:   c.config.HalfClose,
 		dialTimeout: c.config.DialTimeOut,
 		keepAlive:   c.config.KeepAlive,
 		rcvBuf:      0,

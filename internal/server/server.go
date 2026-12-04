@@ -354,6 +354,7 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 			MaxFrameSize:     s.config.MaxFrameSize,
 			MaxReceiveBuffer: s.config.MaxReceiveBuffer,
 			MaxStreamBuffer:  s.config.MaxStreamBuffer,
+			HalfClose:        time.Duration(s.config.HalfCloseTimeout) * time.Second,
 			Sniffer:          s.config.Sniffer,
 			SnifferLog:       s.config.SnifferLog,
 			Mode:             tr,

@@ -92,6 +92,9 @@ func prepareEditResources(name string, body []byte) error {
 	if err := cfg.ValidateWSMuxSessionLimits(); err != nil {
 		return err
 	}
+	if err := config.ValidateWSMuxHalfCloseTimeouts(cfg.Server.HalfCloseTimeout, cfg.Client.HalfCloseTimeout); err != nil {
+		return err
+	}
 	if err := network.ValidateWSMuxSessionSettings(&cfg); err != nil {
 		return err
 	}

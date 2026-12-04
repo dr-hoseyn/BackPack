@@ -25,6 +25,7 @@ type pooledMuxSession struct {
 	confirmation <-chan bool // nil for carriers without an admission acknowledgement
 
 	*smux.Session
+	muxProgress  *network.MuxWriteProgress
 	owner        context.Context
 	idleFloor    int
 	localIdle    bool
@@ -144,7 +145,9 @@ type muxSession struct {
 	// takes; they are read from the config once rather than per stream.
 	proxyProtocol bool
 	sniffer       bool
-	relayFrame    int // WSSMux send frame size; zero for other carriers
+	relayFrame    int           // WSSMux send frame size; zero for other carriers
+	halfClose     time.Duration // opt-in half-closed relay stall timeout; 0 = off
+	muxProgress   *network.MuxWriteProgress
 	tracePort     int // optional loopback WSSMux admission trace
 
 	udpWriteTimeout time.Duration // bounds writes to a WSSMux datagram stream
@@ -469,7 +472,7 @@ func (m muxSession) run(session *smux.Session) {
 				}
 				handlers.TCPConnectionHandler(m.ctx, false,
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
-					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget})
+					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose, MuxProgress: m.muxProgress})
 				if tracked != nil {
 					tracked.release()
 				}

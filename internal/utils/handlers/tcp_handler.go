@@ -20,6 +20,17 @@ type RelayReadFrames struct {
 	From   int // from -> to
 	To     int // to -> from
 	Budget *MuxRelayBufferBudget
+	// HalfClose bounds how long a half-closed relay may make no progress in
+	// either direction before both ends are closed. Zero (the default) keeps
+	// the previous behaviour of waiting indefinitely for the surviving
+	// direction. It exists because a half-closed stream whose far peer vanished
+	// without a FIN otherwise blocks in Read (or in a Write the peer never
+	// drains) for the life of the tunnel, holding the socket and whatever the
+	// kernel has buffered for it until a full restart. Successful writes
+	// reset the idle window.
+	HalfClose time.Duration
+	// MuxProgress reports frames sent inside a still-in-progress smux Write.
+	MuxProgress *network.MuxWriteProgress
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
@@ -45,11 +56,31 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	if len(frames) != 0 {
 		sizes = frames[0]
 	}
+	// A half-close timeout only applies where both ends carry directional EOF,
+	// which is the same condition that selects the directional await below.
+	var guard *halfCloseGuard
+	if sizes.HalfClose > 0 && halfCloser(from) != nil && halfCloser(to) != nil {
+		guard = &halfCloseGuard{idle: sizes.HalfClose, onIdle: func() {
+			logger.Trace("half-closed relay idle timeout: closing both ends")
+			expireHalfClosedRelay(from, to)
+		}}
+		defer guard.stop()
+		if sizes.MuxProgress != nil {
+			for _, end := range []net.Conn{from, to} {
+				if stream, ok := relayConn(end).(*smux.Stream); ok {
+					guard.muxWriter = end
+					unwatch := sizes.MuxProgress.Watch(stream.ID(), guard.progress)
+					defer unwatch()
+					break
+				}
+			}
+		}
+	}
 	go func() {
-		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget)
+		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget, guard)
 		done <- struct{}{}
 	}()
-	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, sizes.Budget)
+	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, sizes.Budget, guard)
 	done <- struct{}{}
 
 	if halfCloser(from) != nil && halfCloser(to) != nil {
@@ -95,11 +126,11 @@ func awaitRelay(ctx context.Context, done <-chan struct{}, ends ...io.Closer) {
 // Linux — falls through to the buffered copy, which is also where the fast
 // path lands if the kernel declines it.
 func transferData(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) {
-	transferDataFramed(from, to, logger, usage, remotePort, sniffer, 0, nil)
+	transferDataFramed(from, to, logger, usage, remotePort, sniffer, 0, nil, nil)
 }
 
-func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, budget *MuxRelayBufferBudget) {
-	if spliceTransfer(from, to, logger, usage, remotePort, sniffer) {
+func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frameSize int, budget *MuxRelayBufferBudget, guard *halfCloseGuard) {
+	if guard == nil && spliceTransfer(from, to, logger, usage, remotePort, sniffer) {
 		countSpliced()
 		return
 	}
@@ -116,12 +147,19 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 		buf = newRelayCopyBuffer()
 	}
 	buf.frameSize = frameSize
+	buf.guard = guard
+	if guard != nil && to != guard.muxWriter {
+		// Limit calls whose individual writes are our only source of progress,
+		// including a call already in flight when the FIN arrives. Mux frame
+		// notifications let the observed stream keep its normal frame size.
+		buf.writeLimit = halfCloseWriteSize
+	}
 	reusable, readErr := copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer)
 	if reusable {
 		// All writes finished before the read ended. Release their buffer
 		// before CloseWrite waits for the shared mux sender to send FIN.
 		buf.release()
-		finishDirection(from, to, readErr)
+		finishDirection(from, to, readErr, guard)
 	} else if budget != nil {
 		budget.release(muxRelayBufferCharge(len(*buf.p)))
 	}
@@ -135,7 +173,7 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) bool {
 	reusable, readErr := copyBuffered(from, to, &relayCopyBuffer{p: &buf}, logger, usage, remotePort, sniffer)
 	if reusable {
-		finishDirection(from, to, readErr)
+		finishDirection(from, to, readErr, nil)
 	}
 	return reusable
 }
@@ -176,7 +214,7 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		// bug anybody has seen, and it stays latent only for as long as nobody
 		// puts a different reader here.
 		if r > 0 {
-			if !writeAll(from, to, buf[:r], logger, usage, remotePort, sniffer) {
+			if !writeAll(from, to, buf[:r], logger, buffer.guard, buffer.writeLimit) {
 				return false, nil
 			}
 		}
@@ -199,11 +237,14 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 
 // writeAll puts one read's worth of bytes on the far side, reporting false when
 // the pair has been closed and the caller should stop.
-func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) bool {
+func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, guard *halfCloseGuard, limit int) bool {
 	totalWritten := 0
 	for totalWritten < len(data) {
-		// Write data to the destination connection
-		w, err := to.Write(data[totalWritten:])
+		chunk := data[totalWritten:]
+		if limit > 0 && len(chunk) > limit {
+			chunk = chunk[:limit]
+		}
+		w, err := to.Write(chunk)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				logger.Trace("writer stream closed or EOF received")
@@ -218,6 +259,7 @@ func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, usage *traf
 			return false
 		}
 		totalWritten += w
+		guard.progress()
 	}
 
 	// Avoid boxing byte counts when tracing is disabled.
@@ -272,7 +314,7 @@ func spliceTransfer(from net.Conn, to net.Conn, logger *logrus.Logger, usage *tr
 		logger.Trace("zero-copy transfer ended: ", err)
 	}
 
-	finishDirection(from, to, err)
+	finishDirection(from, to, err, nil)
 	return true
 }
 
@@ -313,10 +355,15 @@ func halfCloser(c net.Conn) interface{ CloseWrite() error } {
 		return nil
 	}
 }
-func finishDirection(from, to net.Conn, err error) {
+func finishDirection(from, to net.Conn, err error, guard *halfCloseGuard) {
 	if (err == nil || errors.Is(err, io.EOF)) && halfCloser(from) != nil {
-		if conn := halfCloser(to); conn != nil && conn.CloseWrite() == nil {
-			return
+		if conn := halfCloser(to); conn != nil {
+			// Start at EOF. A smux FIN can wait behind a stalled carrier
+			// write, and the local TCP socket must still expire on time.
+			guard.arm()
+			if conn.CloseWrite() == nil {
+				return
+			}
 		}
 	}
 	closeRelayPair(from, to)

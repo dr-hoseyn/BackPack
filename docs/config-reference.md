@@ -219,6 +219,7 @@ them both ends have to agree on. This says what exists.
 | `fallback_addrs` | `[]string` | FallbackAddrs are additional server addresses tried in order whenever the primary cannot be reached (a filtered IP, a blocked port, a CDN edge). |
 | `fallback_dwell` | `int` | FallbackDwell is how many seconds one transport candidate is held before the next is tried. 0 uses DefaultFallbackDwell. |
 | `fallback_transports` | `[]TransportType` | FallbackTransports and FallbackDwell mirror the server's; see there. They must match the server's list for the two ends to meet. |
+| `half_close_timeout` | `int` | HalfCloseTimeout bounds how many seconds a half-closed mux relay may make no progress before both ends are closed. 0 (default) waits indefinitely, matching the previous behaviour. Set it where half-open streams whose far peer vanished without a FIN pile up and hold memory until a restart. |
 | `health_failover` | `bool` | HealthFailover scores the primary and backup addresses. WebSocket carriers steer new data dials and keep the active control channel and streams. Other supported TCP carriers reconnect the tunnel on a switch. It needs distinct backup addresses and overrides LoadBalance. Datagram carriers without a TCP control port keep dial-failure fallback. |
 | `interface` | `string` | Interface pins those connections to a named device, for when the source address alone does not settle the route. Linux, and needs CAP_NET_RAW. |
 | `keepalive_period` | `int` | Keepalive is how often, in seconds, an idle connection is probed. It also decides how long a dead peer takes to notice — too low tears down a tunnel that is merely slow, which on a bad path is the difference between a working tunnel and one that flaps. |
@@ -515,6 +516,7 @@ them both ends have to agree on. This says what exists.
 | `connect` | `ConnectServerConfig` | Connect selects authenticated TrustTunnel or WebTransport streams for Reverse. |
 | `fallback_dwell` | `int` | FallbackDwell is how many seconds the server holds one candidate before trying the next. 0 uses DefaultFallbackDwell. |
 | `fallback_transports` | `[]TransportType` | FallbackTransports are additional carriers this tunnel may fall back to when the configured one stops getting through. Both ends carry the same list and rotate through it — see internal/tunnel/chain for how they meet without negotiating — so a filtered carrier is recovered from without an operator. Empty (the default) means one transport, exactly as before. |
+| `half_close_timeout` | `int` | HalfCloseTimeout bounds how many seconds a half-closed mux relay may make no progress before both ends are closed. 0 (default) waits indefinitely, matching the previous behaviour. Set it where half-open streams whose far peer vanished without a FIN pile up and hold memory until a restart. |
 | `heartbeat` | `int` | Heartbeat is how often, in seconds, the server sends a liveness byte down the control channel. It is how a client notices a server that has gone away without closing the socket. The control channel beats at least every 10 seconds whatever is set here, so a client can give up on a crashed server in about 30 rather than waiting out its keepalive. The first beats on a new control channel come faster, starting a tenth of a second in, so this holds from the first moments of a connection too: 15 seconds until the steady rhythm is learnt. |
 | `keepalive_period` | `int` | Keepalive is how often, in seconds, an idle connection is probed. It also decides how long a dead peer takes to notice — too low tears down a tunnel that is merely slow, which on a bad path is the difference between a working tunnel and one that flaps. |
 | `log_format` | `string` | LogFormat is "" for human-readable output or "json" for machine parsing. |
@@ -592,4 +594,4 @@ them both ends have to agree on. This says what exists.
 
 ---
 
-*Generated from `config/` on 2026-11-21. Last verified against Backpack v1.27.1 (2026-11-24).*
+*Generated from `config/` on 2026-12-03. Last verified against Backpack v1.27.1.*

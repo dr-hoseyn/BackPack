@@ -223,6 +223,9 @@ func validateConfig(cfg *config.Config) error {
 	if err := checkWSSPrivateToken(cfg); err != nil {
 		return err
 	}
+	if err := config.ValidateWSMuxHalfCloseTimeouts(cfg.Server.HalfCloseTimeout, cfg.Client.HalfCloseTimeout); err != nil {
+		return err
+	}
 	if err := cfg.ValidateWSMuxSessionLimits(); err != nil {
 		return err
 	}

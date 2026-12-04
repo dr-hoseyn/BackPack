@@ -44,7 +44,7 @@ func TestWSMuxRelayReleasesBufferBeforeSendingFIN(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		transferDataFramed(from, to, quietLogger(), nil, 0, false, 32752, &budget)
+		transferDataFramed(from, to, quietLogger(), nil, 0, false, 32752, &budget, nil)
 	}()
 	select {
 	case <-to.started:

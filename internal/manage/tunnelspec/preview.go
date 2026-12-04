@@ -47,12 +47,17 @@ func PreviewChange(before, after []byte) (EditPreview, error) {
 	_, hasRoutes := client["wssmux_routes"]
 	_, hasClientLimit := client["wsmux_max_sessions"]
 	_, hasServerLimit := server["wssmux_max_sessions"]
-	if hasRoutes || hasClientLimit || hasServerLimit {
+	_, hasClientHalfClose := client["half_close_timeout"]
+	_, hasServerHalfClose := server["half_close_timeout"]
+	if hasRoutes || hasClientLimit || hasServerLimit || hasClientHalfClose || hasServerHalfClose {
 		var candidate config.Config
 		if _, err := toml.Decode(string(after), &candidate); err != nil {
 			return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
 		}
 		if err := candidate.ValidateWSMuxSessionLimits(); err != nil {
+			return EditPreview{}, err
+		}
+		if err := config.ValidateWSMuxHalfCloseTimeouts(candidate.Server.HalfCloseTimeout, candidate.Client.HalfCloseTimeout); err != nil {
 			return EditPreview{}, err
 		}
 		if hasRoutes {

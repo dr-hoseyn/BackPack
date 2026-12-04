@@ -404,6 +404,7 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 			MaxFrameSize:     c.config.MaxFrameSize,
 			MaxReceiveBuffer: c.config.MaxReceiveBuffer,
 			MaxStreamBuffer:  c.config.MaxStreamBuffer,
+			HalfClose:        time.Duration(c.config.HalfCloseTimeout) * time.Second,
 			Sniffer:          c.config.Sniffer,
 			SnifferLog:       c.config.SnifferLog,
 			Mode:             tr,

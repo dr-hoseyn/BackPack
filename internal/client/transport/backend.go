@@ -36,7 +36,9 @@ type backendOpts struct {
 	mss    int
 	// sniffer records per-port usage for the panel.
 	sniffer      bool
-	relayFrame   int // optional WSSMux destination frame size
+	relayFrame   int           // optional WSSMux destination frame size
+	halfClose    time.Duration // opt-in half-closed relay stall timeout; 0 = off
+	muxProgress  *network.MuxWriteProgress
 	relayBudget  *handlers.MuxRelayBufferBudget
 	tracePort    int // optional WSSMux loopback backend trace
 	traceCarrier net.Conn
@@ -137,7 +139,7 @@ func (l *lifecycle) relay(user net.Conn, addr string, port int, o backendOpts) {
 		backend = trace.wrap(backend)
 	}
 	handlers.TCPConnectionHandler(o.context(l.state.Ctx()), false, metrics.CountedConn(user), backend, l.logger, l.state.Usage(), port, o.sniffer,
-		handlers.RelayReadFrames{To: o.relayFrame, Budget: o.relayBudget})
+		handlers.RelayReadFrames{To: o.relayFrame, Budget: o.relayBudget, HalfClose: o.halfClose, MuxProgress: o.muxProgress})
 }
 
 // relayStream serves one user arriving on a stream that names its own target:
