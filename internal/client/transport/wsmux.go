@@ -260,11 +260,11 @@ func (c *WsMuxTransport) finishTunnelDial(finish func()) {
 
 func (c *WsMuxTransport) tunnelDialer() {
 	if finish := c.reserveTunnelDial(); finish != nil {
-		c.dialReservedTunnel(finish)
+		c.dialReservedTunnel(time.Time{}, finish)
 	}
 }
 
-func (c *WsMuxTransport) dialReservedTunnel(finish func()) {
+func (c *WsMuxTransport) dialReservedTunnel(startBy time.Time, finish func()) error {
 	ready := func() {
 		if finish == nil {
 			return
@@ -279,17 +279,18 @@ func (c *WsMuxTransport) dialReservedTunnel(finish func()) {
 	mux := network.WSMuxOptions{
 		Version: c.config.MuxVersion, PoolSize: c.config.ConnPoolSize, LocalIdle: c.config.Mode == config.WSSMUX, ConfirmAdmission: c.confirmAdmission,
 	}
-	tunnelWSConn, err := c.dialTunnel(c.state.Ctx(), &mux)
+	tunnelWSConn, err := c.dialTunnelBefore(c.state.Ctx(), &mux, startBy)
 	if err != nil {
-		if !errors.Is(err, network.ErrWSMuxCapacity) && !errors.Is(err, errWSMuxCooldown) {
+		if !errors.Is(err, network.ErrWSMuxCapacity) && !errors.Is(err, errWSMuxCooldown) && !errors.Is(err, errWSMuxUpgradeExpired) {
 			c.logger.Errorf("tunnel server dialer: %v", err)
 		}
-		return
+		return err
 	}
 
 	defer c.state.Own(tunnelWSConn)()
 
 	c.handleSession(tunnelWSConn, mux, ready)
+	return nil
 }
 
 // Limit concurrent TLS upgrades when a lost pool has a large target.
@@ -323,16 +324,41 @@ func (c *WsMuxTransport) reserveUpgradePair() (release func(), ok bool) {
 	}
 }
 
+var (
+	errWSMuxUpgradeDeferred = errors.New("wssmux upgrade deferred before dialing")
+	errWSMuxUpgradeExpired  = errors.New("wssmux capacity request expired before dialing")
+)
+
 func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptions) (*websocket.Conn, error) {
+	return c.dialTunnelBefore(ctx, mux, time.Time{})
+}
+
+// startBy limits capacity requests while queued for their first upgrade. An
+// upgrade that already started keeps its normal handshake and failover budget.
+func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMuxOptions, startBy time.Time) (_ *websocket.Conn, resultErr error) {
 	const maxAttempts = 3
 	cfg := c.config
 	options := *mux
+	var attempted atomic.Bool
+	if cfg.Mode == config.WSSMUX {
+		defer func() {
+			// A local capacity gate and an HTTP admission rejection share
+			// a cause. Only the former leaves the original request unsent.
+			if !attempted.Load() && (errors.Is(resultErr, errWSMuxCooldown) || errors.Is(resultErr, network.ErrWSMuxCapacity)) {
+				resultErr = fmt.Errorf("%w: %w", errWSMuxUpgradeDeferred, resultErr)
+			}
+		}()
+	}
 	dialUpgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (conn *websocket.Conn, err error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		// Record the actual handshake start after waiting for an upgrade slot.
-		*started = time.Now()
+		now := time.Now()
+		if !startBy.IsZero() && !attempted.Load() && !now.Before(startBy) {
+			return nil, errWSMuxUpgradeExpired
+		}
+		*started = now
 		if cfg.Mode == config.WSSMUX {
 			// Check after acquiring an upgrade slot. A failure from another
 			// dial may have opened this circuit while we waited.
@@ -340,17 +366,24 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			if admitErr != nil {
 				return nil, admitErr
 			}
+			attempted.Store(true)
 			defer func() { c.dataRoutes.finish(addr, *started, retryOf, probe, err) }()
 		}
 		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 2*1024*1024, 2*1024*1024, cfg.MSS, cfg.WSS, options)
 	}
 	dial := func(ctx context.Context, addr string, attempts int, budget func() time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (*websocket.Conn, error) {
 		if c.upgradeSlots != nil {
+			wait := ctx
+			if !startBy.IsZero() && !attempted.Load() {
+				var cancel context.CancelFunc
+				wait, cancel = context.WithDeadlineCause(ctx, startBy, errWSMuxUpgradeExpired)
+				defer cancel()
+			}
 			select {
 			case c.upgradeSlots <- struct{}{}:
 				defer func() { <-c.upgradeSlots }()
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-wait.Done():
+				return nil, context.Cause(wait)
 			}
 		}
 		timeout := budget()

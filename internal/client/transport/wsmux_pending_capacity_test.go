@@ -64,7 +64,7 @@ func TestWSSMuxCapacityRequestWaitsForAPendingDialSlot(t *testing.T) {
 
 	asked := client.control().asked
 	for range 8 {
-		asked()
+		asked(time.Now())
 	}
 	select {
 	case <-incoming:

@@ -114,7 +114,7 @@ func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 	client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: {fullUntil: reopen}}
 	request := client.control().asked
 	for range 12 {
-		request()
+		request(time.Now())
 	}
 
 	select {
@@ -150,7 +150,7 @@ func TestWSSMuxDeferredCapacityRequestIsBoundedByPairingAndGeneration(t *testing
 				client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: {
 					retryAt: time.Now().Add(tt.cooldown),
 				}}
-				client.control().asked()
+				client.control().asked(time.Now())
 				synctest.Wait()
 				if tt.stop {
 					client.state.Stop()
