@@ -44,7 +44,13 @@ func (r *wsMuxDataRoutes) available(addr string, now time.Time) bool {
 }
 
 func (s wsMuxDataRoute) available(now time.Time) bool {
-	return !s.probe && !now.Before(s.retryAt) && !now.Before(s.fullUntil)
+	return !s.waitingForProbe() && !now.Before(s.retryAt) && !now.Before(s.fullUntil)
+}
+
+func (s wsMuxDataRoute) waitingForProbe() bool {
+	// A parallel success can clear the cooldown while the probe is still
+	// running. Keep the claim until it finishes, but allow ordinary dials.
+	return s.probe && (!s.retryAt.IsZero() || !s.fullUntil.IsZero())
 }
 
 func (r *wsMuxDataRoutes) anyAvailable(endpoints []string, now time.Time) bool {
@@ -66,7 +72,7 @@ func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) time.T
 	var earliest time.Time
 	for _, addr := range endpoints {
 		state := r.routes[addr]
-		if state.probe {
+		if state.waitingForProbe() {
 			continue
 		}
 		at := state.retryAt
@@ -104,7 +110,7 @@ func (r *wsMuxDataRoutes) begin(addr string, now, retryOf time.Time) (probe bool
 	if now.Before(state.fullUntil) {
 		return false, network.ErrWSMuxCapacity
 	}
-	if state.probe || (now.Before(state.retryAt) && !state.started.Equal(retryOf)) {
+	if state.waitingForProbe() || (now.Before(state.retryAt) && !state.started.Equal(retryOf)) {
 		return false, errWSMuxCooldown
 	}
 	if !retryOf.IsZero() && (state.retryAt.IsZero() || !state.started.Equal(retryOf)) {

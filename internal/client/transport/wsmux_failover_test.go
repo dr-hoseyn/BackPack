@@ -251,6 +251,46 @@ func TestWSSMuxOverlappingSuccessKeepsNewerCapacityCooldown(t *testing.T) {
 	})
 }
 
+func TestWSSMuxOverlappingSuccessReopensRouteDuringRecoveryProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+		first := time.Now()
+		if probe, err := routes.begin(addr, first, time.Time{}); err != nil || probe {
+			t.Fatalf("first upgrade was not admitted: probe=%t, err=%v", probe, err)
+		}
+		time.Sleep(time.Millisecond)
+		failed := time.Now()
+		if probe, err := routes.begin(addr, failed, time.Time{}); err != nil || probe {
+			t.Fatalf("parallel upgrade was not admitted: probe=%t, err=%v", probe, err)
+		}
+		routes.finish(addr, failed, time.Time{}, false, network.ErrWSMuxUnavailable)
+
+		time.Sleep(time.Millisecond)
+		recovery := time.Now()
+		if probe, err := routes.begin(addr, recovery, failed); err != nil || !probe {
+			t.Fatalf("recovery probe was not admitted: probe=%t, err=%v", probe, err)
+		}
+		if _, err := routes.begin(addr, recovery, failed); !errors.Is(err, errWSMuxCooldown) {
+			t.Fatalf("a second recovery probe returned %v, want cooldown", err)
+		}
+
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, first, time.Time{}, false, nil)
+		now := time.Now()
+		if !routes.available(addr, now) || !routes.nextEligible([]string{addr}, now).Equal(now) {
+			t.Fatal("a pending probe kept the recovered route unavailable")
+		}
+		if probe, err := routes.begin(addr, now, time.Time{}); err != nil || probe {
+			t.Fatalf("recovered route rejected a regular dial: probe=%t, err=%v", probe, err)
+		}
+		routes.finish(addr, recovery, failed, true, context.DeadlineExceeded)
+		if !routes.available(addr, time.Now()) {
+			t.Fatal("the redundant probe's timeout reopened the route cooldown")
+		}
+	})
+}
+
 func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 	// TCP connects on the first two routes, but neither answers the TLS ClientHello.
 	primary, err := net.Listen("tcp4", "127.0.0.1:0")
