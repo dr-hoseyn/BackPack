@@ -9,6 +9,7 @@ import (
 	"github.com/backpack/backpack/internal/amneziawg"
 	"github.com/backpack/backpack/internal/tunnel/kernel"
 	"github.com/backpack/backpack/internal/tunnel/l3"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 // checkEngine reports whether the engine this configuration selects can be
@@ -70,5 +71,5 @@ func checkEngine(cfg *config.Config) error {
 	default:
 		return errors.New("neither server nor client configuration is properly set")
 	}
-	return nil
+	return network.ValidateWSMuxSessionSettings(cfg)
 }

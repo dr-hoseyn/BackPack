@@ -41,9 +41,9 @@ const ( // Default values
 	// the moment one end was upgraded — and the version is settled on the
 	// control channel now instead, so nothing read it. Both the mechanism and
 	// that reasoning live in internal/utils/network/mux.go.
-	defaultMaxFrameSize     = 32768    // 32KB
-	defaultMaxReceiveBuffer = 33554432 // 32MB
-	defaultMaxStreamBuffer  = 16777216 // 16MB
+	defaultMaxFrameSize     = network.DefaultMuxFrameSize
+	defaultMaxReceiveBuffer = network.DefaultMuxReceiveBuffer
+	defaultMaxStreamBuffer  = network.DefaultMuxStreamBuffer
 	defaultSnifferLog       = "backpack.json"
 	defaultMuxCon           = 256
 )

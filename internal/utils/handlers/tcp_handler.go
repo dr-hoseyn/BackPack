@@ -140,7 +140,10 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	var buf relayCopyBuffer
 	if budget != nil {
 		buf = newMuxRelayCopyBuffer(budget)
-		buf.mux.tcp, _ = from.(*net.TCPConn)
+		// Interrupt only the socket read. A pacing wrapper can still be
+		// waiting for tokens after it has consumed bytes from the socket.
+		// Application I/O continues through the original relay endpoints.
+		buf.mux.tcp, _ = relayConn(from).(*net.TCPConn)
 	} else {
 		buf = newRelayCopyBuffer()
 	}
@@ -152,8 +155,12 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 		// notifications let the observed stream keep its normal frame size.
 		buf.writeLimit = halfCloseWriteSize
 	}
-	if copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer) {
+	reusable, readErr := copyBuffered(from, to, &buf, logger, usage, remotePort, sniffer)
+	if reusable {
+		// All writes finished before the read ended. Release their buffer
+		// before CloseWrite waits for the shared mux sender to send FIN.
 		buf.release()
+		finishDirection(from, to, readErr, guard)
 	} else if budget != nil {
 		budget.release(muxRelayBufferCharge(len(*buf.p)))
 	}
@@ -165,10 +172,16 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 // returning it to the pool would let another relay overwrite an in-flight frame.
 // Successful writes keep the normal allocation-free pool path.
 func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) bool {
-	return copyBuffered(from, to, &relayCopyBuffer{p: &buf}, logger, usage, remotePort, sniffer)
+	reusable, readErr := copyBuffered(from, to, &relayCopyBuffer{p: &buf}, logger, usage, remotePort, sniffer)
+	if reusable {
+		finishDirection(from, to, readErr, nil)
+	}
+	return reusable
 }
 
-func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) bool {
+// A read-side end returns the error to the caller for EOF propagation. A
+// failed write has already closed both ends and may still hold the buffer.
+func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) (reusable bool, readErr error) {
 	mux := buffer.mux.budget != nil
 	if mux {
 		defer buffer.mux.disarmIdleRead()
@@ -203,7 +216,7 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		// puts a different reader here.
 		if r > 0 {
 			if !writeAll(from, to, buf[:r], logger, buffer.guard, buffer.writeLimit) {
-				return false
+				return false, nil
 			}
 		}
 		if err != nil {
@@ -212,8 +225,7 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 			} else {
 				logger.Trace("unable to read from the connection: ", err)
 			}
-			finishDirection(from, to, err, buffer.guard)
-			return true
+			return true, err
 		}
 		if mux && r > 0 {
 			writeDone := time.Now()

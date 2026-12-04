@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -40,6 +41,10 @@ func TestWSSMuxSpreadRecoversDataSessionOnControlRoute(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
+	releasePeer := make(chan struct{})
+	closePeer := sync.OnceFunc(func() { close(releasePeer) })
+	defer closePeer()
+	var held atomic.Bool
 	const token = "data-failover-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
 	healthy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +62,9 @@ func TestWSSMuxSpreadRecoversDataSessionOnControlRoute(t *testing.T) {
 		headers.Set(network.WSMuxVersionHeader, "2")
 		headers.Set(network.WSMuxPoolHeader, "2")
 		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			if !held.Swap(true) {
+				<-releasePeer
+			}
 			conn.Close()
 		}
 	}))
@@ -90,10 +98,9 @@ func TestWSSMuxSpreadRecoversDataSessionOnControlRoute(t *testing.T) {
 		conn.Subprotocol() != network.WSMuxBinaryProtocol {
 		t.Fatalf("control preference or negotiated session options lost: %s, %+v", endpoints.Current(), mux)
 	}
-	// The fixture closes after upgrading. This exercises the actual session
-	// exit hook as well as the handshake, without a running pool reconciler.
-	client.poolConnections = 1
-	client.handleSession(conn, mux)
+	// Close the fixture after the carrier enters the pool to exercise the
+	// session exit hook as well as the upgrade.
+	client.handleSession(conn, mux, closePeer)
 	select {
 	case <-client.poolLost:
 		if client.poolConnections != 0 {

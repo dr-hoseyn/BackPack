@@ -65,8 +65,14 @@ const slowMuxOpenDelay = 250 * time.Millisecond
 // arm is called under mu. The timer identity prevents a stale callback from
 // expiring a claimed or requeued connection.
 func (p *queuedMuxPairing) arm(created int64) {
+	delay := pairingWait(created)
+	if p.opening && delay >= 2*slowMuxOpenDelay {
+		delay = slowMuxOpenDelay
+	} else {
+		p.opening = false
+	}
 	var timer *time.Timer
-	timer = time.AfterFunc(pairingWait(created), func() {
+	timer = time.AfterFunc(delay, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.timer != timer {
@@ -74,13 +80,15 @@ func (p *queuedMuxPairing) arm(created int64) {
 		}
 		p.timer = nil
 		if p.opening {
-			p.opening = false
 			p.checkSlowOpen = false
 			if pairingWait(created) >= slowMuxOpenDelay && p.finish(true) {
+				p.opening = false
 				p.released = true
 				p.remove = nil
 				return
 			}
+			// A sibling can become ready after the first check. Keep checking
+			// while there is still time for it to open under the same deadline.
 			p.arm(created)
 			return
 		}
