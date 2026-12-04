@@ -85,6 +85,7 @@ func NewWSMuxClient(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.
 		client.poolReady = make(chan struct{}, 1)
 		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
 		client.confirmAdmission = os.Getenv("BP_WSSMUX_CONFIRM_ADMISSION") == "1"
+		client.poolDialReleased = make(chan struct{}, 1)
 		if port, err := strconv.ParseUint(os.Getenv("BP_WSSMUX_TRACE_BACKEND_PORT"), 10, 16); err == nil {
 			client.tracePort = int(port)
 		}
@@ -107,6 +108,7 @@ func (c *WsMuxTransport) Restart() {
 		if c.poolReady != nil {
 			drain(c.poolReady)
 		}
+		drain(c.poolDialReleased)
 		c.dataRoutes.reset()
 	}, c.Start)
 }
@@ -215,6 +217,7 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		p.dialSlotReleased = c.poolDialReleased
 		endpoints := c.config.Endpoints.All()
 		p.canDial = c.dataDialGate()
 		p.routeRetryAt = func(now time.Time) time.Time { return c.dataRoutes.nextEligible(endpoints, now) }

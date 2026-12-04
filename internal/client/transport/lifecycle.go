@@ -40,6 +40,7 @@ type lifecycle struct {
 	loadConnections    int32
 	dialingConnections int32
 	poolDialMutex      sync.Mutex
+	poolDialReleased   chan struct{}
 	// controlFlow carries the server's requests for pool connections.
 	controlFlow chan struct{}
 }
@@ -178,7 +179,15 @@ func (l *lifecycle) beginPoolDial(limit int, pendingLimit ...int) (func(), bool)
 	}
 	atomic.AddInt32(&l.dialingConnections, 1)
 	var once sync.Once
-	return func() { once.Do(func() { atomic.AddInt32(&l.dialingConnections, -1) }) }, true
+	return func() {
+		once.Do(func() {
+			atomic.AddInt32(&l.dialingConnections, -1)
+			select {
+			case l.poolDialReleased <- struct{}{}:
+			default:
+			}
+		})
+	}, true
 }
 
 func poolOccupancy(pending, open *int32) int {

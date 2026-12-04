@@ -138,6 +138,98 @@ func TestWSSMuxReadyCarrierResumesARepairBlockedByPendingDials(t *testing.T) {
 	})
 }
 
+func TestWSSMuxLossArmsRouteRetryBeforeTheNextSizingTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const addr = "data"
+		endpoints := []string{addr}
+		var routes wsMuxDataRoutes
+		var open, pending, taken, attempts int32
+		lost := make(chan struct{}, 1)
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 1, maxSize: 1, mux: true,
+			open: &open, pending: &pending, taken: &taken, sessionLost: lost,
+			canDial:      func() bool { return routes.anyAvailable(endpoints, time.Now()) },
+			routeRetryAt: func(now time.Time) time.Time { return routes.nextEligible(endpoints, now) },
+			spawn:        func(fn func()) { fn() },
+			dial: func() {
+				atomic.AddInt32(&attempts, 1)
+				atomic.AddInt32(&open, 1)
+			},
+		}.maintain()
+		synctest.Wait()
+
+		retryAt := time.Now().Add(500 * time.Millisecond)
+		routes.mu.Lock()
+		routes.routes = map[string]wsMuxDataRoute{addr: {retryAt: retryAt}}
+		routes.mu.Unlock()
+		atomic.AddInt32(&open, -1)
+		lost <- struct{}{}
+		synctest.Wait()
+
+		time.Sleep(time.Until(retryAt) - time.Millisecond)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&attempts); got != 1 {
+			t.Fatalf("attempts while the route was cooling = %d, want 1", got)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&open); got != 1 {
+			t.Fatalf("open carriers at route recovery = %d, want 1", got)
+		}
+	})
+}
+
+func TestWSSMuxFailedDialFreesASlotForPendingFloorRepair(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 4}, silentLogger())
+		var taken int32
+		dials := make(chan func(), 8)
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 4, maxSize: 4, maxPending: 2, mux: true,
+			open: &client.poolConnections, pending: &client.dialingConnections, taken: &taken,
+			sessionLost: client.poolLost, sessionReady: client.poolReady, dialSlotReleased: client.poolDialReleased,
+			spawn: func(fn func()) { fn() },
+			dial: func() {
+				if finish, ok := client.beginPoolDial(4, 2); ok {
+					dials <- finish
+				}
+			},
+		}.maintain()
+		synctest.Wait()
+
+		first, second := <-dials, <-dials
+		atomic.AddInt32(&client.poolConnections, 1)
+		first()
+		client.poolReady <- struct{}{}
+		synctest.Wait()
+		third := <-dials
+
+		atomic.AddInt32(&client.poolConnections, -1)
+		client.poolLost <- struct{}{}
+		synctest.Wait()
+		if len(dials) != 0 {
+			t.Fatal("repair exceeded the pending dial limit")
+		}
+
+		second()
+		synctest.Wait()
+		if got := len(dials); got != 1 {
+			t.Fatalf("repair started %d dials after a failed upgrade freed its slot, want 1", got)
+		}
+		fourth := <-dials
+		third()
+		fourth()
+		synctest.Wait()
+		if got := len(dials); got != 0 {
+			t.Fatalf("further failures triggered %d extra dials before the next tick", got)
+		}
+	})
+}
+
 func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 	upgrades := make(chan time.Time, 16)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

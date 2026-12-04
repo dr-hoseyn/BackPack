@@ -78,8 +78,9 @@ type poolSizer struct {
 	maxSize    int
 	maxPending int
 	// sessionLost optionally wakes repair before the next sizing tick.
-	sessionLost  <-chan struct{}
-	sessionReady <-chan struct{}
+	sessionLost      <-chan struct{}
+	sessionReady     <-chan struct{}
+	dialSlotReleased <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
 	sessions     *muxPoolSessions
 	reportData   func(idle int)
@@ -162,17 +163,21 @@ func (p poolSizer) maintain() {
 		}
 	}
 	defer stopRouteRetry()
-	repairOrWaitForRoute := func() bool {
-		if p.repair(newPoolSize) {
+	repairOrWaitForRoute := func(target int) bool {
+		if p.repair(target) {
+			stopRouteRetry()
 			return true
 		}
-		if p.routeRetryAt == nil || p.pending == nil || poolOccupancy(p.pending, p.open) >= newPoolSize {
+		if p.routeRetryAt == nil || p.pending == nil || poolOccupancy(p.pending, p.open) >= target {
+			stopRouteRetry()
 			return false
 		}
 		now := time.Now()
 		retryAt := p.routeRetryAt(now)
 		if !retryAt.After(now) {
-			return false
+			stopRouteRetry()
+			// A route can reopen between the gate check and the retry lookup.
+			return retryAt.Equal(now) && p.repair(target)
 		}
 		if routeTimer == nil {
 			routeTimer = time.NewTimer(retryAt.Sub(now))
@@ -199,11 +204,12 @@ func (p poolSizer) maintain() {
 			warming = false
 			repairAfterLoss = !repairedEarly
 
+		case <-p.dialSlotReleased:
+			// A pending repair can proceed even when the dial failed.
+
 		case <-routeReady:
 			routeReady = nil
-			if !repairedEarly {
-				repairedEarly = repairOrWaitForRoute()
-			}
+			repairAfterLoss = !repairedEarly
 
 		case <-ticker.C:
 			stopRouteRetry()
@@ -313,21 +319,20 @@ func (p poolSizer) maintain() {
 			}
 			// Repairs and growth use one reconciler, so a growth decision does
 			// not launch the same missing connections twice.
-			repairOrWaitForRoute()
+			repairOrWaitForRoute(newPoolSize)
 			metrics.ReportPool(openAvg, newPoolSize, p.size, mbps)
 			if p.reportData != nil {
 				p.reportData(tracked - active)
 			}
 		}
-		// A loss can arrive while all pending slots are taken. Keep its
-		// early repair pending so the next successful dial can free room
-		// for it. Once a batch launches, the next tick owns further repairs.
+		// Keep an early repair pending while routes or pending slots block
+		// it. Once a batch launches, the next tick owns further repairs.
 		if repairAfterLoss && !repairedEarly {
 			target := p.size
 			if p.adaptiveWS {
 				target = newPoolSize
 			}
-			repairedEarly = p.repair(target)
+			repairedEarly = repairOrWaitForRoute(target)
 			repairAfterLoss = !repairedEarly
 		}
 	}
