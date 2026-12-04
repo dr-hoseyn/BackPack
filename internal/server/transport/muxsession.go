@@ -233,21 +233,13 @@ func (m muxSession) run(session *smux.Session) {
 		case <-session.CloseChan():
 			return
 
-		case now := <-idleTick:
+		case <-idleTick:
 			m.local.unwait(waiter)
 			// This loop is the only stream opener. Release its speculative
 			// slot and retire only when no worker or stream remains; checking
 			// NumStreams from a concurrent client-side timer cannot do that.
 			<-counter
-			// Completion is queued before its worker returns the slot. Drain
-			// it here even when the timer wins select, so a long-lived stream
-			// that just ended gets a full idle period before retirement.
-			select {
-			case <-activity:
-				idleSince = time.Now()
-			default:
-			}
-			if len(counter) == 0 && session.NumStreams() == 0 && now.Sub(idleSince) >= m.idleTimeout && m.idleRetire() {
+			if session.NumStreams() == 0 && muxIdleLongEnough(counter, activity, &idleSince, m.idleTimeout) && m.idleRetire() {
 				retired = true
 				return
 			}

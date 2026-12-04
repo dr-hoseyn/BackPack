@@ -5,6 +5,21 @@ import (
 	"time"
 )
 
+func muxIdleLongEnough(slots, activity <-chan struct{}, idleSince *time.Time, timeout time.Duration) bool {
+	// Each relay publishes completion before returning its slot. Once
+	// there are no slots in use, the final completion is visible here.
+	if len(slots) != 0 {
+		return false
+	}
+	select {
+	case <-activity:
+		*idleSince = time.Now()
+		return false
+	default:
+		return time.Since(*idleSince) >= timeout
+	}
+}
+
 // Do not recycle warm TCP capacity during ongoing transfers: that reserve is
 // what keeps fresh users away from a busy connection's loss-recovery queue.
 // Idle-session timers share this sampler, so no goroutine or per-byte clock

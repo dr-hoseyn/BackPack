@@ -13,6 +13,28 @@ import (
 	"github.com/xtaci/smux"
 )
 
+func TestMuxIdleRetirementStartsAfterTheLastRelayReturnsItsSlot(t *testing.T) {
+	const timeout = time.Minute
+	idleSince := time.Now().Add(-2 * timeout)
+	slots, activity := make(chan struct{}, 1), make(chan struct{}, 1)
+	slots <- struct{}{}
+	// A relay publishes completion before returning its slot. The idle
+	// tick can run while the worker is still between those two operations.
+	activity <- struct{}{}
+	if muxIdleLongEnough(slots, activity, &idleSince, timeout) {
+		t.Fatal("carrier was eligible while the final relay still occupied its slot")
+	}
+	if len(activity) != 1 {
+		t.Fatal("idle check consumed the final completion before the relay returned its slot")
+	}
+
+	<-slots
+	returned := time.Now()
+	if muxIdleLongEnough(slots, activity, &idleSince, timeout) || idleSince.Before(returned) {
+		t.Fatal("carrier did not get a full idle interval after the last slot returned")
+	}
+}
+
 func TestMuxIdleRetirementNeverClosesAnOpenStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
