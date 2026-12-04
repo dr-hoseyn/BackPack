@@ -306,18 +306,19 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		startedAt := time.Now()
+		// Record the actual handshake start after waiting for an upgrade slot.
+		*started = time.Now()
 		if cfg.Mode == config.WSSMUX {
 			// Check after acquiring an upgrade slot. A failure from another
 			// dial may have opened this circuit while we waited.
-			probe, admitErr := c.dataRoutes.begin(addr, startedAt, retryOf)
+			probe, admitErr := c.dataRoutes.begin(addr, *started, retryOf)
 			if admitErr != nil {
+				// A route skipped at the local gate never used an attempt.
+				*started = time.Time{}
 				return nil, admitErr
 			}
-			defer func() { c.dataRoutes.finish(addr, startedAt, retryOf, probe, err) }()
+			defer func() { c.dataRoutes.finish(addr, *started, retryOf, probe, err) }()
 		}
-		// Only admitted handshakes consume an attempt.
-		*started = startedAt
 		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 2*1024*1024, 2*1024*1024, cfg.MSS, cfg.WSS, options)
 	}
 	dial := func(ctx context.Context, addr string, attempts int, budget func() time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (*websocket.Conn, error) {
