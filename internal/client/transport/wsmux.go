@@ -32,6 +32,7 @@ type WsMuxTransport struct {
 	sessions         muxPoolSessions
 	poolLost         chan struct{}
 	poolReady        chan struct{}
+	poolDialFailed   chan struct{}
 	dataRoutes       wsMuxDataRoutes
 	tracePort        int
 	confirmAdmission bool
@@ -83,8 +84,10 @@ func NewWSMuxClient(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.
 
 	if cfg.Mode == config.WSSMUX {
 		client.poolReady = make(chan struct{}, 1)
+		client.poolDialFailed = make(chan struct{}, 1)
 		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
 		client.confirmAdmission = os.Getenv("BP_WSSMUX_CONFIRM_ADMISSION") == "1"
+		client.poolDialReleased = make(chan struct{}, 1)
 		if port, err := strconv.ParseUint(os.Getenv("BP_WSSMUX_TRACE_BACKEND_PORT"), 10, 16); err == nil {
 			client.tracePort = int(port)
 		}
@@ -110,6 +113,7 @@ func (c *WsMuxTransport) restartWithCheck(canRestart func() bool) {
 		drain(c.poolLost)
 		if c.poolReady != nil {
 			drain(c.poolReady)
+			drain(c.poolDialFailed)
 		}
 		c.dataRoutes.reset()
 	}, c.Start)
@@ -224,7 +228,12 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		p.startReservedDial = c.startPoolDial
+		p.dialSlotReleased = c.poolDialReleased
+		p.dialFailed = c.poolDialFailed
+		endpoints := c.config.Endpoints.All()
 		p.canDial = c.dataDialGate()
+		p.routeRetryAt = func(now time.Time) time.Time { return c.dataRoutes.nextEligible(endpoints, now) }
 		p.dataStats = func(idle int) *metrics.WSMuxDataStats {
 			return &metrics.WSMuxDataStats{
 				Pending: int(atomic.LoadInt32(&c.dialingConnections)), Idle: idle,
@@ -256,12 +265,36 @@ func (c *WsMuxTransport) dataDialGate() func() bool {
 	return func() bool { return c.dataRoutes.anyAvailable(endpoints, time.Now()) }
 }
 
+func (c *WsMuxTransport) startPoolDial(target int) bool {
+	finish, ok := c.beginPoolDial(min(target, c.poolLimit()), c.maxPendingDials())
+	if !ok {
+		return false
+	}
+	if !c.state.tryGo(func() { c.dialTunnelWithSlot(finish) }) {
+		finish()
+		return false
+	}
+	return true
+}
+
 func (c *WsMuxTransport) tunnelDialer() {
 	finishDial, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
-	if !ok {
-		return
+	if ok {
+		c.dialTunnelWithSlot(finishDial)
 	}
-	defer finishDial()
+}
+
+func (c *WsMuxTransport) dialTunnelWithSlot(finishDial func()) {
+	ready := func() {
+		finishDial()
+		finishDial = nil
+	}
+	defer func() {
+		if finishDial != nil {
+			ready()
+			c.notifyFailedTunnelDial()
+		}
+	}()
 
 	c.logger.Debugf("initiating new %s tunnel connection to address %s", c.config.Mode, c.config.RemoteAddr)
 
@@ -278,7 +311,14 @@ func (c *WsMuxTransport) tunnelDialer() {
 
 	defer c.state.Own(tunnelWSConn)()
 
-	c.handleSession(tunnelWSConn, mux, finishDial)
+	c.handleSession(tunnelWSConn, mux, ready)
+}
+
+func (c *WsMuxTransport) notifyFailedTunnelDial() {
+	select {
+	case c.poolDialFailed <- struct{}{}:
+	default:
+	}
 }
 
 // Limit concurrent TLS upgrades when a lost pool has a large target.

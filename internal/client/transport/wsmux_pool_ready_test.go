@@ -49,16 +49,19 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 			cfg := smux.DefaultConfig()
 			client := NewWSMuxClient(ctx, &WsMuxConfig{
 				Endpoints: network.NewEndpoints(peer.Listener.Addr().String()), Token: token,
-				Mode: config.WSSMUX, DialTimeOut: time.Second, ConnPoolSize: 1,
+				Mode: config.WSSMUX, DialTimeOut: time.Second, ConnPoolSize: 1, MaxSessions: 2,
 				MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
 			}, silentLogger())
 			if !tt.valid {
 				client.smuxConfig.MaxStreamBuffer = cfg.MaxReceiveBuffer + 1
 			}
+			if !client.startPoolDial(client.config.ConnPoolSize) {
+				t.Fatal("warm-up did not reserve the first pool dial")
+			}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				client.tunnelDialer()
+				client.state.Wait()
 			}()
 			select {
 			case <-upgraded:
@@ -74,6 +77,9 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 				_, tracked, _, _ := client.sessions.snapshot()
 				if open, pending := atomic.LoadInt32(&client.poolConnections), atomic.LoadInt32(&client.dialingConnections); open != 1 || pending != 0 || tracked != 1 {
 					t.Fatalf("readiness reported with %d open, %d pending, %d tracked carriers", open, pending, tracked)
+				}
+				if client.startPoolDial(client.config.ConnPoolSize) {
+					t.Fatal("warm-up reserved a dial beyond its target")
 				}
 				cancel()
 			}
@@ -91,6 +97,16 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 			case <-client.poolLost:
 				t.Fatal("failed setup or cancellation requested an early pool repair")
 			default:
+			}
+			select {
+			case <-client.poolDialFailed:
+				if tt.valid {
+					t.Fatal("a promoted carrier reported a failed dial")
+				}
+			default:
+				if !tt.valid {
+					t.Fatal("setup failure did not wake the warm-up repair")
+				}
 			}
 			if open, pending := atomic.LoadInt32(&client.poolConnections), atomic.LoadInt32(&client.dialingConnections); open != 0 || pending != 0 {
 				t.Fatalf("retired dial left %d open and %d pending carriers", open, pending)

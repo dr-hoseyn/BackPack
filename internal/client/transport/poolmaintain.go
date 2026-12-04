@@ -71,6 +71,8 @@ type poolSizer struct {
 	// dial starts one new pool connection. It is expected to return when that
 	// connection ends, so the loop starts it on its own goroutine.
 	dial func()
+	// startReservedDial reports whether a dial reserved capacity and started.
+	startReservedDial func(target int) bool
 	// spawn registers workers with their generation; nil is useful to callers
 	// that run the sizing policy on its own.
 	spawn      func(func())
@@ -78,21 +80,28 @@ type poolSizer struct {
 	maxSize    int
 	maxPending int
 	// sessionLost optionally wakes repair before the next sizing tick.
-	sessionLost  <-chan struct{}
-	sessionReady <-chan struct{}
+	sessionLost      <-chan struct{}
+	sessionReady     <-chan struct{}
+	dialSlotReleased <-chan struct{}
+	dialFailed       <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
-	sessions   *muxPoolSessions
-	dataStats  func(idle int) *metrics.WSMuxDataStats
-	adaptiveWS bool
-	canDial    func() bool
+	sessions     *muxPoolSessions
+	dataStats    func(idle int) *metrics.WSMuxDataStats
+	adaptiveWS   bool
+	canDial      func() bool
+	routeRetryAt func(time.Time) time.Time
 }
 
-func (p poolSizer) launch() {
+func (p poolSizer) launch(target int) bool {
+	if p.startReservedDial != nil {
+		return p.startReservedDial(target)
+	}
 	if p.spawn != nil {
 		p.spawn(p.dial)
 	} else {
 		go p.dial()
 	}
+	return true
 }
 
 func (p poolSizer) repair(target int) bool {
@@ -103,10 +112,14 @@ func (p poolSizer) repair(target int) bool {
 	if p.maxPending > 0 {
 		missing = min(missing, p.maxPending-int(atomic.LoadInt32(p.pending)))
 	}
+	launched := false
 	for i := 0; i < missing && p.ctx.Err() == nil; i++ {
-		p.launch()
+		if !p.launch(target) {
+			break
+		}
+		launched = true
 	}
-	return missing > 0
+	return launched
 }
 
 // maintain reacts once a second. Growing by one every ten seconds took minutes
@@ -123,7 +136,9 @@ func (p poolSizer) maintain() {
 		initial = min(initial, p.maxPending)
 	}
 	for i := 0; i < initial; i++ { // initial pool filling
-		p.launch()
+		if !p.launch(p.size) {
+			break
+		}
 	}
 
 	// The factors. a and b decide when the pool is too small, x and y when it
@@ -150,7 +165,42 @@ func (p poolSizer) maintain() {
 	load.mbps() // establish a baseline before the first sizing decision
 	lastSample := time.Now()
 	repairedEarly := false
+	repairPending := false
 	warming := p.sessionReady != nil
+
+	var routeTimer *time.Timer
+	var routeReady <-chan time.Time
+	stopRouteRetry := func() {
+		if routeTimer != nil {
+			routeTimer.Stop()
+			routeReady = nil
+		}
+	}
+	defer stopRouteRetry()
+	repairOrWaitForRoute := func(target int) bool {
+		if p.repair(target) {
+			stopRouteRetry()
+			return true
+		}
+		if p.routeRetryAt == nil || p.pending == nil || poolOccupancy(p.pending, p.open) >= target {
+			stopRouteRetry()
+			return false
+		}
+		now := time.Now()
+		retryAt := p.routeRetryAt(now)
+		if !retryAt.After(now) {
+			stopRouteRetry()
+			// A route can reopen between the gate check and the retry lookup.
+			return retryAt.Equal(now) && p.repair(target)
+		}
+		if routeTimer == nil {
+			routeTimer = time.NewTimer(retryAt.Sub(now))
+		} else {
+			routeTimer.Reset(retryAt.Sub(now))
+		}
+		routeReady = routeTimer.C
+		return false
+	}
 
 	for {
 		select {
@@ -166,18 +216,23 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionLost:
 			warming = false
-			// A peer that immediately closes each new session must not
-			// trigger an unbounded reconnect loop. Allow one early repair
-			// between sizing ticks.
-			if !repairedEarly {
-				target := p.size
-				if p.adaptiveWS {
-					target = newPoolSize
-				}
-				repairedEarly = p.repair(target)
+			repairPending = !repairedEarly
+
+		case <-p.dialSlotReleased:
+			// A pending repair can proceed even when the dial failed.
+
+		case <-p.dialFailed:
+			// Warm-up can stall below the floor without losing a carrier.
+			if warming && int(atomic.LoadInt32(p.open)) < p.size {
+				repairPending = !repairedEarly
 			}
 
+		case <-routeReady:
+			routeReady = nil
+			repairPending = !repairedEarly
+
 		case <-ticker.C:
+			stopRouteRetry()
 			repairedEarly = false
 			// Count the time between actual samples. The ticker can deliver
 			// an older timestamp after a scheduler or pool-loop delay.
@@ -256,7 +311,7 @@ func (p poolSizer) maintain() {
 					newPoolSize, next, openAvg, taken, mbps)
 				if p.pending == nil {
 					for i := newPoolSize; i < next; i++ {
-						p.launch()
+						p.launch(next)
 					}
 				}
 				newPoolSize = next
@@ -283,7 +338,11 @@ func (p poolSizer) maintain() {
 			}
 			// Repairs and growth use one reconciler, so a growth decision does
 			// not launch the same missing connections twice.
-			p.repair(newPoolSize)
+			launched := repairOrWaitForRoute(newPoolSize)
+			// A tick can find every dial slot occupied or every route
+			// blocked. Keep the repair pending if a slot wakeup can help.
+			repairPending = !launched && p.dialSlotReleased != nil &&
+				int(atomic.LoadInt32(p.open)) < newPoolSize
 			var data *metrics.WSMuxDataStats
 			if p.dataStats != nil {
 				data = p.dataStats(tracked - active)
@@ -291,6 +350,17 @@ func (p poolSizer) maintain() {
 			reporter.Report(metrics.PoolStats{
 				Live: openAvg, Target: newPoolSize, Configured: p.size, Mbps: mbps,
 			}, data)
+			continue
+		}
+		// Keep an early repair pending while routes or pending slots block
+		// it. Once a batch launches, the next tick owns further repairs.
+		if repairPending && !repairedEarly {
+			target := p.size
+			if p.adaptiveWS {
+				target = newPoolSize
+			}
+			repairedEarly = repairOrWaitForRoute(target)
+			repairPending = !repairedEarly
 		}
 	}
 }
