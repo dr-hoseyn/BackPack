@@ -216,7 +216,7 @@ func (c *WsMuxTransport) poolMaintainer() {
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
 		endpoints := c.config.Endpoints.All()
-		p.canDial = func() bool { return c.dataRoutes.anyAvailable(endpoints, time.Now()) }
+		p.canDial = c.dataDialGate()
 		p.routeRetryAt = func(now time.Time) time.Time { return c.dataRoutes.nextEligible(endpoints, now) }
 		p.reportData = func(idle int) {
 			metrics.ReportWSMuxData(metrics.WSMuxDataStats{
@@ -237,6 +237,11 @@ func (c *WsMuxTransport) control() controlLoop {
 		loop.asked = c.wssMuxCapacityRequests(loop.ctx)
 	}
 	return loop
+}
+
+func (c *WsMuxTransport) dataDialGate() func() bool {
+	endpoints := c.config.Endpoints.All()
+	return func() bool { return c.dataRoutes.anyAvailable(endpoints, time.Now()) }
 }
 
 func (c *WsMuxTransport) tunnelDialer() {
