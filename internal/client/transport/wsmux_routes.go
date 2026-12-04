@@ -58,9 +58,9 @@ func (r *wsMuxDataRoutes) anyAvailable(endpoints []string, now time.Time) bool {
 	return false
 }
 
-// nextEligible returns the earliest known end of a route cooldown and a wake
-// for the capacity waiter. A running probe has no known completion time.
-func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) (time.Time, <-chan struct{}) {
+// nextEligible returns the earliest known end of a route cooldown.
+// A running probe has no known completion time.
+func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var earliest time.Time
@@ -74,28 +74,36 @@ func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) (time.
 			at = state.fullUntil
 		}
 		if !at.After(now) {
-			return now, nil
+			return now
 		}
 		if earliest.IsZero() || at.Before(earliest) {
 			earliest = at
 		}
 	}
-	if r.changed == nil {
-		r.changed = make(chan struct{}, 1)
-	}
-	return earliest, r.changed
+	return earliest
 }
 
 func (r *wsMuxDataRoutes) waitAvailable(ctx context.Context, endpoints []string) bool {
 	deadline, bounded := ctx.Deadline()
+	var changed <-chan struct{}
 	for ctx.Err() == nil {
 		now := time.Now()
 		if bounded && !now.Before(deadline) {
 			return false
 		}
-		retryAt, changed := r.nextEligible(endpoints, now)
+		retryAt := r.nextEligible(endpoints, now)
 		if retryAt.Equal(now) {
 			return ctx.Err() == nil && (!bounded || time.Now().Before(deadline))
+		}
+		if changed == nil {
+			r.mu.Lock()
+			if r.changed == nil {
+				r.changed = make(chan struct{}, 1)
+			}
+			changed = r.changed
+			r.mu.Unlock()
+			// A route may have changed before we subscribed.
+			continue
 		}
 		var timer *time.Timer
 		var retry <-chan time.Time
