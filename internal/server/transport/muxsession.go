@@ -410,15 +410,15 @@ func (m muxSession) run(session *smux.Session) {
 				// limit would fill up permanently.
 				defer m.limits.release()
 				var relay net.Conn = stream
-				var tracked *wssMuxBulkStream
-				if bulkStreams != nil {
-					tracked = &wssMuxBulkStream{Stream: stream, active: bulkStreams}
-					relay = tracked
-				}
 				if _, udp := network.SplitUDPTarget(incomingConn.remoteAddr); m.udpWriteTimeout > 0 && udp {
 					// Incoming datagrams can keep the flow active while
 					// the peer's stream receive window remains full.
 					relay = network.WithDatagramWriteTimeout(relay, m.udpWriteTimeout)
+				}
+				var tracked *wssMuxBulkStream
+				if bulkStreams != nil {
+					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams}
+					relay = tracked
 				}
 				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
