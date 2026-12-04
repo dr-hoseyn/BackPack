@@ -4,9 +4,37 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+// NormalizeEndpoints prepares the fallback addresses and checks that every
+// WSSMux route override belongs to one of the configured endpoints.
+func (c *ClientConfig) NormalizeEndpoints() error {
+	backups := c.FallbackAddrs
+	if len(backups) > 0 {
+		clean, err := NormalizeFallbackAddrs(c.RemoteAddr, backups)
+		if err != nil {
+			return fmt.Errorf("[client] fallback_addrs: %w", err)
+		}
+		backups = clean
+	}
+	for addr, route := range c.WSSMuxRoutes {
+		if addr != c.RemoteAddr && !slices.Contains(backups, addr) {
+			return fmt.Errorf("client wssmux_routes endpoint %q must match remote_addr or a normalized fallback_addrs entry", addr)
+		}
+		if route.EdgeIP != "" && net.ParseIP(route.EdgeIP) == nil {
+			return fmt.Errorf("client wssmux_routes endpoint %q requires a literal edge_ip", addr)
+		}
+		if route.ServerName != "" && net.ParseIP(route.ServerName) == nil &&
+			strings.ContainsAny(route.ServerName, ":/[]@?# \t\r\n") {
+			return fmt.Errorf("client wssmux_routes endpoint %q requires a TLS hostname or IP", addr)
+		}
+	}
+	c.FallbackAddrs = backups
+	return nil
+}
 
 // NormalizeFallbackAddrs accepts hosts, IPv4 and bracketed or bare IPv6,
 // inherits the primary port, and removes duplicates including the primary.

@@ -89,6 +89,9 @@ func prepareEditResources(name string, body []byte) error {
 	if _, err := toml.Decode(string(body), &cfg); err != nil {
 		return err
 	}
+	if err := cfg.ValidateWSMuxSessionLimits(); err != nil {
+		return err
+	}
 	if err := network.ValidateWSMuxSessionSettings(&cfg); err != nil {
 		return err
 	}
