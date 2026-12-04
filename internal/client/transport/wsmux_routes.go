@@ -57,6 +57,31 @@ func (r *wsMuxDataRoutes) anyAvailable(endpoints []string, now time.Time) bool {
 	return false
 }
 
+// nextEligible returns the earliest known end of a route cooldown. A route
+// with a running probe already has a dial pending, with no known completion.
+func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var earliest time.Time
+	for _, addr := range endpoints {
+		state := r.routes[addr]
+		if state.probe {
+			continue
+		}
+		at := state.retryAt
+		if state.fullUntil.After(at) {
+			at = state.fullUntil
+		}
+		if !at.After(now) {
+			return now
+		}
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	return earliest
+}
+
 func (r *wsMuxDataRoutes) blockedReason(endpoints []string, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

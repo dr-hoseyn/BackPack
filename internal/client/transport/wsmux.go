@@ -237,13 +237,7 @@ func (c *WsMuxTransport) control() controlLoop {
 	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, c.Restart)
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
-		canDial := c.dataDialGate()
-		loop.asked = func() {
-			atomic.AddInt32(&c.loadConnections, 1)
-			if canDial() {
-				c.state.Go(c.tunnelDialer)
-			}
-		}
+		loop.asked = c.wssMuxCapacityRequests(loop.ctx)
 	}
 	return loop
 }
