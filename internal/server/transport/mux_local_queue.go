@@ -262,11 +262,14 @@ func (q *muxLocalQueue) notifyBalanced() {
 				choice = muxCarrierChoice{}
 			}
 		}
+		// A quiet interactive reserve already won its class. Ordinary
+		// traffic can still have multiple eligible carriers in its class.
+		usingReserve := interactive && choice.waiter != nil
 		if choice.waiter == nil {
 			choice = chooseReadyCarrier(candidates, nil)
-			if q.rankRTT {
-				choice = preferLowerRTT(candidates, choice, time.Now(), interactive)
-			}
+		}
+		if q.rankRTT && !usingReserve {
+			choice = preferLowerRTT(candidates, choice, time.Now(), interactive)
 		}
 		next := choice.waiter
 		clear(candidates)
