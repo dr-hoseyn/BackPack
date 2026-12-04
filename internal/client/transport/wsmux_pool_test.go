@@ -230,6 +230,57 @@ func TestWSSMuxFailedDialFreesASlotForPendingFloorRepair(t *testing.T) {
 	})
 }
 
+func TestWSSMuxEmptyWarmupRetriesWhenARouteReopens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const addr = "data"
+		endpoints := []string{addr}
+		var routes wsMuxDataRoutes
+		client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1}, silentLogger())
+		var taken int32
+		dials := make(chan func(), 2)
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 1, maxSize: 1, maxPending: 1, mux: true,
+			open: &client.poolConnections, pending: &client.dialingConnections, taken: &taken,
+			sessionReady: client.poolReady, dialSlotReleased: client.poolDialReleased,
+			canDial:      func() bool { return routes.anyAvailable(endpoints, time.Now()) },
+			routeRetryAt: func(now time.Time) time.Time { return routes.nextEligible(endpoints, now) },
+			spawn:        func(fn func()) { fn() },
+			dial: func() {
+				if finish, ok := client.beginPoolDial(1, 1); ok {
+					dials <- finish
+				}
+			},
+		}.maintain()
+		synctest.Wait()
+		first := <-dials
+
+		cooldown := 400 * time.Millisecond
+		routes.mu.Lock()
+		routes.routes = map[string]wsMuxDataRoute{addr: {retryAt: time.Now().Add(cooldown)}}
+		routes.mu.Unlock()
+		first()
+		synctest.Wait()
+		time.Sleep(cooldown - time.Millisecond)
+		synctest.Wait()
+		if len(dials) != 0 {
+			t.Fatal("warm-up retried while the route was still cooling down")
+		}
+
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if len(dials) != 1 {
+			t.Fatal("empty warm-up waited for the sizing tick after the route reopened")
+		}
+		(<-dials)()
+		synctest.Wait()
+		if len(dials) != 0 {
+			t.Fatal("another failed dial triggered a second retry before the sizing tick")
+		}
+	})
+}
+
 func TestWSSMuxPendingRepairSurvivesASizingTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

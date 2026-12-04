@@ -206,6 +206,10 @@ func (p poolSizer) maintain() {
 
 		case <-p.dialSlotReleased:
 			// A pending repair can proceed even when the dial failed.
+			// An empty pool has no carrier loss to start its first repair.
+			if warming && atomic.LoadInt32(p.open) == 0 {
+				repairPending = !repairedEarly
+			}
 
 		case <-routeReady:
 			routeReady = nil
