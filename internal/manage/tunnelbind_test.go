@@ -2,8 +2,11 @@ package manage
 
 import (
 	"net"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/backpack/backpack/internal/testport"
 )
 
 // The control port takes an address as well as a port.
@@ -191,30 +194,33 @@ func TestTheCreateFormTakesAnAddressOnTheTunnelPort(t *testing.T) {
 	}
 
 	pinned := base
-	pinned.TunnelPort = "85.10.11.51:443"
+	port := strconv.Itoa(testport.Free(t))
+	pinned.TunnelPort = net.JoinHostPort("85.10.11.51", port)
 	s, err := specFromNew(pinned)
 	if err != nil {
 		t.Fatalf("a pinned tunnel port was refused by the create form: %v", err)
 	}
-	if s.BindAddr != "85.10.11.51:443" {
-		t.Errorf("BindAddr = %q, want 85.10.11.51:443", s.BindAddr)
+	if s.BindAddr != pinned.TunnelPort {
+		t.Errorf("BindAddr = %q, want %s", s.BindAddr, pinned.TunnelPort)
 	}
 
 	// The switch must not move an address the operator named.
 	pinned.IPv6 = true
-	if s, err = specFromNew(pinned); err != nil || s.BindAddr != "85.10.11.51:443" {
+	if s, err = specFromNew(pinned); err != nil || s.BindAddr != pinned.TunnelPort {
 		t.Errorf("with the IPv6 switch on, BindAddr = %q (err %v); a named address is not the wildcard", s.BindAddr, err)
 	}
 
 	// And the old shape is untouched.
 	plain := base
-	plain.TunnelPort = "443"
-	if s, err = specFromNew(plain); err != nil || s.BindAddr != "0.0.0.0:443" {
-		t.Errorf("a bare port gave BindAddr %q (err %v), want 0.0.0.0:443", s.BindAddr, err)
+	plain.TunnelPort = port
+	want4 := net.JoinHostPort("0.0.0.0", port)
+	if s, err = specFromNew(plain); err != nil || s.BindAddr != want4 {
+		t.Errorf("a bare port gave BindAddr %q (err %v), want %s", s.BindAddr, err, want4)
 	}
 	plain.IPv6 = true
-	if s, err = specFromNew(plain); err != nil || s.BindAddr != "[::]:443" {
-		t.Errorf("a bare port with IPv6 gave BindAddr %q (err %v), want [::]:443", s.BindAddr, err)
+	want6 := net.JoinHostPort("::", port)
+	if s, err = specFromNew(plain); err != nil || s.BindAddr != want6 {
+		t.Errorf("a bare port with IPv6 gave BindAddr %q (err %v), want %s", s.BindAddr, err, want6)
 	}
 }
 
