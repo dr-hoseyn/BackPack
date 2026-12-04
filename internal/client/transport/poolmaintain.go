@@ -151,7 +151,7 @@ func (p poolSizer) maintain() {
 	load.mbps() // establish a baseline before the first sizing decision
 	lastSample := time.Now()
 	repairedEarly := false
-	repairAfterLoss := false
+	repairPending := false
 	warming := p.sessionReady != nil
 
 	var routeTimer *time.Timer
@@ -202,19 +202,18 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionLost:
 			warming = false
-			repairAfterLoss = !repairedEarly
+			repairPending = !repairedEarly
 
 		case <-p.dialSlotReleased:
 			// A pending repair can proceed even when the dial failed.
 
 		case <-routeReady:
 			routeReady = nil
-			repairAfterLoss = !repairedEarly
+			repairPending = !repairedEarly
 
 		case <-ticker.C:
 			stopRouteRetry()
 			repairedEarly = false
-			repairAfterLoss = false
 			// Count the time between actual samples. The ticker can deliver
 			// an older timestamp after a scheduler or pool-loop delay.
 			now := time.Now()
@@ -319,21 +318,26 @@ func (p poolSizer) maintain() {
 			}
 			// Repairs and growth use one reconciler, so a growth decision does
 			// not launch the same missing connections twice.
-			repairOrWaitForRoute(newPoolSize)
+			launched := repairOrWaitForRoute(newPoolSize)
+			// A tick can find every dial slot occupied or every route
+			// blocked. Keep the repair pending if a slot wakeup can help.
+			repairPending = !launched && p.dialSlotReleased != nil &&
+				int(atomic.LoadInt32(p.open)) < newPoolSize
 			metrics.ReportPool(openAvg, newPoolSize, p.size, mbps)
 			if p.reportData != nil {
 				p.reportData(tracked - active)
 			}
+			continue
 		}
 		// Keep an early repair pending while routes or pending slots block
 		// it. Once a batch launches, the next tick owns further repairs.
-		if repairAfterLoss && !repairedEarly {
+		if repairPending && !repairedEarly {
 			target := p.size
 			if p.adaptiveWS {
 				target = newPoolSize
 			}
 			repairedEarly = repairOrWaitForRoute(target)
-			repairAfterLoss = !repairedEarly
+			repairPending = !repairedEarly
 		}
 	}
 }

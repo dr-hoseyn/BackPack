@@ -230,6 +230,43 @@ func TestWSSMuxFailedDialFreesASlotForPendingFloorRepair(t *testing.T) {
 	})
 }
 
+func TestWSSMuxPendingRepairSurvivesASizingTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		open := int32(1)
+		var pending, taken, attempts int32
+		lost, released := make(chan struct{}, 1), make(chan struct{}, 1)
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 2, maxSize: 2, maxPending: 1, mux: true,
+			open: &open, pending: &pending, taken: &taken, sessionLost: lost, dialSlotReleased: released,
+			spawn: func(fn func()) { fn() },
+			dial: func() {
+				atomic.AddInt32(&attempts, 1)
+				atomic.AddInt32(&pending, 1)
+			},
+		}.maintain()
+		synctest.Wait()
+		atomic.AddInt32(&open, -1)
+		lost <- struct{}{}
+		synctest.Wait()
+
+		// The outstanding dial still occupies the only pending slot when
+		// the sizing tick rechecks the empty pool.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&attempts); got != 1 {
+			t.Fatalf("the tick launched a dial without a free pending slot: %d attempts", got)
+		}
+		atomic.AddInt32(&pending, -1)
+		released <- struct{}{}
+		synctest.Wait()
+		if got := atomic.LoadInt32(&attempts); got != 2 {
+			t.Fatalf("repair did not resume when the slot opened after the tick: %d attempts", got)
+		}
+	})
+}
+
 func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 	upgrades := make(chan time.Time, 16)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
