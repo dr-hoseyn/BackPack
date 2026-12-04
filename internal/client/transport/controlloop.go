@@ -39,7 +39,7 @@ type controlLoop struct {
 	restart func()
 	// asked answers the server's request for one more pool connection; see
 	// lifecycle.serverAsked.
-	asked func()
+	asked func(receivedAt time.Time)
 	// echoBeats answers every heartbeat: the websocket servers listen for it.
 	echoBeats bool
 	// farewellFlush lets datagram senders put a queued goodbye on the wire
@@ -62,7 +62,7 @@ func (l *lifecycle) control(link controlwire.Link, keepAlive time.Duration, dial
 				restart()
 			}
 		},
-		asked: func() { l.serverAsked(dial) },
+		asked: func(time.Time) { l.serverAsked(dial) },
 	}
 }
 
@@ -79,7 +79,7 @@ func (c controlLoop) run() {
 	done := make(chan struct{})
 	defer close(done)
 
-	signals := make(chan byte, 16)
+	signals := make(chan receivedControlSignal, 16)
 	go c.read(signals, done)
 
 	for {
@@ -97,9 +97,9 @@ func (c controlLoop) run() {
 			return
 
 		case signal := <-signals:
-			switch signal {
+			switch signal.kind {
 			case utils.SG_Chan:
-				c.asked()
+				c.asked(signal.receivedAt)
 
 			case utils.SG_HB:
 				c.log.Debug("heartbeat signal received successfully")
@@ -124,12 +124,17 @@ func (c controlLoop) run() {
 				return
 
 			default:
-				c.log.Errorf("unexpected signal on the control channel: %v", signal)
+				c.log.Errorf("unexpected signal on the control channel: %v", signal.kind)
 				go c.restart()
 				return
 			}
 		}
 	}
+}
+
+type receivedControlSignal struct {
+	kind       byte
+	receivedAt time.Time
 }
 
 // read hands every signal the server sends to the loop, bounding each read by
@@ -140,7 +145,7 @@ func (c controlLoop) run() {
 // read on a dead tunnel would block forever and the client would never
 // reconnect. Over TCP the kernel ends the read eventually, eleven minutes later
 // on the shipped keepalive.
-func (c controlLoop) read(signals chan<- byte, done <-chan struct{}) {
+func (c controlLoop) read(signals chan<- receivedControlSignal, done <-chan struct{}) {
 	beats := newBeatClock(time.Now())
 	for {
 		timeout := c.idleTimeout
@@ -177,11 +182,12 @@ func (c controlLoop) read(signals chan<- byte, done <-chan struct{}) {
 			}
 			return
 		}
+		receivedAt := time.Now()
 		if signal == utils.SG_HB {
-			beats.beat(time.Now())
+			beats.beat(receivedAt)
 		}
 		select {
-		case signals <- signal:
+		case signals <- receivedControlSignal{kind: signal, receivedAt: receivedAt}:
 		case <-done:
 			return
 		}

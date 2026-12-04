@@ -77,14 +77,12 @@ func TcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 			}
 			stop()
 			if err != nil {
-				tcpConn.Close()
-				tcpConn = nil
 				err = fmt.Errorf("via %s: %w", proxy, err)
 			}
 		}
-		if err == nil && attemptCtx.Err() != nil {
+		err = dialContextError(attemptCtx, err)
+		if err != nil && tcpConn != nil {
 			tcpConn.Close()
-			err = attemptCtx.Err()
 		}
 		cancelAttempt()
 		if err == nil {
@@ -110,6 +108,20 @@ func TcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 	}
 
 	return nil, err
+}
+
+// A socket may return a close or timeout error before its context timer runs.
+// Preserve the setup outcome so callers can distinguish it from a route error.
+func dialContextError(ctx context.Context, err error) error {
+	if contextErr := ctx.Err(); contextErr != nil {
+		return contextErr
+	}
+	if err != nil {
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+	}
+	return err
 }
 
 // func attemptTcpDialer(ctx context.Context, address string, timeout time.Duration, keepAlive time.Duration, nodelay bool, SO_RCVBUF int, SO_SNDBUF int) (*net.TCPConn, error) {

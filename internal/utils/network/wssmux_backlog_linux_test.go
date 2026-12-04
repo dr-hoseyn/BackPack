@@ -336,7 +336,7 @@ func TestWSMuxBacklogAdaptsDuringFramedBulkWrites(t *testing.T) {
 
 	cfg := smux.DefaultConfig()
 	cfg.KeepAliveDisabled = true
-	session, err := NewWatchedWSMuxSession(WSMuxStream(sender), sender.NetConn(), cfg, smux.Client)
+	session, err := NewWatchedWSMuxSession(WSMuxStream(sender), sender.NetConn(), cfg, smux.Client, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

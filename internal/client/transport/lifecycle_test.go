@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -72,6 +73,33 @@ func TestAReconnectReplacesTheWholeGenerationAtOnce(t *testing.T) {
 			"would write to the socket the old one is closing")
 	}
 	cancel1()
+}
+
+func TestRestartClearsPoolDialWakeupsAfterJoiningOldWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var run lifecycle
+		run.firstGeneration(t.Context(), silentLogger(), usageSpec{})
+		defer func() { run.state.Stop(); run.state.Wait() }()
+		run.poolDialReleased = make(chan struct{}, 1)
+
+		old := run.state.Ctx()
+		release, reserved := run.beginPoolDial(1)
+		if !reserved {
+			t.Fatal("could not reserve the old generation's pool dial")
+		}
+		run.state.Go(func() {
+			<-old.Done()
+			release()
+		})
+
+		pendingWakeups := make(chan int, 1)
+		run.restart(nil, nil, func() {
+			pendingWakeups <- len(run.poolDialReleased)
+		})
+		if got := <-pendingWakeups; got != 0 {
+			t.Fatalf("new generation started with %d old dial wakeups", got)
+		}
+	})
 }
 
 // Readers and the reconnect run at the same time by construction. Under -race
