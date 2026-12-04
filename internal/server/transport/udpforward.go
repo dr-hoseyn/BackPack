@@ -269,6 +269,7 @@ type udpFlow struct {
 	once sync.Once
 
 	queueMu      sync.Mutex
+	cancelPacing context.CancelFunc // protected by queueMu
 	readMu       sync.Mutex
 	writeMu      sync.Mutex
 	pendingFrame []byte
@@ -451,12 +452,29 @@ func (f *udpFlow) send(payload []byte) error {
 	return err
 }
 
+// Idle expiration closes the flow directly, including any wait in its limiter.
+func (f *udpFlow) bindPacingCancel(cancel context.CancelFunc) {
+	f.queueMu.Lock()
+	defer f.queueMu.Unlock()
+	select {
+	case <-f.done:
+		cancel()
+	default:
+		f.cancelPacing = cancel
+	}
+}
+
 func (f *udpFlow) Close() error {
 	f.once.Do(func() {
 		f.queueMu.Lock()
 		f.lastSeen.Store(udpFlowClosing)
 		close(f.done)
+		cancelPacing := f.cancelPacing
+		f.cancelPacing = nil
 		f.queueMu.Unlock()
+		if cancelPacing != nil {
+			cancelPacing()
+		}
 		f.readMu.Lock()
 		network.PutDatagramBuffer(f.pendingFrame)
 		f.pendingFrame = nil

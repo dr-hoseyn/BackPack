@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"sync"
 	"testing"
@@ -9,7 +10,59 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/utils/network"
+	"golang.org/x/time/rate"
 )
+
+func TestWSSMuxUDPIdleCloseCancelsBandwidthWait(t *testing.T) {
+	for _, direction := range []string{"read", "write"} {
+		t.Run(direction, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fw := &udpForwarder{logger: quietLogger(), batchReads: true, flows: make(map[netip.AddrPort]*udpFlow)}
+				flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5000"))
+				fw.flows[flow.key] = flow
+				bucket := rate.NewLimiter(0.01, 16)
+				bucket.AllowN(time.Now(), bucket.Burst())
+				conn := (&limiter{bucket: bucket}).wrap(t.Context(), flow)
+				defer conn.Close()
+				type result struct {
+					n   int
+					err error
+				}
+				done := make(chan result, 1)
+				if direction == "read" {
+					flow.deliver([]byte("ping"))
+					go func() {
+						n, err := conn.Read(make([]byte, 16))
+						done <- result{n, err}
+					}()
+				} else {
+					go func() {
+						n, err := conn.Write([]byte{0, 4, 'p', 'o', 'n', 'g'})
+						done <- result{n, err}
+					}()
+				}
+				synctest.Wait()
+				if tokens := bucket.Tokens(); tokens >= 0 {
+					t.Fatalf("%s is not waiting for bandwidth: %g tokens", direction, tokens)
+				}
+				time.Sleep(udpIdleTimeout + time.Second)
+				flow.closeIfIdle(time.Now())
+				synctest.Wait()
+				select {
+				case got := <-done:
+					if got.n != 0 || !errors.Is(got.err, context.Canceled) {
+						t.Fatalf("expired flow %s returned %d bytes, %v", direction, got.n, got.err)
+					}
+				default:
+					t.Fatalf("idle cleanup left a %s waiting on the bandwidth limiter", direction)
+				}
+				if tokens := bucket.Tokens(); tokens < 0 {
+					t.Fatalf("canceled %s kept its bandwidth reservation: %g tokens", direction, tokens)
+				}
+			})
+		})
+	}
+}
 
 func TestUDPReaperKeepsAFlowThatBecameActiveDuringTheSweep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
