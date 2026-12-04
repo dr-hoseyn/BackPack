@@ -81,6 +81,7 @@ type poolSizer struct {
 	sessionLost      <-chan struct{}
 	sessionReady     <-chan struct{}
 	dialSlotReleased <-chan struct{}
+	dialFailed       <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
 	sessions     *muxPoolSessions
 	reportData   func(idle int)
@@ -206,8 +207,10 @@ func (p poolSizer) maintain() {
 
 		case <-p.dialSlotReleased:
 			// A pending repair can proceed even when the dial failed.
-			// An empty pool has no carrier loss to start its first repair.
-			if warming && atomic.LoadInt32(p.open) == 0 {
+
+		case <-p.dialFailed:
+			// Warm-up can stall below the floor without losing a carrier.
+			if warming && int(atomic.LoadInt32(p.open)) < p.size {
 				repairPending = !repairedEarly
 			}
 

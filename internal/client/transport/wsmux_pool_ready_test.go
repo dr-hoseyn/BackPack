@@ -92,6 +92,16 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 				t.Fatal("failed setup or cancellation requested an early pool repair")
 			default:
 			}
+			select {
+			case <-client.poolDialFailed:
+				if tt.valid {
+					t.Fatal("a promoted carrier reported a failed dial")
+				}
+			default:
+				if !tt.valid {
+					t.Fatal("setup failure did not wake the warm-up repair")
+				}
+			}
 			if open, pending := atomic.LoadInt32(&client.poolConnections), atomic.LoadInt32(&client.dialingConnections); open != 0 || pending != 0 {
 				t.Fatalf("retired dial left %d open and %d pending carriers", open, pending)
 			}
