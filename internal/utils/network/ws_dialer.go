@@ -103,13 +103,7 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 		// Detach and join the cancellation callback before handing ownership
 		// to the transport or cancelling this setup-only context.
 		stopWatching()
-		if err := ctx.Err(); err != nil {
-			resultErr = err
-		} else if resultErr != nil {
-			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-				resultErr = context.DeadlineExceeded
-			}
-		}
+		resultErr = dialContextError(ctx, resultErr)
 		if resultErr != nil {
 			if owned != nil {
 				owned.Close()
