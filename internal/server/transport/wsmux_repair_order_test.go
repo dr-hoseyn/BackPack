@@ -62,6 +62,8 @@ func testWSSMuxRepairAfterAdmission(t *testing.T, replaceOwner bool) {
 	owner, cancelOwner := context.WithCancel(g.ctx)
 	defer cancelOwner()
 	worker := server.session(g, owner)
+	requests := make(chan struct{}, 2)
+	worker.reqNewConn = requests
 	worker.admissionReleased = released
 	local, user := net.Pipe()
 	defer user.Close()
@@ -83,7 +85,7 @@ func testWSSMuxRepairAfterAdmission(t *testing.T, replaceOwner bool) {
 		t.Fatal("the failed carrier did not start closing")
 	}
 	select {
-	case <-g.reqNewConnChan:
+	case <-requests:
 		t.Fatal("replacement requested while the old carrier still holds admission")
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -93,7 +95,7 @@ func testWSSMuxRepairAfterAdmission(t *testing.T, replaceOwner bool) {
 	finishClose()
 	if !replaceOwner {
 		select {
-		case <-g.reqNewConnChan:
+		case <-requests:
 			select {
 			case <-released:
 			default:
@@ -108,7 +110,7 @@ func testWSSMuxRepairAfterAdmission(t *testing.T, replaceOwner bool) {
 	case <-ctx.Done():
 		t.Fatal("failed worker did not exit")
 	}
-	if len(g.reqNewConnChan) != 0 {
+	if len(requests) != 0 {
 		t.Fatal("failed worker sent an extra repair")
 	}
 	select {

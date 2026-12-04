@@ -472,12 +472,11 @@ func (m muxSession) requestReplacementAfterAdmission(owner context.Context) {
 }
 
 func (m muxSession) requestReplacement() {
-	if m.reqNewConn == nil {
-		return
-	}
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:
-		m.log.Warn("request new connection channel is full")
+		if m.reqNewConn != nil {
+			m.log.Warn("request new connection channel is full")
+		}
 	}
 }
