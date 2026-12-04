@@ -228,12 +228,12 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 	var carrierRepairs chan struct{}
-	if s.config.Mode == config.WSSMUX {
-		carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
-	}
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
+			if s.config.Mode == config.WSSMUX {
+				carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
+			}
 			g.carrierRepairs = carrierRepairs
 			s.controlChannel.Set(conn)
 			// See metrics.Snapshot.Connected: the watchdog asks the engine, not
