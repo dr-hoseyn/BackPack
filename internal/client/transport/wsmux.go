@@ -419,11 +419,10 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 	order := cfg.Endpoints.InPreferenceOrder()
 	offset := 0
 	spread := cfg.Endpoints.Spread()
-	rotateAvailable := cfg.Mode == config.WSSMUX && spread && !firstAvailable && len(order) > 2
+	rotateAvailable := cfg.Mode == config.WSSMUX && spread && len(order) > 2
 	if rotateAvailable {
-		// Split the unavailable route's share across eligible siblings.
-		// Including unavailable addresses in the rotation biases the next
-		// healthy address whenever a dial skips an unavailable one.
+		// Share fallback traffic across eligible siblings whether the
+		// first route was already cooling down or fails during this dial.
 		order = c.dataRoutes.availableFallbacks(order, first, time.Now())
 		if len(order) > 1 {
 			offset = int((c.dataRoutes.fallbackCursor.Add(1) - 1) % uint64(len(order)))

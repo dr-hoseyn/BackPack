@@ -196,6 +196,65 @@ func TestWSMuxRouteCooldownExpiresAndIgnoresAnOlderFailure(t *testing.T) {
 	}
 }
 
+func TestWSSMuxSpreadRotatesFallbacksAfterDialFailure(t *testing.T) {
+	const token = "spread-after-data-failure-test"
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			conn.Close()
+		}
+	})
+	failed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer failed.Close()
+	first := failed.Listener.Addr().String()
+	backups := make([]string, 4)
+	for i := range backups {
+		peer := httptest.NewTLSServer(handler)
+		t.Cleanup(peer.Close)
+		backups[i] = peer.Listener.Addr().String()
+	}
+	endpoints := network.NewEndpoints(first, backups...)
+	endpoints.SetSpread(true)
+	client := &WsMuxTransport{config: &WsMuxConfig{
+		Endpoints: endpoints, Token: token, Mode: config.WSSMUX, DialTimeOut: 3 * time.Second,
+	}}
+	client.logger = silentLogger()
+
+	counts := make(map[string]int)
+	for cycle := range backups {
+		// Expire the original route's cooldown before its next turn so each
+		// cycle exercises an eligible first route that fails during the dial.
+		if cycle > 0 {
+			expireWSMuxRetry(&client.dataRoutes, first)
+		}
+		for range endpoints.Len() {
+			conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts[conn.RemoteAddr().String()]++
+			conn.Close()
+		}
+	}
+	for _, addr := range backups {
+		if got, want := counts[addr], endpoints.Len(); got != want {
+			t.Fatalf("backup %s carried %d dials, want %d across all backups; counts = %v", addr, got, want, counts)
+		}
+	}
+	if endpoints.Current() != first {
+		t.Fatal("data fallback moved the control preference")
+	}
+}
+
 func TestWSSMuxFallsBackWithinOneBudgetAfterTwoStalledHandshakes(t *testing.T) {
 	// TCP connects on the first two routes, but neither answers the TLS ClientHello.
 	primary, err := net.Listen("tcp4", "127.0.0.1:0")
