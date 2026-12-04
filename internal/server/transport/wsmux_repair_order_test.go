@@ -36,6 +36,20 @@ func TestWSSMuxRequestsRepairAfterTheAdmissionSlotIsFree(t *testing.T) {
 }
 
 func TestWSSMuxReplacementRecoversDemandFromCarrierDiscardedBeforeStartup(t *testing.T) {
+	testWSSMuxReplacementRecoversWaitingDemand(t, true, false)
+}
+
+func TestWSSMuxReplacementRecoversDemandBeforeAnyCarrierOpens(t *testing.T) {
+	t.Run("direct takeover", func(t *testing.T) {
+		testWSSMuxReplacementRecoversWaitingDemand(t, false, false)
+	})
+	t.Run("reconnect after loss", func(t *testing.T) {
+		testWSSMuxReplacementRecoversWaitingDemand(t, false, true)
+	})
+}
+
+func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, queueCarrier, disconnect bool) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	server := listenerRecoveryServer(t, config.WSSMUX, freeAddr(t), ctx)
 	server.config.MaxSessions = 1
@@ -86,13 +100,19 @@ func TestWSSMuxReplacementRecoversDemandFromCarrierDiscardedBeforeStartup(t *tes
 		t.Fatal("forwarded user was not queued")
 	}
 	readDemand(old)
-	carrier, err := dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
-	if err != nil {
-		t.Fatal(err)
+	if queueCarrier {
+		carrier, err := dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer carrier.Close()
+		if len(g.tunnelChannel) != 1 || len(g.admissionSlots) != 1 {
+			t.Fatal("fixture did not leave the carrier queued with an admission slot")
+		}
 	}
-	defer carrier.Close()
-	if len(g.tunnelChannel) != 1 || len(g.admissionSlots) != 1 {
-		t.Fatal("fixture did not leave the carrier queued with an admission slot")
+	if disconnect {
+		old.Close()
+		wait(func() bool { return !server.Running() })
 	}
 	replacement, err := dial("/channel")
 	if err != nil {

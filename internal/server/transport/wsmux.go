@@ -49,6 +49,9 @@ type wsMuxGen struct {
 	serving sync.Once
 	// carrierRepairs belongs to the current WSSMux seat. Access it under the seat lock.
 	carrierRepairs chan struct{}
+	// replayDemand marks a vacated seat without a carrier to replay user
+	// demand after cleanup. Access it under the seat lock.
+	replayDemand bool
 }
 
 type WsMuxTransport struct {
@@ -239,12 +242,14 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 	var carrierRepairs chan struct{}
+	var replayDemand bool
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
 			if s.config.Mode == config.WSSMUX {
 				carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
 			}
+			replayDemand, g.replayDemand = g.replayDemand, false
 			g.carrierRepairs = carrierRepairs
 			s.controlChannel.Set(conn)
 			// See metrics.Snapshot.Connected: the watchdog asks the engine, not
@@ -258,6 +263,11 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
 			loop.carrierRepairs = carrierRepairs
+			if replayDemand && ctx.Err() == nil {
+				if created := g.localChannel.latestQueuedAdmission(); created != 0 {
+					loop.initialCapacityDeadline = created + pairingTimeout.Milliseconds()
+				}
+			}
 			loop.run()
 		})
 	if !accepted {
@@ -275,6 +285,12 @@ func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	g.carrierRepairs = nil
 	s.controlChannel.Close()
 	s.controlChannel.Clear()
+	if s.config.Mode == config.WSSMUX && len(g.admissionSlots) == 0 &&
+		len(g.tunnelChannel) == 0 && atomic.LoadInt32(&s.sessionCounter) == 0 {
+		// The old control peer can have received a capacity request
+		// without opening a carrier that would replay it on close.
+		g.replayDemand = true
+	}
 	drainTunnelConns(g.tunnelChannel)
 	s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
 	metrics.ClearPeer()

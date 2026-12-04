@@ -49,6 +49,8 @@ type controlLoop struct {
 	bye *farewell
 	// carrierRepairs receives requests from this control peer's WSSMux carriers.
 	carrierRepairs <-chan struct{}
+	// initialCapacityDeadline carries live demand from a seat that had no carrier.
+	initialCapacityDeadline int64
 }
 
 // run serves the channel until the generation ends or the channel fails; a
@@ -78,6 +80,10 @@ func (c controlLoop) run() {
 
 	signals := make(chan byte, 1)
 	go c.read(signals, done)
+
+	if deadline := c.initialCapacityDeadline; deadline > 0 && c.ctx.Err() == nil && !c.requestConnectionBefore(deadline) {
+		return
+	}
 
 	var probed time.Time
 	if c.probeRTT {
