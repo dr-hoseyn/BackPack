@@ -461,7 +461,6 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 			q.interactive = &muxInteractiveQueue{port: 9001}
 			ordinary, reserved := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
 			reserved.interactive = true
-			reserved.bulkStreams.Store(tc.reservedBulkStreams)
 			ordinary.bulk = func() bool { return tc.ordinaryBulk }
 			if tc.ordinaryBusy {
 				ordinary.pressure = func() int { return 64 }
@@ -470,6 +469,7 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 				q.wait(ordinary)
 			}
 			q.wait(reserved)
+			reserved.bulkStreams.Store(tc.reservedBulkStreams)
 			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: tc.port}}, nil) {
 				t.Fatal("queue rejected test entry")
 			}
