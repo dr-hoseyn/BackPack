@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net"
 	"strings"
+	"time"
 )
 
 // Forwarded UDP rides the tunnel as a stream of length-prefixed datagrams, and
@@ -43,6 +45,32 @@ func SplitUDPTarget(addr string) (target string, isUDP bool) {
 		return rest, true
 	}
 	return addr, false
+}
+
+// WithDatagramWriteTimeout bounds writes to a forwarded UDP stream. The relay
+// has one writer, which refreshes the deadline only near the end of its budget.
+func WithDatagramWriteTimeout(conn net.Conn, timeout time.Duration) net.Conn {
+	return &datagramWriteTimeout{Conn: conn, timeout: timeout}
+}
+
+type datagramWriteTimeout struct {
+	net.Conn
+	timeout  time.Duration
+	deadline time.Time
+}
+
+func (c *datagramWriteTimeout) UnderlyingConn() net.Conn { return c.Conn }
+
+func (c *datagramWriteTimeout) Write(p []byte) (int, error) {
+	now := time.Now()
+	if c.deadline.Sub(now) <= c.timeout/2 {
+		deadline := now.Add(c.timeout)
+		if err := c.Conn.SetWriteDeadline(deadline); err != nil {
+			return 0, fmt.Errorf("set datagram stream write deadline: %w", err)
+		}
+		c.deadline = deadline
+	}
+	return c.Conn.Write(p)
 }
 
 // WriteDatagram writes one length-prefixed datagram.
