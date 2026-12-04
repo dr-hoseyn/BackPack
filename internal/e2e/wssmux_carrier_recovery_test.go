@@ -203,17 +203,19 @@ func wssmuxEchoCarrier(t *testing.T, path *controlledPath, user net.Conn, payloa
 		t.Fatal(err)
 	}
 	var carrier net.Conn
-	for conn, transferred := range path.transferred() {
-		if transferred-before[conn] >= int64(len(payload)/2) {
-			if carrier != nil {
-				t.Fatal("a single reply was attributed to multiple carriers")
+	// The proxy records bytes after the socket write returns. The echo
+	// can reach the user before the proxy is scheduled to publish that count.
+	waitWSSMuxRecoveryCondition(t, time.Second, "data carrier for the verified reply", func() bool {
+		for conn, transferred := range path.transferred() {
+			if transferred-before[conn] >= int64(len(payload)/2) {
+				if carrier != nil {
+					t.Fatal("a single reply was attributed to multiple carriers")
+				}
+				carrier = conn
 			}
-			carrier = conn
 		}
-	}
-	if carrier == nil {
-		t.Fatal("could not identify the data carrier for a verified reply")
-	}
+		return carrier != nil
+	})
 	return carrier
 }
 

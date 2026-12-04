@@ -194,6 +194,10 @@ func (c *Chain) attempt(parent context.Context, name string, window time.Duratio
 		case <-ctx.Done():
 			return
 		case <-deadline:
+			// A connection can come up after the last poll.
+			if at.Settled() {
+				break
+			}
 			if len(c.candidates) == 1 {
 				// Nowhere to go; stop watching and let it keep retrying.
 				<-ctx.Done()
@@ -205,13 +209,17 @@ func (c *Chain) attempt(parent context.Context, name string, window time.Duratio
 			if !at.Settled() {
 				continue
 			}
-			c.logf("transport " + name + " is up")
-			if c.remember != nil {
-				c.remember(name)
-			}
-			c.hold(ctx, name, at)
+		}
+
+		if ctx.Err() != nil {
 			return
 		}
+		c.logf("transport " + name + " is up")
+		if c.remember != nil {
+			c.remember(name)
+		}
+		c.hold(ctx, name, at)
+		return
 	}
 }
 
@@ -220,6 +228,12 @@ func (c *Chain) attempt(parent context.Context, name string, window time.Duratio
 // transport already reconnects on its own and rotating through a transient drop
 // would replace a short outage with a longer one.
 func (c *Chain) hold(ctx context.Context, name string, at Attempt) {
+	if c.Single() {
+		// The only candidate can keep reconnecting on its own.
+		<-ctx.Done()
+		return
+	}
+
 	ticker := time.NewTicker(c.poll)
 	defer ticker.Stop()
 
