@@ -102,7 +102,11 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	c.restart(nil, func() {
+	c.restartWithCheck(nil)
+}
+
+func (c *WsMuxTransport) restartWithCheck(canRestart func() bool) {
+	c.restartWhen(canRestart, nil, func() {
 		drain(c.poolLost)
 		if c.poolReady != nil {
 			drain(c.poolReady)
@@ -234,7 +238,12 @@ func (c *WsMuxTransport) poolMaintainer() {
 // control is this generation's control loop. The websocket server listens
 // for each heartbeat to be answered.
 func (c *WsMuxTransport) control() controlLoop {
-	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, c.Restart)
+	owner := c.state.Ctx()
+	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, func() {
+		c.restartWithCheck(func() bool {
+			return c.state.Ctx() == owner && owner.Err() == nil
+		})
+	})
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
 		loop.asked = c.wssMuxCapacityRequests(loop.ctx)
