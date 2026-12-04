@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,7 +100,10 @@ func prepareEditResources(name string, body []byte) error {
 		return err
 	}
 	s := cfg.Server
-	if s.BindAddr == "" || (s.Transport != "wss" && s.Transport != "wssmux") {
+	usesTLS := needsTLS(string(s.Transport)) || slices.ContainsFunc(s.FallbackTransports, func(transport config.TransportType) bool {
+		return needsTLS(string(transport))
+	})
+	if s.BindAddr == "" || !usesTLS {
 		return nil
 	}
 	base := app.ConfigDir + "/certs/" + name

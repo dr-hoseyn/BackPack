@@ -201,12 +201,14 @@ func TestNativeReverseUDPForwardsIndependentFlowsAndReleasesSockets(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Keep every source port bound until the over-limit probe. Closing
+		// one early lets the kernel reuse it and the probe join that flow.
+		defer user.Close()
 		want := bytes.Repeat([]byte{byte(i)}, 1000)
 		user.SetDeadline(time.Now().Add(time.Second))
 		user.Write(want)
 		b := make([]byte, 1200)
 		n, err := user.Read(b)
-		user.Close()
 		if err != nil || !bytes.Equal(b[:n], want) {
 			t.Fatalf("flow %d corrupted: %d %v", i, n, err)
 		}
