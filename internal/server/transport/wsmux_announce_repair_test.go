@@ -2,8 +2,10 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
@@ -213,9 +216,7 @@ func TestWSSMuxCountsLateUserDemandWhileLostCarrierFinishesRelayCleanup(t *testi
 	if !worker.limits.acquire() {
 		t.Fatal("could not reserve a user slot")
 	}
-	forward := portForwarder{muxQueue: g.localChannel, expireQueued: worker.dropLocal,
-		queued: func() { worker.add(worker.streams, 1) },
-	}
+	forward := s.forwarder(g)
 	const target = "127.0.0.1:8081"
 	if !forward.offer(LocalTCPConn{conn: relay, remoteAddr: target, timeCreated: nowMillis()}) {
 		t.Fatal("could not queue the first user")
@@ -230,6 +231,21 @@ func TestWSSMuxCountsLateUserDemandWhileLostCarrierFinishesRelayCleanup(t *testi
 	_ = stream.SetReadDeadline(time.Now().Add(time.Second))
 	if got, err := utils.ReceiveBinaryString(stream); err != nil || got != target {
 		t.Fatalf("destination = %q, err = %v", got, err)
+	}
+	// Wait for user data to cross before closing the carrier. Reading its
+	// destination alone can race with the server starting the relay.
+	if err := stream.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("ready")); err != nil {
+		t.Fatal(err)
+	}
+	if err := user.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var ready [5]byte
+	if _, err := io.ReadFull(user, ready[:]); err != nil || string(ready[:]) != "ready" {
+		t.Fatalf("first user relay received %q, err = %v", ready, err)
 	}
 
 	go session.Close()
@@ -247,18 +263,50 @@ func TestWSSMuxCountsLateUserDemandWhileLostCarrierFinishesRelayCleanup(t *testi
 		case <-time.After(time.Millisecond):
 		}
 	}
-	if g.localChannel.hasPending() || len(g.capacityRequests) != 0 {
+	if g.localChannel.hasPending() {
 		t.Fatal("fixture had demand before the late user arrived")
 	}
 
+	controlPeer, controlWire := net.Pipe()
+	control := s.control(g, ctx, func() {})
+	control.link = controlwire.Net(controlWire)
+	control.beat = maxLivenessBeat
+	control.idleTimeout = maxLivenessBeat
+	controlDone := make(chan struct{})
+	go func() { defer close(controlDone); control.run() }()
+	defer func() { controlPeer.Close(); cancel(); <-controlDone }()
+
+	assertNoControlSignal := func() {
+		t.Helper()
+		if err := controlPeer.SetReadDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if signal, err := utils.ReceiveBinaryByte(controlPeer); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("unexpected control signal %d, err = %v", signal, err)
+		}
+	}
+	assertNoControlSignal()
+
 	// The lost carrier released admission. A new demand must see one
 	// available carrier even while the old user relay holds its quota.
-	s.queueCapacityRequest(g, nowMillis())
-	if len(g.capacityRequests) != 1 {
-		t.Fatalf("late demand was suppressed while %d carriers were counted", atomic.LoadInt32(&s.sessionCounter))
+	if !forward.offer(LocalTCPConn{remoteAddr: target, timeCreated: nowMillis()}) {
+		t.Fatal("could not queue the late user")
 	}
+	if signal := readSignal(t, controlPeer, time.Second); signal != utils.SG_Chan {
+		t.Fatalf("signal for the late user = %d, want SG_Chan", signal)
+	}
+	assertNoControlSignal()
+	queued, ok := g.localChannel.pop()
+	if !ok || !queued.pairing.claim() {
+		t.Fatal("late user did not stay queued while the relay was closing")
+	}
+	worker.dropLocal(queued)
 	finishRelay()
-	<-done
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("lost carrier worker did not finish")
+	}
 	if got := atomic.LoadInt32(&s.sessionCounter); got != 1 {
 		t.Fatalf("count after relay cleanup = %d, want the remaining carrier", got)
 	}
