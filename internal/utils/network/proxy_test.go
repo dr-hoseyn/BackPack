@@ -654,12 +654,9 @@ func TestTCPDialBudgetIncludesSourceDNS(t *testing.T) {
 }
 
 func TestTCPRetryBackoffStopsWithItsContext(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	listener.Close() // Refused connections immediately enter the retry delay.
+	// No listener can claim port zero. Reusing an ephemeral listener's
+	// released address can connect to another test and skip backoff.
+	const address = "127.0.0.1:0"
 	for _, mode := range []string{"direct", "http", "socks5"} {
 		for _, deadline := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/deadline=%v", mode, deadline), func(t *testing.T) {
