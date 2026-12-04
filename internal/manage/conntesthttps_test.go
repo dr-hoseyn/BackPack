@@ -70,12 +70,20 @@ func TestHTTPSPreflightCancellationClosesSilentPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	hello := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		c, err := l.Accept()
+		if err != nil {
+			hello <- err
+			return
+		}
+		defer c.Close()
+		var firstByte [1]byte
+		_, err = io.ReadFull(c, firstByte[:])
+		hello <- err
 		if err == nil {
-			defer c.Close()
 			_, _ = io.Copy(io.Discard, c)
 		}
 	}()
@@ -86,24 +94,42 @@ func TestHTTPSPreflightCancellationClosesSilentPeer(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	x := config.XrayClientConfig{Mode: "xhttp", Server: l.Addr().String(), ServerName: "example.com", CAFile: ca}
-	start := time.Now()
-	if got := ctProbeHTTPS(ctx, TunnelSpec{XrayClient: x}); got != "tls-failed" {
-		t.Fatalf("silent peer: %s", got)
+	result := make(chan string, 1)
+	go func() { result <- ctProbeHTTPS(ctx, TunnelSpec{XrayClient: x}) }()
+	select {
+	case err := <-hello:
+		if err != nil {
+			t.Fatalf("wait for TLS handshake: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not start the TLS handshake")
 	}
-	if time.Since(start) > time.Second {
+	cancel()
+	select {
+	case got := <-result:
+		if got != "tls-failed" {
+			t.Fatalf("silent peer: %s", got)
+		}
+	case <-time.After(2 * time.Second):
 		t.Fatal("probe ignored cancellation")
 	}
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("cancelled probe left the connection open")
 	}
-	l.Close()
-	x.Server = l.Addr().String()
-	if got := ctProbeHTTPS(context.Background(), TunnelSpec{XrayClient: x}); got != "tcp-failed" {
+}
+
+func TestHTTPSPreflightReportsUnreachableTCP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	// A listener cannot claim destination port zero. A released ephemeral
+	// port could be rebound by another package running in parallel.
+	x := config.XrayClientConfig{Mode: "xhttp", Server: "127.0.0.1:0"}
+	if got := ctProbeHTTPS(ctx, TunnelSpec{XrayClient: x}); got != "tcp-failed" {
 		t.Fatalf("closed public port: %s", got)
 	}
 }

@@ -4,10 +4,50 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"sync/atomic"
 	"time"
 
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/shirou/gopsutil/v4/process"
 )
+
+// Coalesce capacity requests blocked by a short route cooldown. Floor repair
+// still owns the configured pool size, so a full floor cannot cover a lost
+// request for an extra carrier.
+func (c *WsMuxTransport) wssMuxCapacityRequests(ctx context.Context) func() {
+	endpoints := c.config.Endpoints.All()
+	var waiting atomic.Bool
+	return func() {
+		atomic.AddInt32(&c.loadConnections, 1)
+		now := time.Now()
+		if c.dataRoutes.anyAvailable(endpoints, now) {
+			c.state.Go(c.tunnelDialer)
+			return
+		}
+		if waiting.Load() {
+			return
+		}
+		retryAt := c.dataRoutes.nextEligible(endpoints, now)
+		expires := now.Add(controlwire.ForwardPairingTimeout)
+		if retryAt.IsZero() || !retryAt.Before(expires) || !waiting.CompareAndSwap(false, true) {
+			return
+		}
+		c.state.Go(func() {
+			timer := time.NewTimer(time.Until(retryAt))
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				waiting.Store(false)
+			case <-timer.C:
+				waiting.Store(false)
+				now := time.Now()
+				if ctx.Err() == nil && now.Before(expires) && c.dataRoutes.anyAvailable(endpoints, now) {
+					c.tunnelDialer()
+				}
+			}
+		})
+	}
+}
 
 // The pool loop owns this state. A single burst or one noisy TCP sample
 // cannot raise the long-lived repair target.
