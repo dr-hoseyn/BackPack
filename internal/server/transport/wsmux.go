@@ -641,10 +641,12 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	select {
 	case g.capacityRequests <- deadline:
 	default:
-		// Prefer a recent request when the queue is full. Producers are
-		// serialized by counterMutex, and the control loop only receives.
+		// Forwarding workers can report users out of admission order. Keep
+		// the later deadline when replacing a queued request. counterMutex
+		// serializes producers, and the control loop only receives.
 		select {
-		case <-g.capacityRequests:
+		case queued := <-g.capacityRequests:
+			deadline = max(queued, deadline)
 		default:
 		}
 		g.capacityRequests <- deadline
