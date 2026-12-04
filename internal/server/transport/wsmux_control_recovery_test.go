@@ -297,3 +297,81 @@ func TestWSSMuxAcknowledgesDataAdmissionAndReleasesCapacity(t *testing.T) {
 	}
 	replacement.Close()
 }
+
+func TestWSSMuxAdmissionConfirmationHasItsOwnCapacity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	s := listenerRecoveryServer(t, config.WSSMUX, freeAddr(t), ctx)
+	s.config.ChannelSize = 1
+	s.config.MaxSessions = 0
+	g := s.newGen(s.run.context())
+	s.start(g)
+	t.Cleanup(func() {
+		cancel()
+		s.run.stop()
+		s.Wait(context.Background())
+	})
+
+	dial := func(path string, opts ...network.WSDialOption) (*websocket.Conn, error) {
+		return network.WebSocketDialer(ctx, nil, s.config.BindAddr, "", path,
+			time.Second, time.Second, true, s.config.Token, config.WSSMUX, false, 1, 0, 0, 0, opts...)
+	}
+	var control *websocket.Conn
+	for !s.Running() {
+		if control == nil {
+			control, _ = dial("/channel")
+			if control != nil {
+				defer control.Close()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("control connection never acquired the seat")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	select {
+	case g.confirmSlots <- struct{}{}:
+	default:
+		t.Fatal("confirmation slot was unavailable before admission")
+	}
+	dialConfirmed := func() (*websocket.Conn, error) {
+		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	}
+	blocked, err := dialConfirmed()
+	if blocked != nil {
+		blocked.Close()
+	}
+	if !errors.Is(err, network.ErrWSMuxCapacity) {
+		t.Fatalf("confirmation at capacity returned %v, want the admission rejection", err)
+	}
+
+	legacy, err := dial("/tunnel", &network.WSMuxOptions{PoolSize: 1})
+	if err != nil {
+		t.Fatalf("carrier without confirmation could not proceed: %v", err)
+	}
+	defer legacy.Close()
+
+	for atomic.LoadInt32(&s.sessionCounter) != 1 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("carrier without confirmation never reached the ready pool")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	<-g.confirmSlots
+	confirmed, err := dialConfirmed()
+	if err != nil {
+		t.Fatalf("released confirmation slot did not admit another carrier: %v", err)
+	}
+	defer confirmed.Close()
+
+	for len(g.confirmSlots) != 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("successful acknowledgement retained its confirmation slot")
+		case <-time.After(time.Millisecond):
+		}
+	}
+}

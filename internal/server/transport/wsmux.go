@@ -35,6 +35,7 @@ type wsMuxGen struct {
 	openRetries       atomic.Uint64
 	admissionRejected atomic.Uint64
 	admissionSlots    chan struct{}
+	confirmSlots      chan struct{}
 	interactiveSlots  chan struct{}
 	ctx               context.Context
 	tunnelChannel     chan pooledMuxSession
@@ -173,8 +174,10 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	var drain *wsMuxDrain
 	var interactiveSlots chan struct{}
 	var capacityRequests chan int64
+	var confirmSlots chan struct{}
 	if s.config.Mode == config.WSSMUX {
 		capacityRequests = make(chan int64, max(s.config.ChannelSize, 1))
+		confirmSlots = make(chan struct{}, max(s.config.ChannelSize, 1))
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
 			if err != nil || number < 1 || number > 65535 {
@@ -198,6 +201,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	}
 	g := &wsMuxGen{
 		admissionSlots:   slots,
+		confirmSlots:     confirmSlots,
 		interactiveSlots: interactiveSlots,
 		ctx:              ctx,
 		tunnelChannel:    make(chan pooledMuxSession, s.config.ChannelSize),
@@ -269,6 +273,12 @@ func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	drainTunnelConns(g.tunnelChannel)
 	s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
 	metrics.ClearPeer()
+}
+
+func (g *wsMuxGen) rejectAdmission(w http.ResponseWriter) {
+	g.admissionRejected.Add(1)
+	w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
+	http.Error(w, "websocket mux capacity exhausted", http.StatusServiceUnavailable)
 }
 
 func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
@@ -355,6 +365,17 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					}
 				}
 			}
+			// A pending acknowledgement leaves the ready queue so other
+			// carriers can pass it. Bound those handshakes separately.
+			if confirmAdmission {
+				select {
+				case g.confirmSlots <- struct{}{}:
+					defer func() { <-g.confirmSlots }()
+				default:
+					g.rejectAdmission(w)
+					return
+				}
+			}
 			// A bounded server reserves capacity before accepting the HTTP
 			// upgrade. The pool watcher owns the reservation after enqueue.
 			var release func()
@@ -369,9 +390,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 						}
 					}()
 				default:
-					g.admissionRejected.Add(1)
-					w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
-					http.Error(w, "websocket mux capacity exhausted", http.StatusServiceUnavailable)
+					g.rejectAdmission(w)
 					return
 				}
 			}
