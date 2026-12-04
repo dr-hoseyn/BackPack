@@ -1,9 +1,14 @@
 package transport
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,35 +41,73 @@ func TestWSSMuxRequestsRepairAfterTheAdmissionSlotIsFree(t *testing.T) {
 }
 
 func TestWSSMuxReplacementRecoversDemandFromCarrierDiscardedBeforeStartup(t *testing.T) {
-	testWSSMuxReplacementRecoversWaitingDemand(t, true, false)
+	testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{queuedCarrier: true})
 }
 
 func TestWSSMuxReplacementRecoversDemandBeforeAnyCarrierOpens(t *testing.T) {
 	t.Run("direct takeover", func(t *testing.T) {
-		testWSSMuxReplacementRecoversWaitingDemand(t, false, false)
+		testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{})
 	})
 	t.Run("reconnect after loss", func(t *testing.T) {
-		testWSSMuxReplacementRecoversWaitingDemand(t, false, true)
+		testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{disconnect: true})
 	})
 }
 
-func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, queueCarrier, disconnect bool) {
+func TestWSSMuxReplacementRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
+	t.Run("failed HTTP upgrade", func(t *testing.T) {
+		testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{pauseUpgrade: true, failUpgrade: true})
+	})
+	t.Run("upgraded carrier with a departed owner", func(t *testing.T) {
+		testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{pauseUpgrade: true})
+	})
+}
+
+type wssMuxHandoffCase struct {
+	queuedCarrier bool
+	disconnect    bool
+	pauseUpgrade  bool
+	failUpgrade   bool
+}
+
+type wssMuxPausedUpgrade struct {
+	http.ResponseWriter
+	entered chan<- struct{}
+	resume  <-chan struct{}
+	fail    bool
+}
+
+func (w wssMuxPausedUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	close(w.entered)
+	<-w.resume
+	if w.fail {
+		return nil, nil, errors.New("test rejected the HTTP upgrade")
+	}
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHandoffCase) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	server := listenerRecoveryServer(t, config.WSSMUX, freeAddr(t), ctx)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
 	server.config.MaxSessions = 1
 	g := server.newGen(server.run.context())
 	// Keep the admitted carrier in the ready queue until the seat changes.
 	g.serving.Do(func() {})
-	server.start(g)
-	t.Cleanup(func() {
-		cancel()
-		server.run.stop()
-		server.Wait(context.Background())
-	})
+	upgrading, resume := make(chan struct{}), make(chan struct{})
+	finishUpgrade := sync.OnceFunc(func() { close(resume) })
+	handler := server.tunnelHTTPServer(g).Handler
+	listener := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if scenario.pauseUpgrade && strings.HasPrefix(r.URL.Path, "/tunnel/") {
+			w = wssMuxPausedUpgrade{ResponseWriter: w, entered: upgrading, resume: resume, fail: scenario.failUpgrade}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer listener.Close()
+	defer finishUpgrade()
 	dial := func(path string, opts ...network.WSDialOption) (*websocket.Conn, error) {
-		return network.WebSocketDialer(ctx, nil, server.config.BindAddr, "", path,
-			time.Second, time.Second, true, server.config.Token, config.WSSMUX, false, 1, 0, 0, 0, opts...)
+		return network.WebSocketDialer(ctx, nil, listener.Listener.Addr().String(), "", path,
+			3*time.Second, time.Second, true, server.config.Token, config.WSSMUX, false, 1, 0, 0, 0, opts...)
 	}
 	wait := func(ready func() bool) {
 		t.Helper()
@@ -96,12 +139,16 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, queueCarrier, disc
 	wait(func() bool { old, _ = dial("/channel"); return old != nil })
 	defer old.Close()
 	wait(server.Running)
+	oldOwner := g.seat.client()
 	if !server.forwarder(g).offer(LocalTCPConn{timeCreated: nowMillis()}) {
 		t.Fatal("forwarded user was not queued")
 	}
 	readDemand(old)
-	if queueCarrier {
-		carrier, err := dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	dialCarrier := func() (*websocket.Conn, error) {
+		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	}
+	if scenario.queuedCarrier {
+		carrier, err := dialCarrier()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +157,25 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, queueCarrier, disc
 			t.Fatal("fixture did not leave the carrier queued with an admission slot")
 		}
 	}
-	if disconnect {
+	upgradeDone := make(chan error, 1)
+	if scenario.pauseUpgrade {
+		go func() {
+			carrier, err := dialCarrier()
+			if carrier != nil {
+				carrier.Close()
+			}
+			upgradeDone <- err
+		}()
+		select {
+		case <-upgrading:
+		case <-ctx.Done():
+			t.Fatal("data admission did not begin its HTTP upgrade")
+		}
+		if len(g.admissionSlots) != 1 || len(g.tunnelChannel) != 0 {
+			t.Fatal("fixture did not hold an unsubmitted admission slot")
+		}
+	}
+	if scenario.disconnect {
 		old.Close()
 		wait(func() bool { return !server.Running() })
 	}
@@ -119,6 +184,13 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, queueCarrier, disc
 		t.Fatal(err)
 	}
 	defer replacement.Close()
+	if scenario.pauseUpgrade {
+		wait(func() bool { return g.seat.client() != oldOwner })
+		finishUpgrade()
+		if err := <-upgradeDone; err == nil {
+			t.Fatal("a carrier from the previous peer was admitted")
+		}
+	}
 	readDemand(replacement)
 	if len(g.admissionSlots) != 0 || !g.localChannel.hasPending() || atomic.LoadInt32(&server.streamCounter) != 1 {
 		t.Fatal("replayed demand did not preserve the queued user and released slot")

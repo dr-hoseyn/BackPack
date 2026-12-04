@@ -296,15 +296,7 @@ func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	metrics.ClearPeer()
 }
 
-func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
-	// Counted while this goroutine holds a listener, so Start can wait for the
-	// port rather than sleeping and hoping. See listeners.go.
-	if !s.listeners.hold(g.ctx) {
-		return
-	}
-	defer s.listeners.release()
-
-	addr := s.config.BindAddr
+func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 	upgrader := websocket.Upgrader{
 		Subprotocols:     []string{network.WSMuxBinaryProtocol},
 		ReadBufferSize:   wsReadBufferSize,
@@ -321,9 +313,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 	// would be work an attacker could ask for.
 	decoy := newDecoyProfile(s.config.Token)
 
-	// Create an HTTP server
-	server := &http.Server{
-		Addr: addr,
+	return &http.Server{
+		Addr: s.config.BindAddr,
 		// Bound idle public HTTP keepalives. Hijacked WebSocket tunnels are
 		// no longer managed by http.Server, so their lifetime is unchanged.
 		IdleTimeout:       75 * time.Second,
@@ -347,8 +338,27 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				return
 			}
 			var owner context.Context
+			var admissionReleased chan struct{}
+			var onDiscard func()
+			queued := false
 			if r.URL.Path != "/channel" {
 				owner = g.seat.client()
+				if s.config.Mode == config.WSSMUX {
+					onDiscard = func() {
+						if owner.Err() != nil && g.ctx.Err() == nil {
+							// A discard can happen under the seat lock.
+							// Wait for physical release outside that lock.
+							go s.retryQueuedDemandAfterOwnerLoss(g, admissionReleased)
+						}
+					}
+					defer func() {
+						// Failed and rejected upgrades never reach a
+						// queue entry or worker to replay demand.
+						if !queued && admissionReleased != nil {
+							onDiscard()
+						}
+					}()
+				}
 			}
 			version, floor := s.smuxConfig.Version, 0
 			confirmAdmission := false
@@ -384,7 +394,6 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 			// upgrade. A successfully started session releases the reservation
 			// after closing its wire.
 			var release func()
-			var admissionReleased chan struct{}
 			handedOff := false
 			if slots := g.admissionSlots; slots != nil && strings.HasPrefix(r.URL.Path, "/tunnel") {
 				select {
@@ -446,16 +455,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 					wire = network.WSMuxStream(conn)
 				}
 				var carrier net.Conn
-				var onDiscard func()
 				if s.config.Mode == config.WSSMUX {
 					carrier = conn.NetConn()
-					onDiscard = func() {
-						if owner.Err() != nil && g.ctx.Err() == nil {
-							// The seat may be draining its queue under lock.
-							// Wait for physical release outside that lock.
-							go s.retryQueuedDemandAfterOwnerLoss(g, admissionReleased)
-						}
-					}
 				}
 				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release)
 				if err != nil {
@@ -496,6 +497,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 						onDiscard:         onDiscard,
 					})
 				})
+				queued = accepted
 				if confirm != nil {
 					if err := confirm(accepted); err != nil {
 						session.Close()
@@ -509,7 +511,18 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 			}
 		}),
 	}
+}
 
+func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
+	// Counted while this goroutine holds a listener, so Start can wait for the
+	// port rather than sleeping and hoping. See listeners.go.
+	if !s.listeners.hold(g.ctx) {
+		return
+	}
+	defer s.listeners.release()
+
+	server := s.tunnelHTTPServer(g)
+	addr := server.Addr
 	// Built here rather than left to ListenAndServe, for the reason spelled out
 	// in the ws transport: the socket that call opens carries none of the
 	// tunnel's options, which is what made the MSS clamp a setting this
