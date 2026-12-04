@@ -94,6 +94,50 @@ func TestWSSMuxCarrierFlappingCannotKeepWarmupDialing(t *testing.T) {
 	})
 }
 
+func TestWSSMuxReadyCarrierResumesARepairBlockedByPendingDials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var open, pending, taken, attempts int32
+		lost, ready := make(chan struct{}, 1), make(chan struct{}, 1)
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 4, maxSize: 4, maxPending: 2, mux: true,
+			open: &open, pending: &pending, taken: &taken, sessionLost: lost, sessionReady: ready,
+			spawn: func(fn func()) { fn() },
+			dial: func() {
+				atomic.AddInt32(&attempts, 1)
+				atomic.AddInt32(&pending, 1)
+			},
+		}.maintain()
+		synctest.Wait()
+		promote := func() {
+			atomic.AddInt32(&open, 1)
+			atomic.AddInt32(&pending, -1)
+			ready <- struct{}{}
+			synctest.Wait()
+		}
+		promote()
+		if got := atomic.LoadInt32(&attempts); got != 3 {
+			t.Fatalf("warm-up scheduled %d dials, want 3", got)
+		}
+
+		atomic.AddInt32(&open, -1)
+		lost <- struct{}{}
+		synctest.Wait()
+		if got := atomic.LoadInt32(&attempts); got != 3 {
+			t.Fatalf("loss exceeded the limit on pending dials: %d attempts", got)
+		}
+		promote()
+		if got := atomic.LoadInt32(&attempts); got != 4 {
+			t.Fatalf("the freed dial slot did not resume repair: %d attempts, want 4", got)
+		}
+		promote()
+		if got := atomic.LoadInt32(&attempts); got != 4 {
+			t.Fatalf("another ready carrier launched a second early repair: %d attempts", got)
+		}
+	})
+}
+
 func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 	upgrades := make(chan time.Time, 16)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

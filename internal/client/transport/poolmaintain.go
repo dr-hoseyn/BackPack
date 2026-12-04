@@ -149,6 +149,7 @@ func (p poolSizer) maintain() {
 	load.mbps() // establish a baseline before the first sizing decision
 	lastSample := time.Now()
 	repairedEarly := false
+	repairAfterLoss := false
 	warming := p.sessionReady != nil
 
 	for {
@@ -165,19 +166,11 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionLost:
 			warming = false
-			// A peer that immediately closes each new session must not
-			// trigger an unbounded reconnect loop. Allow one early repair
-			// between sizing ticks.
-			if !repairedEarly {
-				target := p.size
-				if p.adaptiveWS {
-					target = newPoolSize
-				}
-				repairedEarly = p.repair(target)
-			}
+			repairAfterLoss = !repairedEarly
 
 		case <-ticker.C:
 			repairedEarly = false
+			repairAfterLoss = false
 			// Count the time between actual samples. The ticker can deliver
 			// an older timestamp after a scheduler or pool-loop delay.
 			now := time.Now()
@@ -287,6 +280,17 @@ func (p poolSizer) maintain() {
 			if p.reportData != nil {
 				p.reportData(tracked - active)
 			}
+		}
+		// A loss can arrive while all pending slots are taken. Keep its
+		// early repair pending so the next successful dial can free room
+		// for it. Once a batch launches, the next tick owns further repairs.
+		if repairAfterLoss {
+			target := p.size
+			if p.adaptiveWS {
+				target = newPoolSize
+			}
+			repairedEarly = p.repair(target)
+			repairAfterLoss = !repairedEarly
 		}
 	}
 }
