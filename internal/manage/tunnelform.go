@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -620,6 +621,7 @@ func tunnelEditSpec(name string, e TunnelEdit) (TunnelSpec, error) {
 	// What the form was filled with, so only what the operator changed on it
 	// is applied. See changedFrom.
 	shown := tuneOf(s)
+	previousPrimary, previousBackups := s.RemoteAddr, s.FallbackAddrs
 
 	// In this order, which is load-bearing: the transport first, because it
 	// decides what the rest may be; the preset before the manual knobs, so a
@@ -646,6 +648,11 @@ func tunnelEditSpec(name string, e TunnelEdit) (TunnelSpec, error) {
 	}
 	if !changed {
 		return TunnelSpec{}, fmt.Errorf("nothing to change")
+	}
+	if s.RemoteAddr != previousPrimary || !slices.Equal(s.FallbackAddrs, previousBackups) {
+		if err := retainWSMuxEndpointOverrides(&s); err != nil {
+			return TunnelSpec{}, err
+		}
 	}
 	if s.Transport == "ssh" && s.Role == "server" {
 		s.BindAddr = net.JoinHostPort("127.0.0.1", addrPort(s.BindAddr))
