@@ -188,7 +188,7 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 		g := s.newGen(ctx)
 		go s.handleLoop(g)
 
-		enqueue := func(confirmed <-chan struct{}) *smux.Session {
+		enqueue := func(owner context.Context, confirmed <-chan struct{}) *smux.Session {
 			t.Helper()
 			local, peer := net.Pipe()
 			t.Cleanup(func() { peer.Close() })
@@ -200,7 +200,7 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { session.Close() })
-			if !enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{Session: session, owner: ctx, confirmed: confirmed}) {
+			if !enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{Session: session, owner: owner, confirmed: confirmed}) {
 				t.Fatal("carrier was rejected by the pool queue")
 			}
 			return session
@@ -217,17 +217,28 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 		}
 
 		confirmed := make(chan struct{})
-		enqueue(confirmed)
+		enqueue(ctx, confirmed)
 		checkReady(0)
-		enqueue(nil)
+		enqueue(ctx, nil)
 		checkReady(1)
 		close(confirmed)
 		checkReady(2)
 
-		abandoned := enqueue(make(chan struct{}))
+		abandoned := enqueue(ctx, make(chan struct{}))
 		checkReady(2)
 		abandoned.Close()
 		checkReady(2)
+
+		owner, replaceOwner := context.WithCancel(ctx)
+		lateConfirmation := make(chan struct{})
+		replaced := enqueue(owner, lateConfirmation)
+		checkReady(2)
+		replaceOwner()
+		close(lateConfirmation)
+		checkReady(2)
+		if !replaced.IsClosed() {
+			t.Fatal("carrier belonging to the replaced owner was left open")
+		}
 	})
 }
 
