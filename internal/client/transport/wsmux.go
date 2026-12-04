@@ -33,6 +33,7 @@ type WsMuxTransport struct {
 	poolLost         chan struct{}
 	poolReady        chan struct{}
 	poolSlotReleased chan struct{}
+	poolDialFailed   chan struct{}
 	dataRoutes       wsMuxDataRoutes
 	tracePort        int
 	confirmAdmission bool
@@ -85,8 +86,10 @@ func NewWSMuxClient(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.
 	if cfg.Mode == config.WSSMUX {
 		client.poolReady = make(chan struct{}, 1)
 		client.poolSlotReleased = make(chan struct{}, 1)
+		client.poolDialFailed = make(chan struct{}, 1)
 		client.upgradeSlots = make(chan struct{}, client.maxPendingDials())
 		client.confirmAdmission = os.Getenv("BP_WSSMUX_CONFIRM_ADMISSION") == "1"
+		client.poolDialReleased = make(chan struct{}, 1)
 		if port, err := strconv.ParseUint(os.Getenv("BP_WSSMUX_TRACE_BACKEND_PORT"), 10, 16); err == nil {
 			client.tracePort = int(port)
 		}
@@ -104,11 +107,16 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	c.restart(nil, func() {
+	c.restartWithCheck(nil)
+}
+
+func (c *WsMuxTransport) restartWithCheck(canRestart func() bool) {
+	c.restartWhen(canRestart, nil, func() {
 		drain(c.poolLost)
 		if c.poolReady != nil {
 			drain(c.poolReady)
 			drain(c.poolSlotReleased)
+			drain(c.poolDialFailed)
 		}
 		c.dataRoutes.reset()
 	}, c.Start)
@@ -134,21 +142,26 @@ func (c *WsMuxTransport) channelDialer() {
 				bo.Wait(c.state.Ctx())
 				continue
 			}
-			// See metrics.Snapshot.Connected: the watchdog asks the engine, not the
-			// socket table.
-			metrics.ReportPeer(tunnelWSConn.RemoteAddr().String())
-			c.state.SetWSConn(tunnelWSConn)
-			c.logger.Info("control channel established successfully")
-
-			c.status.set(fmt.Sprintf("Connected (%s)", c.config.Mode))
-
-			c.state.Go(c.poolMaintainer)
-			loop := c.control()
-			c.state.Go(func() { loop.run() })
-
+			c.activateControl(tunnelWSConn)
 			return
 		}
 	}
+}
+
+func (c *WsMuxTransport) activateControl(conn *websocket.Conn) {
+	if !c.state.adoptWSConn(conn, func() {
+		// The watchdog reads the active peer, and recovery clears this status
+		// after sealing the generation.
+		metrics.ReportPeer(conn.RemoteAddr().String())
+		c.status.set(fmt.Sprintf("Connected (%s)", c.config.Mode))
+	}) {
+		return
+	}
+	c.logger.Info("control channel established successfully")
+
+	c.state.Go(c.poolMaintainer)
+	loop := c.control()
+	c.state.Go(func() { loop.run() })
 }
 
 func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, error) {
@@ -218,12 +231,17 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		p.startReservedDial = c.startPoolDial
+		p.dialSlotReleased = c.poolDialReleased
+		p.dialFailed = c.poolDialFailed
+		endpoints := c.config.Endpoints.All()
 		p.canDial = c.dataDialGate()
-		p.reportData = func(idle int) {
-			metrics.ReportWSMuxData(metrics.WSMuxDataStats{
+		p.routeRetryAt = func(now time.Time) time.Time { return c.dataRoutes.nextEligible(endpoints, now) }
+		p.dataStats = func(idle int) *metrics.WSMuxDataStats {
+			return &metrics.WSMuxDataStats{
 				Pending: int(atomic.LoadInt32(&c.dialingConnections)), Idle: idle,
 				Routes: c.dataRoutes.snapshot(c.config.Endpoints.InPreferenceOrder()),
-			})
+			}
 		}
 	}
 	p.maintain()
@@ -232,7 +250,12 @@ func (c *WsMuxTransport) poolMaintainer() {
 // control is this generation's control loop. The websocket server listens
 // for each heartbeat to be answered.
 func (c *WsMuxTransport) control() controlLoop {
-	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, c.Restart)
+	owner := c.state.Ctx()
+	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, func() {
+		c.restartWithCheck(func() bool {
+			return c.state.Ctx() == owner && owner.Err() == nil
+		})
+	})
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {
 		loop.asked = c.wssMuxPendingCapacityRequests(loop.ctx)
@@ -262,6 +285,18 @@ func (c *WsMuxTransport) notifyPoolSlotRelease() {
 	}
 }
 
+func (c *WsMuxTransport) startPoolDial(target int) bool {
+	finish, ok := c.beginPoolDial(min(target, c.poolLimit()), c.maxPendingDials())
+	if !ok {
+		return false
+	}
+	if !c.state.tryGo(func() { c.dialReservedTunnel(time.Time{}, finish) }) {
+		c.finishTunnelDial(finish)
+		return false
+	}
+	return true
+}
+
 func (c *WsMuxTransport) tunnelDialer() {
 	if finish := c.reserveTunnelDial(); finish != nil {
 		c.dialReservedTunnel(time.Time{}, finish)
@@ -270,13 +305,15 @@ func (c *WsMuxTransport) tunnelDialer() {
 
 func (c *WsMuxTransport) dialReservedTunnel(startBy time.Time, finish func()) error {
 	ready := func() {
-		if finish == nil {
-			return
-		}
 		c.finishTunnelDial(finish)
 		finish = nil
 	}
-	defer ready()
+	defer func() {
+		if finish != nil {
+			ready()
+			c.notifyFailedTunnelDial()
+		}
+	}()
 
 	c.logger.Debugf("initiating new %s tunnel connection to address %s", c.config.Mode, c.config.RemoteAddr)
 
@@ -295,6 +332,13 @@ func (c *WsMuxTransport) dialReservedTunnel(startBy time.Time, finish func()) er
 
 	c.handleSession(tunnelWSConn, mux, ready)
 	return nil
+}
+
+func (c *WsMuxTransport) notifyFailedTunnelDial() {
+	select {
+	case c.poolDialFailed <- struct{}{}:
+	default:
+	}
 }
 
 // Limit concurrent TLS upgrades when a lost pool has a large target.
@@ -687,10 +731,14 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	cfg.Version = mux.NegotiatedVersion
 	wire := network.WSMuxStream(tunnelConn)
 	var carrier net.Conn
+	var onClose func()
+	var carrierClosed chan struct{}
 	if c.config.Mode == config.WSSMUX {
 		carrier = tunnelConn.NetConn()
+		carrierClosed = make(chan struct{})
+		onClose = func() { close(carrierClosed) }
 	}
-	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server)
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, onClose)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
@@ -702,6 +750,10 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 		return
 	}
 	defer func() {
+		if carrierClosed != nil {
+			// smux wakes AcceptStream before its Close finishes closing the wire.
+			<-carrierClosed
+		}
 		atomic.AddInt32(&c.poolConnections, -1)
 		c.notifyPoolSlotRelease()
 		if ctx.Err() == nil {

@@ -29,7 +29,7 @@ func TestPoolReportsWhatItGrewFromAndWhy(t *testing.T) {
 	ClearPool()
 	t.Cleanup(ClearPool)
 
-	ReportPool(19, 22, 8, 240)
+	RegisterPool(t.Context()).Report(PoolStats{Live: 19, Target: 22, Configured: 8, Mbps: 240}, nil)
 
 	s := (&Collector{}).Snapshot()
 	if s.Pool == nil {
@@ -46,7 +46,7 @@ func TestPoolReportsWhatItGrewFromAndWhy(t *testing.T) {
 // Disconnecting clears it, so a restarted tunnel does not show the pool it had
 // before it went down as though it were still open.
 func TestClearingForgetsThePool(t *testing.T) {
-	ReportPool(19, 22, 8, 240)
+	RegisterPool(t.Context()).Report(PoolStats{Live: 19, Target: 22, Configured: 8, Mbps: 240}, nil)
 	ClearPool()
 
 	if live, target, configured, mbps := PoolState(); live|target|configured|mbps != 0 {
@@ -56,6 +56,33 @@ func TestClearingForgetsThePool(t *testing.T) {
 	if s := (&Collector{}).Snapshot(); s.Pool != nil {
 		t.Errorf("a cleared pool still reached the snapshot: %+v", s.Pool)
 	}
+}
+
+func TestPoolSamplesOnlyBelongToTheirActiveGeneration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer ClearPool()
+		oldCtx, cancelOld := context.WithCancel(t.Context())
+		defer cancelOld()
+		old := RegisterPool(oldCtx)
+		oldStats := PoolStats{Live: 1, Configured: 1}
+		oldData := &WSMuxDataStats{Idle: 1}
+		old.Report(oldStats, oldData)
+
+		nextCtx, cancelNext := context.WithCancel(t.Context())
+		defer cancelNext()
+		next := RegisterPool(nextCtx)
+		next.Report(PoolStats{Live: 2, Configured: 2}, &WSMuxDataStats{Idle: 2})
+		old.Report(oldStats, oldData)
+		cancelOld()
+		synctest.Wait()
+		if snap := (&Collector{}).Snapshot(); snap.Pool == nil || snap.Pool.Live != 2 || snap.WSMuxData == nil || snap.WSMuxData.Idle != 2 {
+			t.Fatalf("the old reporter replaced or cleared the new pool: %+v, %+v", snap.Pool, snap.WSMuxData)
+		}
+		cancelNext()
+		if snap := (&Collector{}).Snapshot(); snap.Pool != nil || snap.WSMuxData != nil {
+			t.Fatalf("the canceled generation is still visible: %+v, %+v", snap.Pool, snap.WSMuxData)
+		}
+	})
 }
 
 func TestWSMuxAdmissionCancellationOnlyClearsItsOwnSource(t *testing.T) {

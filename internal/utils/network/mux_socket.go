@@ -13,20 +13,21 @@ import (
 // reports those errors to stream operations but leaves CloseChan open until
 // its keepalive closes the session. An idle pool worker waits on CloseChan.
 func NewWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*smux.Session, error) {
-	return newWatchedMuxSession(conn, cfg, start, nil)
+	return newWatchedMuxSession(conn, cfg, start, nil, nil)
 }
 
 // NewWatchedWSMuxSession optionally tunes the TCP queue of the WSSMux data
 // carrier underneath the wire connection's TLS and WebSocket framing.
-func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*smux.Session, error) {
-	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier))
+// Once the session starts, onClose runs after smux closes the wire.
+func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), onClose func()) (*smux.Session, error) {
+	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier), onClose)
 }
 
-func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time)) (*smux.Session, error) {
+func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time), onClose func()) (*smux.Session, error) {
 	if cfg == nil {
 		cfg = smux.DefaultConfig()
 	}
-	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune}
+	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune, onClose: onClose}
 	var wire net.Conn = socket
 	if writer, ok := conn.(muxVectorWriter); ok {
 		wire = &muxVectorSocket{muxSocket: socket, writer: writer}
@@ -55,6 +56,7 @@ type muxSocket struct {
 	mu          sync.Mutex      // used only during registration or after an I/O failure
 	session     *smux.Session
 	failed      bool
+	onClose     func()
 }
 
 func (c *muxSocket) result(n int, err error) (int, error) {
@@ -70,6 +72,14 @@ func (c *muxSocket) result(n int, err error) (int, error) {
 		}
 	}
 	return n, err
+}
+
+func (c *muxSocket) Close() error {
+	err := c.Conn.Close()
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return err
 }
 
 func (c *muxSocket) Read(p []byte) (int, error) {

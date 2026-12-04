@@ -62,6 +62,8 @@ var (
 	ErrNoSignal = errors.New("not a control signal")
 	// ErrNoChannel is a link with no connection behind it.
 	ErrNoChannel = errors.New("no control channel")
+	// ErrSignalExpired means the signal's deadline passed before writing.
+	ErrSignalExpired = errors.New("control signal expired before writing")
 )
 
 // Net is a control channel on a stream: signals travel as single bytes.
@@ -78,6 +80,17 @@ func (l netLink) Send(signal byte) error {
 		return ErrNoChannel
 	}
 	return utils.SendBinaryByteWithin(l.conn, signal, WriteTimeout)
+}
+
+func (l netLink) sendBefore(signal byte, deadline time.Time) error {
+	if l.conn == nil {
+		return ErrNoChannel
+	}
+	if err := l.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	defer func() { _ = l.conn.SetWriteDeadline(time.Time{}) }()
+	return utils.SendBinaryByte(l.conn, signal)
 }
 
 func (l netLink) Receive() (byte, error) {
@@ -105,13 +118,39 @@ type wsLink struct{ conn *websocket.Conn }
 // Send goes through gorilla's WriteMessage, which takes its deadline from the
 // connection and would otherwise have none.
 func (l wsLink) Send(signal byte) error {
+	return l.write(signal, time.Now().Add(WriteTimeout))
+}
+
+func (l wsLink) sendBefore(signal byte, deadline time.Time) error {
+	return l.write(signal, deadline)
+}
+
+func (l wsLink) write(signal byte, deadline time.Time) error {
 	if l.conn == nil {
 		return ErrNoChannel
 	}
-	if err := l.conn.SetWriteDeadline(time.Now().Add(WriteTimeout)); err == nil {
+	if err := l.conn.SetWriteDeadline(deadline); err == nil {
 		defer func() { _ = l.conn.SetWriteDeadline(time.Time{}) }()
 	}
 	return l.conn.WriteMessage(websocket.BinaryMessage, []byte{signal})
+}
+
+// SendBefore bounds a stream or WebSocket signal by both the request deadline
+// and the normal control write timeout.
+func SendBefore(link Link, signal byte, deadline time.Time) error {
+	now := time.Now()
+	if !now.Before(deadline) {
+		return ErrSignalExpired
+	}
+	if latest := now.Add(WriteTimeout); latest.Before(deadline) {
+		deadline = latest
+	}
+	if writer, ok := link.(interface {
+		sendBefore(byte, time.Time) error
+	}); ok {
+		return writer.sendBefore(signal, deadline)
+	}
+	return fmt.Errorf("control link %T does not support bounded writes", link)
 }
 
 func (l wsLink) Receive() (byte, error) {

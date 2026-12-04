@@ -5,8 +5,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/xtaci/smux"
 )
 
 const (
@@ -17,7 +15,7 @@ const (
 // wssMuxBulkStream counts recent bulk relays. Each direction has one caller
 // and the relay joins both directions before releasing the count.
 type wssMuxBulkStream struct {
-	*smux.Stream
+	net.Conn
 	active       *atomic.Int32
 	readBytes    int
 	writtenBytes int
@@ -26,16 +24,16 @@ type wssMuxBulkStream struct {
 	expiry       *time.Timer
 }
 
-func (s *wssMuxBulkStream) UnderlyingConn() net.Conn { return s.Stream }
+func (s *wssMuxBulkStream) UnderlyingConn() net.Conn { return s.Conn }
 
 func (s *wssMuxBulkStream) Read(p []byte) (int, error) {
-	n, err := s.Stream.Read(p)
+	n, err := s.Conn.Read(p)
 	s.observe(&s.readBytes, n)
 	return n, err
 }
 
 func (s *wssMuxBulkStream) Write(p []byte) (int, error) {
-	n, err := s.Stream.Write(p)
+	n, err := s.Conn.Write(p)
 	s.observe(&s.writtenBytes, n)
 	return n, err
 }

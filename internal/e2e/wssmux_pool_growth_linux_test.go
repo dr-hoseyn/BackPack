@@ -32,11 +32,13 @@ func TestWSSMuxAdaptivePoolGrowthDuringSustainedTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	collector := metrics.NewCollector("", "", "", "", nil, nil)
-	waitWSSMuxRecoveryCondition(t, 5*time.Second, "configured pool floor", func() bool {
+	waitWSSMuxRecoveryCondition(t, tunnelReadyTimeout, "configured pool floor", func() bool {
 		live, target, configured, _ := metrics.PoolState()
 		stats := collector.Snapshot().WSMuxAdmission
+		// The proxy can still be closing a rejected upgrade. Admission
+		// metrics count established carriers, while the proxy sees both.
 		return live == floor && target == floor && configured == floor &&
-			stats != nil && stats.Carriers == floor && len(path.transferred()) == floor+1
+			stats != nil && stats.Carriers == floor && len(path.transferred()) >= floor+1
 	})
 
 	users := make([]net.Conn, 0, floor)

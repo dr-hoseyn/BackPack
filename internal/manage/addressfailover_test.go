@@ -1,6 +1,7 @@
 package manage
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -114,4 +115,75 @@ func TestAddressFailoverEditsUseTheSharedSafeApply(t *testing.T) {
 	}); err == nil {
 		t.Fatal("enabled automatic failover with no distinct backup")
 	}
+}
+
+func TestWSMuxAddressEditsKeepOnlyConfiguredOverrides(t *testing.T) {
+	const primary = "primary.example:443"
+	const backup = "backup.example:443"
+	const spare = "spare.example:443"
+	base := TunnelSpec{
+		Role: "client", Transport: "wssmux", Token: "test-private-token",
+		RemoteAddr: primary, FallbackAddrs: []string{backup, spare},
+		WSSMuxRoutes: map[string]config.WSSMuxRoute{
+			primary: {EdgeIP: "192.0.2.1", ServerName: "first.example"},
+			backup:  {EdgeIP: "192.0.2.2", ServerName: "second.example"},
+			spare:   {EdgeIP: "192.0.2.3"},
+		},
+	}
+	original := maps.Clone(base.WSSMuxRoutes)
+	load := LoadSpec
+	t.Cleanup(func() { LoadSpec = load })
+	LoadSpec = func(string) (TunnelSpec, error) { return base, nil }
+
+	check := func(t *testing.T, got TunnelSpec, wantPrimary string, keep ...string) {
+		t.Helper()
+		want := make(map[string]config.WSSMuxRoute, len(keep))
+		for _, addr := range keep {
+			want[addr] = original[addr]
+		}
+		if got.RemoteAddr != wantPrimary || !maps.Equal(got.WSSMuxRoutes, want) {
+			t.Errorf("edited primary %q and overrides %+v, want %q and %+v", got.RemoteAddr, got.WSSMuxRoutes, wantPrimary, want)
+		}
+		if err := got.ValidateEdit(); err != nil {
+			t.Errorf("edited addresses are unusable: %v", err)
+		}
+		if !maps.Equal(base.WSSMuxRoutes, original) {
+			t.Error("edit mutated the loaded route overrides")
+		}
+	}
+	t.Run("terminal removes a backup", func(t *testing.T) {
+		err := SetFallbackAddrs("test", []string{"BACKUP.example"}, func(s TunnelSpec) error {
+			check(t, s, primary, primary, backup)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("terminal replaces the primary", func(t *testing.T) {
+		err := EditTunnel("test", "new.example", "", nil, func(s TunnelSpec) error {
+			check(t, s, "new.example:443", backup, spare)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("panel swaps the primary and removes a backup", func(t *testing.T) {
+		got, err := tunnelEditSpec("test", TunnelEdit{
+			ServerAddr: "backup.example",
+			Conn:       &ConnTune{FallbackAddrs: "PRIMARY.example"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, got, backup, primary, backup)
+	})
+	t.Run("panel leaves routes alone for an unrelated edit", func(t *testing.T) {
+		got, err := tunnelEditSpec("test", TunnelEdit{Limits: &TunnelLimits{MaxConnections: 10}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, got, primary, primary, backup, spare)
+	})
 }

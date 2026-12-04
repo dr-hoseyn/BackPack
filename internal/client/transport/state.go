@@ -48,10 +48,14 @@ func (s *clientState) Reset(ctx context.Context, cancel context.CancelFunc, usag
 // Go registers work before starting it. Restart seals the generation before
 // waiting, so a late pool request cannot attach work to its replacement.
 func (s *clientState) Go(work func()) {
+	s.tryGo(work)
+}
+
+func (s *clientState) tryGo(work func()) bool {
 	s.mu.Lock()
 	if s.stopping || s.ctx == nil || s.ctx.Err() != nil {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.workers.Add(1)
 	s.mu.Unlock()
@@ -59,6 +63,7 @@ func (s *clientState) Go(work func()) {
 		defer s.workers.Done()
 		work()
 	}()
+	return true
 }
 
 func (s *clientState) Stop() {
@@ -136,6 +141,12 @@ func (s *clientState) WSConn() *websocket.Conn {
 }
 
 func (s *clientState) SetWSConn(c *websocket.Conn) bool {
+	return s.adoptWSConn(c, nil)
+}
+
+// adoptWSConn can publish the accepted connection's status before a
+// concurrent shutdown seals the generation. publish must not call clientState.
+func (s *clientState) adoptWSConn(c *websocket.Conn, publish func()) bool {
 	s.mu.Lock()
 	if s.stopping || (s.ctx != nil && s.ctx.Err() != nil) {
 		s.mu.Unlock()
@@ -145,6 +156,9 @@ func (s *clientState) SetWSConn(c *websocket.Conn) bool {
 		return false
 	}
 	s.wsConn = c
+	if publish != nil {
+		publish()
+	}
 	s.mu.Unlock()
 	return true
 }

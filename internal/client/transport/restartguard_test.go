@@ -116,7 +116,7 @@ func TestEveryPooledClientEngineReportsItsPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the shared pool sizer: %v", err)
 	}
-	if !strings.Contains(string(shared), "metrics.ReportPool(") {
+	if !strings.Contains(string(shared), "metrics.RegisterPool(") {
 		t.Error("the shared pool sizer never reports the pool, so the panel's pool " +
 			"card is missing on every transport at once")
 	}

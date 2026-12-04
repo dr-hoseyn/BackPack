@@ -16,6 +16,7 @@ import (
 	"github.com/backpack/backpack/internal/traffic"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/handlers"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 // The owner travels through the queue with the session. Looking up the seat
@@ -30,7 +31,18 @@ type pooledMuxSession struct {
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn
-	release      func() // bound on physical carrier lifetime, when configured
+
+	admissionReleased <-chan struct{}
+	onDiscard         func()
+}
+
+// Close discards a carrier before a relay worker takes ownership.
+func (entry pooledMuxSession) Close() error {
+	err := entry.Session.Close()
+	if entry.onDiscard != nil {
+		entry.onDiscard()
+	}
+	return err
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.
@@ -54,9 +66,6 @@ func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 		stop := context.AfterFunc(owner, func() { session.Close() })
 		go func() {
 			defer stop()
-			if entry.release != nil {
-				defer entry.release()
-			}
 			// In reverse mux only this side opens streams. AcceptStream
 			// also reports smux parser errors that leave the socket and
 			// CloseChan open. Retire the session on either event.
@@ -112,6 +121,12 @@ type muxSession struct {
 	local      *muxLocalQueue
 	usage      *traffic.Usage
 	reqNewConn chan struct{}
+	// Set for bounded WSSMux carriers. The wire close releases admission.
+	admissionReleased <-chan struct{}
+	// repairPendingOnLoss rechecks waiting users after a WSSMux carrier
+	// fails or a retiring carrier releases a bounded admission slot.
+	repairPendingOnLoss bool
+	retryAfterOwnerLoss func(<-chan struct{})
 
 	// muxCon is how many streams one session may carry at once.
 	muxCon int
@@ -122,6 +137,8 @@ type muxSession struct {
 	interactive   bool
 	relayFrame    int // WSSMux send frame size; zero for other carriers
 	tracePort     int // optional loopback WSSMux admission trace
+
+	udpWriteTimeout time.Duration // bounds writes to a WSSMux datagram stream
 
 	limits       *limiter
 	log          *logrus.Logger
@@ -158,7 +175,8 @@ func (m muxSession) run(session *smux.Session) {
 	// remain healthy. Its relays may be blocked writing buffered data to a
 	// user, so closing smux alone does not wake them. Cancel their own context
 	// before joining workers to release sockets, quotas and pool counters.
-	ctx, cancel := context.WithCancel(m.ctx)
+	owner := m.ctx
+	ctx, cancel := context.WithCancel(owner)
 	m.ctx = ctx
 	var relayBudget *handlers.MuxRelayBufferBudget
 	if m.relayFrame > 0 {
@@ -184,12 +202,35 @@ func (m muxSession) run(session *smux.Session) {
 		idleTick = ticker.C
 	}
 	stop := context.AfterFunc(m.ctx, func() { session.Close() })
+	repairAfterClose := false
+	fail := func(local *LocalTCPConn, err error) {
+		retired = true
+		repairAfterClose = m.admissionReleased != nil
+		m.failed(local, err)
+	}
 	defer func() {
 		stop()
 		cancel()
 		session.Close()
+		// A user can queue after idle retirement commits but before the
+		// closing carrier returns its physical admission slot.
+		checkQueuedDemand := m.repairPendingOnLoss && (!retired || m.admissionReleased != nil)
+		if repairAfterClose || checkQueuedDemand {
+			m.waitForAdmissionRelease(owner)
+			if !retired {
+				// New demand can arrive while the disconnected relay workers
+				// are still cleaning up. Count the released carrier out now.
+				m.add(m.sessions, -1)
+			}
+			if owner.Err() == nil && (repairAfterClose || m.local.hasPending()) {
+				m.requestReplacement()
+			}
+		}
+		if owner.Err() != nil && m.retryAfterOwnerLoss != nil {
+			m.retryAfterOwnerLoss(m.admissionReleased)
+		}
 		workers.Wait()
-		if !retired {
+		if !retired && !checkQueuedDemand {
 			m.add(m.sessions, -1)
 		}
 	}()
@@ -326,8 +367,7 @@ func (m muxSession) run(session *smux.Session) {
 			if !claimed {
 				// The timer expired the local connection or handed it to a sibling.
 				if err != nil {
-					retired = true
-					m.failed(nil, err)
+					fail(nil, err)
 					return
 				}
 				<-counter
@@ -335,8 +375,7 @@ func (m muxSession) run(session *smux.Session) {
 				continue
 			}
 			if err != nil {
-				retired = true // failed returns the session's slot itself.
-				m.failed(&incomingConn, err)
+				fail(&incomingConn, err)
 				return
 			}
 			// The owner can be replaced while the SYN is being written.
@@ -346,8 +385,7 @@ func (m muxSession) run(session *smux.Session) {
 				if trace != nil && m.local.traceStages {
 					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
 				}
-				retired = true
-				m.failed(&incomingConn, io.ErrClosedPipe)
+				fail(&incomingConn, io.ErrClosedPipe)
 				return
 			}
 			if expired(incomingConn) {
@@ -407,9 +445,14 @@ func (m muxSession) run(session *smux.Session) {
 				// limit would fill up permanently.
 				defer m.limits.release()
 				var relay net.Conn = stream
+				if _, udp := network.SplitUDPTarget(incomingConn.remoteAddr); m.udpWriteTimeout > 0 && udp {
+					// Incoming datagrams can keep the flow active while
+					// the peer's stream receive window remains full.
+					relay = network.WithDatagramWriteTimeout(relay, m.udpWriteTimeout)
+				}
 				var tracked *wssMuxBulkStream
 				if bulkStreams != nil {
-					tracked = &wssMuxBulkStream{Stream: stream, active: bulkStreams}
+					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams}
 					relay = tracked
 				}
 				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
@@ -446,10 +489,26 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 		m.add(m.streams, -1)
 	}
 
-	// Attempt to request a new connection
+	if m.admissionReleased == nil {
+		m.requestReplacement()
+	}
+}
+
+func (m muxSession) waitForAdmissionRelease(owner context.Context) {
+	if m.admissionReleased != nil {
+		select {
+		case <-m.admissionReleased:
+		case <-owner.Done():
+		}
+	}
+}
+
+func (m muxSession) requestReplacement() {
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:
-		m.log.Warn("request new connection channel is full")
+		if m.reqNewConn != nil {
+			m.log.Warn("request new connection channel is full")
+		}
 	}
 }
