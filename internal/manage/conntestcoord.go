@@ -56,18 +56,15 @@ func ctAskContext(parent context.Context, host string, port int, line string) (s
 			answers <- answer{err: err}
 			return
 		}
-		var wire []byte
-		if network == "tcp" {
-			wire, err = ctReadPacket(conn)
-		} else {
-			b := make([]byte, 65535)
-			var n int
-			n, err = conn.Read(b)
-			wire = b[:n]
-		}
 		var plain []byte
-		if err == nil {
-			plain, _, err = ctOpen(secret, "reply", nonce, wire)
+		if network == "tcp" {
+			var wire []byte
+			wire, err = ctReadPacket(conn)
+			if err == nil {
+				plain, _, err = ctOpen(secret, "reply", nonce, wire)
+			}
+		} else {
+			plain, err = ctReadUDPReply(conn, secret, nonce)
 		}
 		reply := string(plain)
 		if err == nil && strings.TrimSpace(reply) == "" {
@@ -111,6 +108,22 @@ func ctAskContext(parent context.Context, host string, port int, line string) (s
 			}
 		case <-ctx.Done():
 			return "", ctx.Err()
+		}
+	}
+}
+
+// UDP can deliver a delayed datagram from an earlier request. Keep reading
+// within the existing socket deadline until a reply matches this request.
+func ctReadUDPReply(conn net.Conn, secret string, requestNonce []byte) ([]byte, error) {
+	buf := make([]byte, 65535)
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		plain, _, err := ctOpen(secret, "reply", requestNonce, buf[:n])
+		if err == nil {
+			return plain, nil
 		}
 	}
 }
