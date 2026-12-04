@@ -307,11 +307,16 @@ func (q *muxLocalQueue) notifyBalanced() {
 
 		q.mu.Lock()
 		q.candidates = candidates[:0]
-		if i != nil && reserveVersion != i.reserveVersion {
-			continue
-		}
 		if q.closed || q.depth() == 0 {
 			return
+		}
+		if i != nil {
+			// A wire can close during sampling before its worker notifies
+			// the queue. Transfer the reserve before assigning ordinary work.
+			q.reserveInteractiveCarrier(i)
+			if reserveVersion != i.reserveVersion {
+				continue
+			}
 		}
 		// Other waiters can arrive or depart without changing the order of
 		// the candidates still present. A winner that rejoined is at the

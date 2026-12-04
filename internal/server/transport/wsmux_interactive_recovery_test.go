@@ -41,9 +41,17 @@ func TestWSSMuxInteractiveReserveMovesToAnExistingCarrier(t *testing.T) {
 }
 
 func TestWSSMuxReranksWhenAnOpeningCarrierGivesUpTheReserve(t *testing.T) {
+	t.Run("worker departure", func(t *testing.T) { testWSSMuxReserveLossDuringRanking(t, false) })
+	t.Run("wire closed before worker departure", func(t *testing.T) { testWSSMuxReserveLossDuringRanking(t, true) })
+}
+
+func testWSSMuxReserveLossDuringRanking(t *testing.T, closeWire bool) {
+	t.Helper()
 	q := newBalancedMuxLocalQueue(4)
 	q.interactive = &muxInteractiveQueue{port: 9001}
 	first := wsMuxWaiter(0, nil)
+	firstClosed := make(chan struct{})
+	first.done = firstClosed
 	started, resume := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
 	defer unblock()
@@ -70,7 +78,11 @@ func TestWSSMuxReranksWhenAnOpeningCarrierGivesUpTheReserve(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("carrier ranking did not start")
 	}
-	q.leave(first) // Only the reservation changes, not the ready list.
+	if closeWire {
+		close(firstClosed)
+	} else {
+		q.leave(first)
+	}
 	unblock()
 	select {
 	case ok := <-pushed:
@@ -81,6 +93,13 @@ func TestWSSMuxReranksWhenAnOpeningCarrierGivesUpTheReserve(t *testing.T) {
 		t.Fatal("carrier ranking did not finish")
 	}
 	takeScheduledWSMux(t, q, ordinary, 1)
+	if q.interactive.reserved != replacement {
+		t.Fatal("the available replacement did not inherit the reserve")
+	}
+	if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 2}, nil) {
+		t.Fatal("interactive request was rejected")
+	}
+	takeScheduledWSMux(t, q, replacement, 2)
 }
 
 func TestWSSMuxInteractiveReserveSkipsAnAssignedOrdinaryCarrier(t *testing.T) {
