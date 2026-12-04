@@ -265,7 +265,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 		if choice.waiter == nil {
 			choice = chooseReadyCarrier(candidates, nil)
 			if q.rankRTT {
-				choice = preferLowerRTT(candidates, choice, time.Now())
+				choice = preferLowerRTT(candidates, choice, time.Now(), interactive)
 			}
 		}
 		next := choice.waiter
@@ -368,9 +368,9 @@ const (
 )
 
 // Keep the normal carrier class and TCP pressure limit even if a sibling
-// is substantially faster. Let a single bulk relay share a faster socket,
-// but do not steer into multiple bulk relays above the normal choice's load.
-func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
+// is substantially faster. Preserve a quiet carrier for an interactive
+// request. Other traffic can share a faster socket with a single bulk relay.
+func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time, interactive bool) muxCarrierChoice {
 	if preferred.waiter == nil || preferred.waiter.rtt == nil {
 		return preferred
 	}
@@ -379,7 +379,10 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		return preferred
 	}
 	maxRTT := preferred.rtt - max(muxRTTMinImprovement, preferred.rtt*muxRTTMinPercent/100)
-	bulkLimit := max(1, preferred.waiter.bulkStreams.Load())
+	preferredBulkStreams := preferred.waiter.bulkStreams.Load()
+	bulkLimit := max(1, preferredBulkStreams)
+	keepQuiet := interactive && preferredBulkStreams == 0 &&
+		(preferred.waiter.bulk == nil || !preferred.waiter.bulk())
 	var best muxCarrierChoice
 	var bestBulkStreams int32
 	var bestRecentBulk bool
@@ -409,7 +412,7 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		}
 		bulkStreams := waiter.bulkStreams.Load()
 		recentBulk := waiter.bulk != nil && waiter.bulk()
-		if bulkStreams > bulkLimit {
+		if bulkStreams > bulkLimit || (keepQuiet && (bulkStreams > 0 || recentBulk)) {
 			continue
 		}
 		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&
