@@ -188,7 +188,7 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 		g := s.newGen(ctx)
 		go s.handleLoop(g)
 
-		enqueue := func(owner context.Context, confirmed <-chan struct{}) *smux.Session {
+		enqueue := func(owner context.Context, confirmation <-chan bool) *smux.Session {
 			t.Helper()
 			local, peer := net.Pipe()
 			t.Cleanup(func() { peer.Close() })
@@ -200,7 +200,7 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { session.Close() })
-			if !enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{Session: session, owner: owner, confirmed: confirmed}) {
+			if !enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{Session: session, owner: owner, confirmation: confirmation}) {
 				t.Fatal("carrier was rejected by the pool queue")
 			}
 			return session
@@ -216,28 +216,70 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 			}
 		}
 
-		confirmed := make(chan struct{})
+		confirmed := make(chan bool, 1)
 		enqueue(ctx, confirmed)
 		checkReady(0)
 		enqueue(ctx, nil)
 		checkReady(1)
-		close(confirmed)
+		confirmed <- true
 		checkReady(2)
 
-		abandoned := enqueue(ctx, make(chan struct{}))
+		failed := make(chan bool, 1)
+		abandoned := enqueue(ctx, failed)
 		checkReady(2)
-		abandoned.Close()
+		failed <- false
 		checkReady(2)
+		if !abandoned.IsClosed() {
+			t.Fatal("carrier whose acknowledgement failed was left open")
+		}
 
 		owner, replaceOwner := context.WithCancel(ctx)
-		lateConfirmation := make(chan struct{})
+		lateConfirmation := make(chan bool, 1)
 		replaced := enqueue(owner, lateConfirmation)
 		checkReady(2)
 		replaceOwner()
-		close(lateConfirmation)
+		lateConfirmation <- true
 		checkReady(2)
 		if !replaced.IsClosed() {
 			t.Fatal("carrier belonging to the replaced owner was left open")
+		}
+	})
+}
+
+func TestWSSMuxDeliversAnAcknowledgedCarrierThatClosesBeforeHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		g := &wsMuxGen{ctx: ctx, tunnelChannel: make(chan pooledMuxSession)}
+		local, peer := net.Pipe()
+		defer peer.Close()
+		cfg := smux.DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		carrier, err := smux.Client(local, cfg)
+		if err != nil {
+			local.Close()
+			t.Fatal(err)
+		}
+		defer carrier.Close()
+
+		confirmation := make(chan bool, 1)
+		go awaitWSMuxCarrierConfirmation(g, pooledMuxSession{
+			Session: carrier, owner: ctx, confirmation: confirmation,
+		})
+		synctest.Wait()
+		// The socket can close after the write succeeds and before the
+		// handler delivers its result.
+		carrier.Close()
+		synctest.Wait()
+		confirmation <- true
+		synctest.Wait()
+		select {
+		case ready := <-g.tunnelChannel:
+			if ready.Session != carrier || ready.confirmation != nil {
+				t.Fatal("worker received a carrier with the wrong admission state")
+			}
+		default:
+			t.Fatal("closed carrier with a successful acknowledgement never reached the worker")
 		}
 	})
 }

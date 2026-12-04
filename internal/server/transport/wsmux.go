@@ -420,12 +420,12 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				cfg := *s.smuxConfig
 				cfg.Version = version
 				var wire net.Conn
-				var confirm func(bool) error
-				var confirmed chan struct{}
+				var confirm func(bool) bool
+				var confirmation chan bool
 				switch {
 				case confirmAdmission:
 					wire, confirm = network.WSMuxAdmissionStream(conn)
-					confirmed = make(chan struct{})
+					confirmation = make(chan bool, 1)
 				case s.config.Mode == config.WSSMUX:
 					wire = network.WSMuxAnnouncementStream(conn)
 				default:
@@ -462,9 +462,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				}
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
 					return enqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
-						confirmed: confirmed,
-
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
+						confirmation: confirmation,
 						pressure:     pressure,
 						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
@@ -475,10 +474,12 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 				})
 				handedOff = accepted
 				if confirm != nil {
-					if err := confirm(accepted); err != nil {
-						session.Close()
-					} else if accepted {
-						close(confirmed)
+					sent := confirm(accepted)
+					if accepted {
+						confirmation <- sent
+						if !sent {
+							session.Close()
+						}
 					}
 				}
 				if !accepted {
@@ -524,16 +525,20 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			return
 
 		case session := <-g.tunnelChannel:
-			if session.confirmed != nil {
+			if session.confirmation != nil {
 				select {
-				case <-session.confirmed:
+				case sent := <-session.confirmation:
+					if !sent {
+						session.Close()
+						continue
+					}
 				default:
 					// Keep the pool free to pick up other carriers.
 					go awaitWSMuxCarrierConfirmation(g, session)
 					continue
 				}
 			}
-			if session.IsClosed() || session.owner.Err() != nil {
+			if session.owner.Err() != nil {
 				session.Close()
 				continue
 			}
@@ -574,9 +579,11 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 
 func awaitWSMuxCarrierConfirmation(g *wsMuxGen, session pooledMuxSession) {
 	select {
-	case <-session.confirmed:
-	case <-session.CloseChan():
-		return
+	case sent := <-session.confirmation:
+		if !sent {
+			session.Close()
+			return
+		}
 	case <-session.owner.Done():
 		session.Close()
 		return
@@ -585,11 +592,11 @@ func awaitWSMuxCarrierConfirmation(g *wsMuxGen, session pooledMuxSession) {
 		return
 	}
 
-	// Deliver the existing entry to the same worker path once it is ready.
-	// The original enqueue already installed the close watcher.
+	// A confirmed carrier can be lost before a worker starts. Hand it off
+	// even when closed so the worker can account for the lost capacity.
+	session.confirmation = nil
 	select {
 	case g.tunnelChannel <- session:
-	case <-session.CloseChan():
 	case <-session.owner.Done():
 		session.Close()
 	case <-g.ctx.Done():
