@@ -231,7 +231,7 @@ func validateConfig(cfg *config.Config) error {
 	}
 
 	for _, check := range []func(*config.Config) error{
-		checkCarriers,
+		(*config.Config).ValidateReverseCarriers,
 		checkMPTCP,
 		checkManagedPaths,
 		naive.ValidateShort,
@@ -655,32 +655,6 @@ func checkSing(cfg *config.Config) error {
 		return fmt.Errorf("managed sing-box carriers require Linux")
 	}
 	return naive.ValidateSing(cfg)
-}
-
-func checkCarriers(cfg *config.Config) error {
-	if err := cfg.Server.CarrierOptions.Validate(cfg.Server.Transport, false); err != nil {
-		return err
-	}
-	if err := cfg.Client.CarrierOptions.Validate(cfg.Client.Transport, true); err != nil {
-		return err
-	}
-	for _, tr := range cfg.Client.FallbackTransports {
-		if err := cfg.Client.CarrierOptions.Validate(tr, true); err != nil {
-			return err
-		}
-	}
-	serverSSH := cfg.Server.Transport == config.SSH
-	for _, tr := range cfg.Server.FallbackTransports {
-		serverSSH = serverSSH || tr == config.SSH
-	}
-	if serverSSH {
-		host, _, err := net.SplitHostPort(cfg.Server.BindAddr)
-		ip := net.ParseIP(host)
-		if err != nil || ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("SSH tunnel relay must bind to a loopback address")
-		}
-	}
-	return nil
 }
 
 func checkTCPFWD(cfg *config.Config) error {
