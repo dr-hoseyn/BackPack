@@ -35,7 +35,6 @@ type wsMuxGen struct {
 	openRetries       atomic.Uint64
 	admissionRejected atomic.Uint64
 	admissionSlots    chan struct{}
-	confirmSlots      chan struct{}
 	interactiveSlots  chan struct{}
 	ctx               context.Context
 	tunnelChannel     chan pooledMuxSession
@@ -43,6 +42,7 @@ type wsMuxGen struct {
 	reqNewConnChan    chan struct{}
 	capacityRequests  chan int64
 	usageMonitor      *traffic.Usage
+	confirmSlots      chan struct{}
 	// seat holds the client this generation serves, and serving starts what
 	// outlives any one client — once, whichever claim comes first. See
 	// clientSeat.
@@ -201,7 +201,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	}
 	g := &wsMuxGen{
 		admissionSlots:   slots,
-		confirmSlots:     confirmSlots,
 		interactiveSlots: interactiveSlots,
 		ctx:              ctx,
 		tunnelChannel:    make(chan pooledMuxSession, s.config.ChannelSize),
@@ -210,6 +209,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		reqNewConnChan:   make(chan struct{}, s.config.ChannelSize),
 		capacityRequests: capacityRequests,
 		usageMonitor:     s.usageMonitor(ctx),
+		confirmSlots:     confirmSlots,
 	}
 	if s.config.Mode == config.WSSMUX {
 		metrics.RegisterWSMuxAdmission(ctx, func() metrics.WSMuxAdmissionStats {
