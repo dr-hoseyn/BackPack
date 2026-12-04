@@ -30,22 +30,25 @@ func (f *fakeEngine) RestartTransport() error {
 // tunnel name to dial.
 func serveTest(t *testing.T, h Handler) string {
 	t.Helper()
+	const name = "fr-relay"
 	prev := Dir
 	Dir = t.TempDir()
 	t.Cleanup(func() { Dir = prev })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	t.Cleanup(func() { cancel(); <-done })
 
 	ready := make(chan error, 1)
-	go func() { defer close(done); ready <- Serve(ctx, "fr-relay", h) }()
+	go func() { defer close(done); ready <- Serve(ctx, name, h) }()
 
-	// Serve blocks in Accept, so its readiness is the socket existing.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(SocketPath("fr-relay")); err == nil {
-			return "fr-relay"
+	// A ping confirms that the listener has set permissions and is
+	// answering requests.
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	for wait.Err() == nil {
+		if err := AskContext(wait, name, OpPing, nil); err == nil {
+			return name
 		}
 		select {
 		case err := <-ready:
@@ -54,7 +57,7 @@ func serveTest(t *testing.T, h Handler) string {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("the socket never appeared")
+	t.Fatal("the engine never answered a readiness ping")
 	return ""
 }
 
