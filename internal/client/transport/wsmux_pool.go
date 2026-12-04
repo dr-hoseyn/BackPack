@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/controlwire"
+	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -43,7 +44,8 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 					c.finishTunnelDial(finish)
 					return
 				}
-				if !errors.Is(c.dialReservedTunnel(expires, finish), errWSMuxUpgradeDeferred) {
+				err := c.dialReservedTunnel(expires, finish)
+				if !errors.Is(err, errWSMuxUpgradeDeferred) && !errors.Is(err, network.ErrWSMuxCapacity) {
 					return
 				}
 			}

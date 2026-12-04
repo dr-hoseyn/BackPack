@@ -344,10 +344,14 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 	cfg := c.config
 	options := *mux
 	var attempted atomic.Bool
+	var capacityErr error
 	if cfg.Mode == config.WSSMUX {
 		defer func() {
-			// A local capacity gate and an HTTP admission rejection share
-			// a cause. Only the former leaves the original request unsent.
+			// A later route failure can explain the same unsuccessful
+			// round without erasing an earlier admission rejection.
+			if capacityErr != nil && resultErr != nil && !errors.Is(resultErr, network.ErrWSMuxCapacity) {
+				resultErr = errors.Join(resultErr, capacityErr)
+			}
 			if !attempted.Load() && (errors.Is(resultErr, errWSMuxCooldown) || errors.Is(resultErr, network.ErrWSMuxCapacity)) {
 				resultErr = fmt.Errorf("%w: %w", errWSMuxUpgradeDeferred, resultErr)
 			}
@@ -459,6 +463,9 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 			return
 		}
 		err = dialErr
+		if errors.Is(dialErr, network.ErrWSMuxCapacity) {
+			capacityErr = dialErr
+		}
 		if cfg.Mode != config.WSSMUX && ctx.Err() == nil && !start.IsZero() {
 			c.dataRoutes.recordResult(addr, start, dialErr, false)
 		}
