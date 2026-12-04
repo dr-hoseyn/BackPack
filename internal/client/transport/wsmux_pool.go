@@ -11,30 +11,34 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
-// wssMuxPendingCapacityRequests keeps one request while the pending or live
-// pool limit is reached. Pool maintenance only repairs the pool's target.
+// wssMuxPendingCapacityRequests keeps one request while routes cool down
+// or pending and live pool slots are occupied. Floor repair is independent.
 func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func() {
-	canDial := c.dataDialGate()
+	endpoints := c.config.Endpoints.All()
 	var waiting atomic.Bool
 	return func() {
 		atomic.AddInt32(&c.loadConnections, 1)
-		if !canDial() {
+		now := time.Now()
+		deadline := now.Add(controlwire.ForwardPairingTimeout)
+		retryAt := c.dataRoutes.nextEligible(endpoints, now)
+		if retryAt.IsZero() || !retryAt.Before(deadline) || (retryAt.After(now) && waiting.Load()) {
 			return
 		}
-		deadline := time.Now().Add(controlwire.ForwardPairingTimeout)
 		c.state.Go(func() {
 			if ctx.Err() != nil || !time.Now().Before(deadline) {
 				return
 			}
-			finish := c.reserveTunnelDial()
+			var finish func()
+			if c.dataRoutes.anyAvailable(endpoints, time.Now()) {
+				finish = c.reserveTunnelDial()
+			}
 			if finish == nil && waiting.CompareAndSwap(false, true) {
-				finish = c.waitForTunnelDial(ctx, deadline, canDial)
+				finish = c.waitForTunnelDial(ctx, deadline, endpoints)
 				waiting.Store(false)
 			}
 			if finish != nil {
 				if ctx.Err() != nil || !time.Now().Before(deadline) {
-					finish()
-					c.notifyPoolSlotRelease()
+					c.finishTunnelDial(finish)
 					return
 				}
 				c.dialReservedTunnel(finish)
@@ -43,10 +47,25 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 	}
 }
 
-func (c *WsMuxTransport) waitForTunnelDial(ctx context.Context, deadline time.Time, canDial func() bool) func() {
+func (c *WsMuxTransport) waitForTunnelDial(ctx context.Context, deadline time.Time, endpoints []string) func() {
 	wait, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	for wait.Err() == nil && time.Now().Before(deadline) && canDial() {
+	for wait.Err() == nil {
+		now := time.Now()
+		retryAt := c.dataRoutes.nextEligible(endpoints, now)
+		if retryAt.IsZero() || !retryAt.Before(deadline) {
+			return nil
+		}
+		if retryAt.After(now) {
+			timer := time.NewTimer(time.Until(retryAt))
+			select {
+			case <-wait.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			continue
+		}
 		if finish := c.reserveTunnelDial(); finish != nil {
 			return finish
 		}

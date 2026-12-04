@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -67,7 +68,14 @@ func TestEveryDialerRetryBacksOff(t *testing.T) {
 }
 
 func TestKCPClientDNSStopsWithItsDialAttempt(t *testing.T) {
-	if mode := os.Getenv("BACKPACK_KCP_DNS_AUDIT"); mode != "" {
+	mode := os.Getenv("BACKPACK_KCP_DNS_AUDIT")
+	if mode == "" {
+		runKCPDNSAuditSubprocesses(t)
+		return
+	}
+	// Let the test observe the stalled lookup before the dial deadline.
+	// A paused test process must not consume the resolver's test budget.
+	synctest.Test(t, func(t *testing.T) {
 		parts := strings.Split(mode, ":")
 		started, release := make(chan struct{}, 2), make(chan struct{})
 		defer close(release)
@@ -124,8 +132,10 @@ func TestKCPClientDNSStopsWithItsDialAttempt(t *testing.T) {
 			// never changes its own resolver or retains a stalled dial worker.
 			t.Fatal("KCP DNS ignored client cancellation or configured dial timeout")
 		}
-		return
-	}
+	})
+}
+
+func runKCPDNSAuditSubprocesses(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
