@@ -284,7 +284,7 @@ func (p poolSizer) maintain() {
 		// A loss can arrive while all pending slots are taken. Keep its
 		// early repair pending so the next successful dial can free room
 		// for it. Once a batch launches, the next tick owns further repairs.
-		if repairAfterLoss {
+		if repairAfterLoss && !repairedEarly {
 			target := p.size
 			if p.adaptiveWS {
 				target = newPoolSize
