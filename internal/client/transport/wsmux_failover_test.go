@@ -627,6 +627,49 @@ func testOrdinaryDataFallback(t *testing.T, stall bool) {
 	})
 }
 
+func TestWSSMuxLaterStartedSuccessKeepsAnActiveCapacityCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var routes wsMuxDataRoutes
+		const addr = "data"
+
+		rejected := time.Now()
+		if probe, err := routes.begin(addr, rejected, time.Time{}); err != nil || probe {
+			t.Fatalf("first upgrade was not admitted: probe=%t, err=%v", probe, err)
+		}
+		time.Sleep(time.Millisecond)
+		accepted := time.Now()
+		if probe, err := routes.begin(addr, accepted, time.Time{}); err != nil || probe {
+			t.Fatalf("parallel upgrade was not admitted: probe=%t, err=%v", probe, err)
+		}
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, rejected, time.Time{}, false, network.ErrWSMuxCapacity)
+		fullUntil := routes.routes[addr].fullUntil
+		if !fullUntil.After(time.Now()) {
+			t.Fatal("server rejection did not start a capacity cooldown")
+		}
+
+		time.Sleep(time.Millisecond)
+		routes.finish(addr, accepted, time.Time{}, false, nil)
+		state := routes.routes[addr]
+		if !state.fullUntil.Equal(fullUntil) || state.handshake <= 0 {
+			t.Fatalf("parallel success did not preserve the cooldown and sample the handshake: %+v", state)
+		}
+		if _, err := routes.begin(addr, time.Now(), time.Time{}); !errors.Is(err, network.ErrWSMuxCapacity) {
+			t.Fatalf("capacity cooldown was bypassed: %v", err)
+		}
+
+		time.Sleep(time.Until(fullUntil))
+		started := time.Now()
+		if probe, err := routes.begin(addr, started, time.Time{}); err != nil || !probe {
+			t.Fatalf("expired cooldown did not admit a recovery probe: probe=%t, err=%v", probe, err)
+		}
+		routes.finish(addr, started, time.Time{}, true, nil)
+		if state := routes.routes[addr]; !state.fullUntil.IsZero() || !state.available(time.Now()) {
+			t.Fatalf("successful probe did not clear the expired cooldown: %+v", state)
+		}
+	})
+}
+
 func TestWSSMuxCapacityDoesNotCountAsRouteFailure(t *testing.T) {
 	var routes wsMuxDataRoutes
 	now := time.Now()

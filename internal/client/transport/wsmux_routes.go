@@ -173,6 +173,7 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		r.routes = make(map[string]wsMuxDataRoute)
 	}
 	state := r.routes[addr]
+	capacityRetryAt := state.fullUntil
 	state.attempts++
 	now := time.Now()
 	full := errors.Is(err, network.ErrWSMuxCapacity)
@@ -242,6 +243,11 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 				state.handshake = (3*state.handshake + elapsed) / 4
 			}
 		}
+	}
+	// An upgrade already in flight can use a slot granted before the
+	// rejection. Its success cannot clear an active admission cooldown.
+	if adaptive && err == nil && now.Before(capacityRetryAt) {
+		state.fullUntil = capacityRetryAt
 	}
 	r.routes[addr] = state
 }
