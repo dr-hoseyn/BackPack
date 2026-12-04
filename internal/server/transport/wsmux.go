@@ -91,6 +91,7 @@ type WsMuxConfig struct {
 	MaxFrameSize     int
 	MaxReceiveBuffer int
 	MaxStreamBuffer  int
+	HalfClose        time.Duration
 	Mode             config.TransportType // ws or wss
 	ProxyProtocol    bool
 	// MSS caps the largest TCP segment the accepted tunnel connections send.
@@ -478,7 +479,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				if s.config.Mode == config.WSSMUX {
 					carrier = conn.NetConn()
 				}
-				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release)
+				var muxProgress *network.MuxWriteProgress
+				if s.config.HalfClose > 0 {
+					muxProgress = new(network.MuxWriteProgress)
+				}
+				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release, muxProgress)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
 					if confirm != nil {
@@ -509,6 +514,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					enqueued := tryEnqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
 						confirmation: confirmation,
+						muxProgress:  muxProgress,
 						pressure:     pressure,
 						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
@@ -615,6 +621,7 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	}
 
 	loop := s.session(g, session.owner)
+	loop.muxProgress = session.muxProgress
 	loop.pressure = session.pressure
 	loop.rtt = session.rtt
 	loop.bulk = session.bulk
@@ -708,6 +715,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 	}
 	loop := muxSession{
 		relayFrame:    frameSize,
+		halfClose:     s.config.HalfClose,
 		tracePort:     s.tracePort,
 		ctx:           owner,
 		local:         g.localChannel,

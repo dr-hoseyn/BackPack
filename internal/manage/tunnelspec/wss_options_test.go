@@ -228,3 +228,63 @@ func TestWSMuxPresetsRespectTheClientSessionCeiling(t *testing.T) {
 		}
 	}
 }
+
+func TestHalfCloseTimeoutSurvivesAnUnrelatedEdit(t *testing.T) {
+	if err := os.MkdirAll(app.ConfigDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"server", "client"} {
+		t.Run(role, func(t *testing.T) {
+			f, err := os.CreateTemp(app.ConfigDir, "half-close-edit-*.toml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.Remove(f.Name())
+			addrKey := "bind_addr"
+			if role == "client" {
+				addrKey = "remote_addr"
+			}
+			_, writeErr := fmt.Fprintf(f, "[%s]\n%s = %q\ntransport = %q\nhalf_close_timeout = 90\n", role, addrKey, "127.0.0.1:443", "wssmux")
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			name := strings.TrimSuffix(filepath.Base(f.Name()), ".toml")
+			spec, err := Load(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.KeepAlive = 60
+			var cfg config.Config
+			if _, err := toml.Decode(spec.Render(), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.Server.HalfCloseTimeout
+			if role == "client" {
+				got = cfg.Client.HalfCloseTimeout
+			}
+			if got != 90 {
+				t.Fatalf("ordinary edit changed half_close_timeout from 90 to %d", got)
+			}
+			spec.HalfCloseTimeout = 0
+			if strings.Contains(spec.Render(), "half_close_timeout") {
+				t.Fatal("an unset option added a redundant config key")
+			}
+			before := []byte(spec.Render())
+			spec.HalfCloseTimeout = -1
+			after := []byte(spec.Render())
+			check := func(stage string, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "half_close_timeout") {
+					t.Errorf("%s returned %v, want a half_close_timeout error", stage, err)
+				}
+			}
+			check("edit validation", spec.ValidateEdit())
+			_, err = PreviewChange(before, after)
+			check("preview", err)
+			check("prepare apply", prepareEditResources("half-close-edit", after))
+		})
+	}
+}
