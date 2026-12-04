@@ -156,6 +156,7 @@ func (l *lifecycle) restart(teardown, reset, start func()) {
 	metrics.ClearPool()
 	metrics.ClearPeer()
 	drain(l.controlFlow)
+	drain(l.poolDialReleased)
 
 	l.logger.SetLevel(level)
 

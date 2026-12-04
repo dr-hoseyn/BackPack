@@ -108,7 +108,6 @@ func (c *WsMuxTransport) Restart() {
 		if c.poolReady != nil {
 			drain(c.poolReady)
 		}
-		drain(c.poolDialReleased)
 		c.dataRoutes.reset()
 	}, c.Start)
 }
