@@ -180,7 +180,11 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
 		state.started = started
 		state.retryAt = time.Time{}
-		state.fullUntil = time.Time{}
+		// An upgrade already in flight can use a slot granted before the
+		// rejection. Its success cannot clear an active admission cooldown.
+		if !adaptive || err != nil || !now.Before(state.fullUntil) {
+			state.fullUntil = time.Time{}
+		}
 		if err != nil {
 			state.lastFailureAt = now
 			switch {
