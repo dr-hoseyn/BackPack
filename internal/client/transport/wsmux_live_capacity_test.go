@@ -72,7 +72,7 @@ func TestWSSMuxCapacityRequestWaitsForALivePoolSlot(t *testing.T) {
 
 	request := client.control().asked
 	for range 8 {
-		request()
+		request(time.Now())
 	}
 	select {
 	case <-carriers:

@@ -32,6 +32,7 @@ type wsMuxDataRoute struct {
 type wsMuxDataRoutes struct {
 	mu             sync.Mutex
 	routes         map[string]wsMuxDataRoute
+	changed        chan struct{}
 	fallbackCursor atomic.Uint64
 }
 
@@ -57,8 +58,8 @@ func (r *wsMuxDataRoutes) anyAvailable(endpoints []string, now time.Time) bool {
 	return false
 }
 
-// nextEligible returns the earliest known end of a route cooldown. A route
-// with a running probe already has a dial pending, with no known completion.
+// nextEligible returns the earliest known end of a route cooldown.
+// A running probe has no known completion time.
 func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -80,6 +81,46 @@ func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) time.T
 		}
 	}
 	return earliest
+}
+
+func (r *wsMuxDataRoutes) waitAvailable(ctx context.Context, endpoints []string) bool {
+	deadline, bounded := ctx.Deadline()
+	var changed <-chan struct{}
+	for ctx.Err() == nil {
+		now := time.Now()
+		if bounded && !now.Before(deadline) {
+			return false
+		}
+		retryAt := r.nextEligible(endpoints, now)
+		if retryAt.Equal(now) {
+			return ctx.Err() == nil && (!bounded || time.Now().Before(deadline))
+		}
+		if changed == nil {
+			r.mu.Lock()
+			if r.changed == nil {
+				r.changed = make(chan struct{}, 1)
+			}
+			changed = r.changed
+			r.mu.Unlock()
+			// A route may have changed before we subscribed.
+			continue
+		}
+		var timer *time.Timer
+		var retry <-chan time.Time
+		if !retryAt.IsZero() && (!bounded || retryAt.Before(deadline)) {
+			timer = time.NewTimer(time.Until(retryAt))
+			retry = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-retry:
+		case <-changed:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+	return false
 }
 
 func (r *wsMuxDataRoutes) blockedReason(endpoints []string, now time.Time) error {
@@ -129,6 +170,10 @@ func (r *wsMuxDataRoutes) finish(addr string, started, retryOf time.Time, probe 
 	// about this endpoint. Release the probe so the next round can try it.
 	if !errors.Is(err, context.Canceled) {
 		r.recordLocked(addr, started, retryOf, err, true, probe)
+	}
+	select {
+	case r.changed <- struct{}{}:
+	default:
 	}
 }
 
@@ -241,6 +286,7 @@ func (r *wsMuxDataRoutes) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	clear(r.routes)
+	r.changed = nil
 	r.fallbackCursor.Store(0)
 }
 
