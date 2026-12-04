@@ -1,5 +1,43 @@
 # Changelog
 
+## v1.28.0 — 2026-12-05
+
+- Replace failed WSSMux data carriers as soon as their session slots are free,
+  preserve queued users during repair, and keep slow control routes eligible
+  for a full retry window.
+- Keep carrier admission within both peers' session limits. Honor request
+  deadlines through TLS upgrades and preserve failover attempts and server
+  capacity signals when parallel upgrades finish in different orders.
+- Route interactive traffic away from bulk traffic and reassign the
+  interactive reserve when its carrier closes or drains. Keep a stalled
+  stream announcement or PROXY header within the pairing deadline.
+- Add the optional `half_close_timeout` setting for WS Mux and WSSMux.
+  Stalled half-closed relays can release their sockets while other streams
+  on the same connection continue.
+- Stop stalled forwarded UDP streams from holding session slots. Keep active
+  UDP flows and cancel obsolete backend probes when a tunnel reconnects.
+- Preserve TLS, edge and transport tuning when editing fallback settings.
+  Validate private WSS tokens, session ceilings and SSH prerequisites before
+  applying changes.
+- Keep a lone tunnel transport reconnecting during outages. Retain fallback
+  transports that connect by their deadline and improve connection tests'
+  handling of rejected TLS protocols, delayed UDP replies and cancellation.
+- Update `golang.org/x/net` to v0.63.0.
+
+<div dir="rtl">
+
+پس از قطع یکی از مسیرهای دادهٔ WSSMux، مسیر جایگزین با آزادشدن ظرفیت باز
+می‌شود و اتصال‌های منتظر در صف می‌مانند. تلاش از مسیرهای پشتیبان و بازیابی
+کانال کنترل بهتر شده است. ترافیک تعاملی از مسیرهای درگیر انتقال حجیم دور
+می‌ماند و در صورت قطع مسیر رزرو، مسیر سالمی جای آن را می‌گیرد.
+
+گزینهٔ اختیاری `half_close_timeout` رلهٔ نیمه‌بسته و بی‌پیشرفت را می‌بندد
+تا استریم‌های دیگر روی همان اتصال ادامه پیدا کنند. مدیریت استریم‌های UDP
+و اعتبارسنجی توکن و سقف نشست هم بهبود یافته است. ویرایش تونل تنظیمات TLS و
+مسیرهای پشتیبان را حفظ می‌کند.
+
+</div>
+
 ## v1.27.1 — 2026-11-24
 
 - Improve WSSMux carrier recovery across configured endpoints while preserving

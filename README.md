@@ -1,5 +1,10 @@
 # dr-hoseyn fork
 
+**v1.28.0** improves WSSMux recovery after carrier loss, keeps interactive
+traffic on responsive carriers, and adds an optional idle timeout for
+half-closed WS Mux and WSSMux relays.
+[Release notes](CHANGELOG.md#v1280--2026-12-05).
+
 **v1.27.1** improves WSSMux carrier recovery and diagnostics, adds optional
 physical session limits, and supports per-endpoint connection settings.
 [Release notes](CHANGELOG.md#v1271--2026-11-24).
