@@ -238,7 +238,9 @@ func (c *WsMuxTransport) poolMaintainer() {
 func (c *WsMuxTransport) control() controlLoop {
 	owner := c.state.Ctx()
 	loop := c.lifecycle.control(controlwire.WS(c.state.WSConn()), c.config.KeepAlive, c.tunnelDialer, func() {
-		c.restartGeneration(owner, nil, c.resetAfterRestart, c.Start)
+		c.restartWhen(func() bool {
+			return c.state.Ctx() == owner && owner.Err() == nil
+		}, nil, c.resetAfterRestart, c.Start)
 	})
 	loop.echoBeats = true
 	if c.config.Mode == config.WSSMUX {

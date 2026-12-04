@@ -97,18 +97,18 @@ func (l *lifecycle) WaitStopped() {
 // control channel (optional); reset clears the transport's own per-generation
 // state (optional); start begins the next generation.
 func (l *lifecycle) restart(teardown, reset, start func()) {
-	l.restartGeneration(nil, teardown, reset, start)
+	l.restartWhen(nil, teardown, reset, start)
 }
 
-// Automatic recovery is tied to the generation that observed the failure.
-// Check ownership under the same lock that replaces the generation.
-func (l *lifecycle) restartGeneration(owner context.Context, teardown, reset, start func()) {
+// Check an automatic recovery's precondition under the lock that replaces
+// the generation. Manual restarts do not need a precondition.
+func (l *lifecycle) restartWhen(canRestart func() bool, teardown, reset, start func()) {
 	if !l.restartMutex.TryLock() {
 		l.logger.Warn("client is already restarting")
 		return
 	}
 	defer l.restartMutex.Unlock()
-	if owner != nil && (l.state.Ctx() != owner || owner.Err() != nil) {
+	if canRestart != nil && !canRestart() {
 		return
 	}
 
