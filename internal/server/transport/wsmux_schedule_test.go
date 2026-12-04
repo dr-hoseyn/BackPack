@@ -552,7 +552,7 @@ func TestWSMuxPrefersMateriallyFasterReadyCarrier(t *testing.T) {
 		t.Fatal("the RTT fallback steered into multiple bulk relays")
 	}
 	fast.bulkStreams.Store(0)
-	fast.interactive = true
+	fast.interactive.Store(true)
 	if got := rankReadyCarrier(carriers).waiter; got != slow {
 		t.Fatal("the RTT fallback displaced the normal carrier class")
 	}
