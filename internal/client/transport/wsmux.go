@@ -515,11 +515,13 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			}
 		}
 		if !raced {
-			// A single slot still gives the first timed-out route the full
-			// remaining window, so a viable preferred route has time to recover.
-			budget := func() time.Duration { return time.Until(deadline) }
-			if conn := try(routes[0], budget, slowStarted[0]); conn != nil {
-				return conn, nil
+			// A single slot gives one route the full remaining window.
+			// Rotate across rounds so a stalled route cannot take every turn.
+			if i := c.dataRoutes.nextContinuation(routes, slowStarted[:slowCount]); i >= 0 {
+				budget := func() time.Duration { return time.Until(deadline) }
+				if conn := try(routes[i], budget, slowStarted[i]); conn != nil {
+					return conn, nil
+				}
 			}
 		}
 	}

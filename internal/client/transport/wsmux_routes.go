@@ -27,6 +27,8 @@ type wsMuxDataRoute struct {
 	handshake     time.Duration
 	failureStreak int
 	probe         bool
+
+	lastContinuation time.Time
 }
 
 type wsMuxDataRoutes struct {
@@ -142,6 +144,25 @@ func (r *wsMuxDataRoutes) quickBudget(addr string, fallback, limit time.Duration
 	return min(limit, max(fallback, min(3*time.Second, 2*duration)))
 }
 
+// nextContinuation prefers the route that has gone longest without a
+// continuation. Equal histories keep the original preference order.
+func (r *wsMuxDataRoutes) nextContinuation(addrs []string, quickStarted []time.Time) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	best := -1
+	var oldest time.Time
+	for i, addr := range addrs {
+		state := r.routes[addr]
+		if state.probe || state.retryAt.IsZero() || !state.started.Equal(quickStarted[i]) {
+			continue
+		}
+		if best == -1 || state.lastContinuation.Before(oldest) {
+			best, oldest = i, state.lastContinuation
+		}
+	}
+	return best
+}
+
 func (r *wsMuxDataRoutes) record(addr string, started time.Time, success bool) {
 	var err error
 	if !success {
@@ -178,6 +199,9 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, 
 		(!state.retryAt.IsZero() || !state.fullUntil.IsZero()) && started.Before(state.lastFailureAt)
 	if !started.Before(state.started) && !inFlightFailure {
 		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
+		if sameRound {
+			state.lastContinuation = started
+		}
 		state.started = started
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}

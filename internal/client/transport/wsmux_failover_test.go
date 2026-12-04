@@ -334,19 +334,23 @@ func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
 }
 
 func TestWSSMuxSlowBackupRemainsEligibleAfterBothQuickAttemptsTimeOut(t *testing.T) {
-	testWSSMuxSlowRouteWithin(t, 2, 1, 1050*time.Millisecond, 2, 0, 3*time.Second)
+	testWSSMuxSlowRouteWithin(t, 2, 1, 1050*time.Millisecond, 2, 0, 3*time.Second, 1)
 }
 
 func TestWSSMuxOneUpgradeSlotKeepsFullContinuationBudget(t *testing.T) {
-	testWSSMuxSlowRouteWithin(t, 2, 0, 1700*time.Millisecond, 1, 0, 4*time.Second)
+	testWSSMuxSlowRouteWithin(t, 2, 0, 1700*time.Millisecond, 1, 0, 4*time.Second, 1)
+}
+
+func TestWSSMuxOneUpgradeSlotGivesSlowBackupAContinuation(t *testing.T) {
+	testWSSMuxSlowRouteWithin(t, 2, 1, 1100*time.Millisecond, 1, 0, 3500*time.Millisecond, 2)
 }
 
 func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
 	t.Helper()
-	testWSSMuxSlowRouteWithin(t, routeCount, healthyIndex, delay, freeSlots, releaseAfter, time.Second)
+	testWSSMuxSlowRouteWithin(t, routeCount, healthyIndex, delay, freeSlots, releaseAfter, time.Second, 1)
 }
 
-func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter, dialTimeout time.Duration) {
+func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter, dialTimeout time.Duration, rounds int) {
 	t.Helper()
 	const token = "slow-primary-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
@@ -397,16 +401,30 @@ func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay
 		busy--
 	}
 	mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
-	conn, err := client.dialTunnel(t.Context(), &mux)
-	if got := len(client.upgradeSlots); got != busy {
-		t.Errorf("upgrade slots in use after the round = %d, want %d", got, busy)
-	}
-	if err != nil {
-		t.Fatalf("healthy route should connect within the round: %v", err)
-	}
-	defer conn.Close()
-	if got := conn.RemoteAddr().String(); got != healthyAddr {
-		t.Fatalf("connected to %s, want healthy route %s", got, healthyAddr)
+	for round := 1; round <= rounds; round++ {
+		conn, err := client.dialTunnel(t.Context(), &mux)
+		if got := len(client.upgradeSlots); got != busy {
+			t.Errorf("upgrade slots in use after round %d = %d, want %d", round, got, busy)
+		}
+		if err == nil {
+			got := conn.RemoteAddr().String()
+			conn.Close()
+			if got != healthyAddr {
+				t.Fatalf("connected to %s, want healthy route %s", got, healthyAddr)
+			}
+			return
+		}
+		if round == rounds {
+			t.Fatalf("healthy route should connect within %d round(s): %v", rounds, err)
+		}
+		// Start the next round after both cooldowns. Keep each route's
+		// history so the next round sees the previous continuation.
+		client.dataRoutes.mu.Lock()
+		for addr, route := range client.dataRoutes.routes {
+			route.retryAt = time.Now().Add(-time.Second)
+			client.dataRoutes.routes[addr] = route
+		}
+		client.dataRoutes.mu.Unlock()
 	}
 }
 
