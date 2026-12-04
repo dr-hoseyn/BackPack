@@ -348,12 +348,13 @@ func halfCloser(c net.Conn) interface{ CloseWrite() error } {
 }
 func finishDirection(from, to net.Conn, err error, guard *halfCloseGuard) {
 	if (err == nil || errors.Is(err, io.EOF)) && halfCloser(from) != nil {
-		if conn := halfCloser(to); conn != nil && conn.CloseWrite() == nil {
-			// One direction is done but the other stays open for the peer's
-			// reply. Arm the stall timeout (no-op when unconfigured) so a reply
-			// that never comes cannot pin the connection open forever.
+		if conn := halfCloser(to); conn != nil {
+			// Start at EOF. A smux FIN can wait behind a stalled carrier
+			// write, and the local TCP socket must still expire on time.
 			guard.arm()
-			return
+			if conn.CloseWrite() == nil {
+				return
+			}
 		}
 	}
 	from.Close()

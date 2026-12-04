@@ -10,7 +10,7 @@ import (
 
 const halfCloseWriteSize = 4 << 10
 
-// halfCloseGuard starts only after directional EOF has been propagated.
+// halfCloseGuard starts when a copy reaches directional EOF.
 // A separate timer leaves the adaptive buffer's TCP read probe independent.
 type halfCloseGuard struct {
 	idle      time.Duration

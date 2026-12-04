@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +150,11 @@ func TestHalfCloseTimeoutKeepsActiveRelayAlive(t *testing.T) {
 func newHalfCloseMuxPair(t *testing.T, recvWindow int, progress ...*network.MuxWriteProgress) (*smux.Session, *smux.Session, *smux.Stream, *smux.Stream) {
 	t.Helper()
 	left, right := net.Pipe()
+	return newHalfCloseMuxPairOn(t, left, right, recvWindow, progress...)
+}
+
+func newHalfCloseMuxPairOn(t *testing.T, left, right net.Conn, recvWindow int, progress ...*network.MuxWriteProgress) (*smux.Session, *smux.Session, *smux.Stream, *smux.Stream) {
+	t.Helper()
 	cfg := smux.DefaultConfig()
 	cfg.Version = 2
 	cfg.KeepAliveDisabled = true
@@ -299,6 +305,64 @@ func TestHalfCloseTimeoutClosesStalledMuxWrite(t *testing.T) {
 	buf := make([]byte, 2)
 	if _, err := io.ReadFull(sibling, buf); err != nil || string(buf) != "ok" {
 		t.Fatalf("sibling stream did not get its reply: %q, %v", buf, err)
+	}
+}
+
+type stalledMuxFIN struct {
+	net.Conn
+	firstFIN sync.Once
+	started  chan struct{}
+	release  chan struct{}
+}
+
+func (c *stalledMuxFIN) Write(p []byte) (int, error) {
+	const finCommand = 1
+	if len(p) >= 8 && p[1] == finCommand {
+		c.firstFIN.Do(func() { close(c.started) })
+		<-c.release
+	}
+	return c.Conn.Write(p)
+}
+
+func TestHalfCloseTimeoutStartsBeforeMuxFINCompletes(t *testing.T) {
+	left, right := net.Pipe()
+	wire := &stalledMuxFIN{Conn: right, started: make(chan struct{}), release: make(chan struct{})}
+	client, server, remote, local := newHalfCloseMuxPairOn(t, left, wire, 4096)
+	var once sync.Once
+	release := func() { once.Do(func() { close(wire.release) }) }
+	t.Cleanup(release)
+	peer, finished := startHalfCloseMuxRelay(t, local, RelayReadFrames{HalfClose: 150 * time.Millisecond})
+	if err := peer.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wire.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay never tried to send the half-close FIN")
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("local TCP connection stayed open behind the stalled FIN: %v", err)
+	}
+
+	release()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not finish after releasing the FIN")
+	}
+	sibling, siblingPeer := openHalfCloseMuxStream(t, client, server)
+	defer remote.Close()
+	defer sibling.Close()
+	defer siblingPeer.Close()
+	if _, err := siblingPeer.Write([]byte("ok")); err != nil {
+		t.Fatalf("half-close timeout closed the parent session: %v", err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(sibling, buf); err != nil || string(buf) != "ok" {
+		t.Fatalf("sibling stream reply = %q, err = %v", buf, err)
 	}
 }
 
