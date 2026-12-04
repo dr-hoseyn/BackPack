@@ -353,14 +353,19 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 			}
 		}()
 	}
-	dialUpgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (conn *websocket.Conn, err error) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	checkUpgradeStart := func(ctx context.Context, now time.Time) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		// Record the actual handshake start after waiting for an upgrade slot.
-		now := time.Now()
 		if !startBy.IsZero() && !attempted.Load() && !now.Before(startBy) {
-			return nil, errWSMuxUpgradeExpired
+			return errWSMuxUpgradeExpired
+		}
+		return nil
+	}
+	dialUpgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions, started *time.Time, retryOf time.Time) (conn *websocket.Conn, err error) {
+		now := time.Now()
+		if err := checkUpgradeStart(ctx, now); err != nil {
+			return nil, err
 		}
 		*started = now
 		if cfg.Mode == config.WSSMUX {
@@ -370,6 +375,15 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 			if admitErr != nil {
 				return nil, admitErr
 			}
+			// Admission may have waited behind a sibling updating route
+			// state. Only the time after that gate can start an upgrade.
+			now = time.Now()
+			if err := checkUpgradeStart(ctx, now); err != nil {
+				c.dataRoutes.finish(addr, *started, retryOf, probe, context.Canceled)
+				*started = time.Time{}
+				return nil, err
+			}
+			*started = now
 			attempted.Store(true)
 			defer func() { c.dataRoutes.finish(addr, *started, retryOf, probe, err) }()
 		}

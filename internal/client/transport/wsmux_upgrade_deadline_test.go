@@ -2,8 +2,10 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -44,6 +46,54 @@ func TestWSSMuxCapacityRequestExpiresWhileWaitingForTLSUpgradeSlot(t *testing.T)
 			t.Fatalf("expired request attempted an upgrade after a slot became free: %+v", routes)
 		}
 	})
+}
+
+func TestWSSMuxCapacityRequestExpiresDuringRouteAdmission(t *testing.T) {
+	const addr = "missing-port"
+	client := NewWSMuxClient(t.Context(), &WsMuxConfig{Mode: config.WSSMUX,
+		Endpoints: network.NewEndpoints(addr), EdgeIP: "127.0.0.1",
+		ConnPoolSize: 1, DialTimeOut: time.Second}, silentLogger())
+	client.dataRoutes.mu.Lock()
+	unlock := sync.OnceFunc(client.dataRoutes.mu.Unlock)
+	defer unlock()
+	// This route is ready for one recovery probe as soon as the gate
+	// can take the lock.
+	client.dataRoutes.routes = map[string]wsMuxDataRoute{
+		addr: {retryAt: time.Now().Add(-time.Second)},
+	}
+
+	startBy := time.Now().Add(400 * time.Millisecond)
+	result := make(chan error, 1)
+	go func() {
+		conn, err := client.dialTunnelBefore(t.Context(), &network.WSMuxOptions{}, startBy)
+		if conn != nil {
+			conn.Close()
+		}
+		result <- err
+	}()
+	for len(client.upgradeSlots) == 0 {
+		if !time.Now().Before(startBy) {
+			t.Fatal("the dial never took a TLS slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(time.Until(startBy) + 10*time.Millisecond)
+	unlock()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, errWSMuxUpgradeExpired) {
+			t.Fatalf("the expired request reached the dialer: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the expired request never returned")
+	}
+	if len(client.upgradeSlots) != 0 || !client.dataRoutes.available(addr, time.Now()) {
+		t.Fatal("the expired request still holds an upgrade slot or recovery probe")
+	}
+	if routes := client.dataRoutes.snapshot([]string{addr}); len(routes) != 0 {
+		t.Fatalf("the local wait produced a route outcome: %+v", routes)
+	}
 }
 
 func TestWSSMuxStartedUpgradeKeepsItsHandshakeBudget(t *testing.T) {
