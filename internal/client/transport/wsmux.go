@@ -75,14 +75,9 @@ type WsMuxConfig struct {
 func NewWSMuxClient(parentCtx context.Context, cfg *WsMuxConfig, logger *logrus.Logger) *WsMuxTransport {
 	// Initialize the TcpTransport struct
 	client := &WsMuxTransport{
-		smuxConfig: &smux.Config{
-			Version:           network.ResolveStaticMuxVersion(cfg.MuxVersion),
-			KeepAliveInterval: 20 * time.Second,
-			KeepAliveTimeout:  40 * time.Second,
-			MaxFrameSize:      network.WSMuxFrameSize(cfg.MaxFrameSize, cfg.Mode == config.WSSMUX),
-			MaxReceiveBuffer:  cfg.MaxReceiveBuffer,
-			MaxStreamBuffer:   cfg.MaxStreamBuffer,
-		},
+		smuxConfig: network.WSMuxSessionConfig(cfg.MuxVersion, network.MuxSettings{
+			MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
+		}, cfg.Mode == config.WSSMUX),
 		config:   cfg,
 		poolLost: make(chan struct{}, 1),
 	}
@@ -298,15 +293,7 @@ func (c *WsMuxTransport) dialReservedTunnel(finish func()) {
 
 	defer c.state.Own(tunnelWSConn)()
 
-	// Increment active connections counter
-	atomic.AddInt32(&c.poolConnections, 1)
-	ready()
-	select {
-	case c.poolReady <- struct{}{}:
-	default:
-	}
-
-	c.handleSession(tunnelWSConn, mux)
+	c.handleSession(tunnelWSConn, mux, ready)
 }
 
 // Limit concurrent TLS upgrades when a lost pool has a large target.
@@ -641,20 +628,7 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 	return conn, used
 }
 
-func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.WSMuxOptions) {
-	established := false
-	defer func() {
-		atomic.AddInt32(&c.poolConnections, -1)
-		c.notifyPoolSlotRelease()
-		if established && c.state.Ctx().Err() == nil {
-			select {
-			case c.poolLost <- struct{}{}:
-			default:
-			}
-		}
-	}()
-
-	// SMUX server
+func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.WSMuxOptions, finishDial func()) {
 	cfg := *c.smuxConfig
 	cfg.Version = mux.NegotiatedVersion
 	wire := network.WSMuxStream(tunnelConn)
@@ -668,8 +642,32 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 		return
 	}
 
-	established = true
+	ctx := c.state.Ctx()
+	if ctx.Err() != nil || session.IsClosed() {
+		session.Close()
+		return
+	}
+	defer func() {
+		atomic.AddInt32(&c.poolConnections, -1)
+		c.notifyPoolSlotRelease()
+		if ctx.Err() == nil {
+			select {
+			case c.poolLost <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, carrier)()
+
+	// Keep the pending reservation through session setup. Publish the live
+	// carrier before clearing that reservation so the ceiling holds.
+	atomic.AddInt32(&c.poolConnections, 1)
+	finishDial()
+	select {
+	case c.poolReady <- struct{}{}:
+	default:
+	}
+
 	backend := c.backend()
 	if backend.relayFrame > 0 {
 		backend.relayBudget = new(handlers.MuxRelayBufferBudget)

@@ -82,6 +82,9 @@ func confirmConfigChanges(preview tunnelspec.EditPreview) bool {
 }
 
 func reviewSpec(spec TunnelSpec) error {
+	if err := spec.ValidateEdit(); err != nil {
+		return err
+	}
 	preview, err := tunnelspec.PreviewBody(spec.Name, spec.Render())
 	if err != nil {
 		return err

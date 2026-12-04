@@ -123,10 +123,16 @@ func TestWSMuxRelayForwardsWithoutSessionGrowthCredit(t *testing.T) {
 }
 
 func TestWSMuxRelayReclaimsIdleTCPBufferAndResumesSameStream(t *testing.T) {
-	for _, version := range []int{1, 2} {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			sender, receiver := muxRelaySource(t, version)
+	for _, tc := range []struct {
+		version int
+		wrapped bool
+	}{{1, false}, {2, false}, {2, true}} {
+		t.Run(fmt.Sprintf("version=%d/wrapped=%t", tc.version, tc.wrapped), func(t *testing.T) {
+			sender, receiver := muxRelaySource(t, tc.version)
 			source, peer := muxTCPDestination(t)
+			if tc.wrapped {
+				source = relayTraceConn{source}
+			}
 			var budget MuxRelayBufferBudget
 			done := make(chan struct{})
 			go func() {
@@ -185,3 +191,8 @@ func TestWSMuxRelayReclaimsIdleTCPBufferAndResumesSameStream(t *testing.T) {
 		})
 	}
 }
+
+// Admission and backend traces wrap their TCP socket and delegate reads.
+type relayTraceConn struct{ net.Conn }
+
+func (c relayTraceConn) UnderlyingConn() net.Conn { return c.Conn }
