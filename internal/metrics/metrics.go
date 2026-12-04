@@ -263,10 +263,13 @@ func (c *Collector) Snapshot() Snapshot {
 		Peer:         currentPeer(),
 		Connected:    connected.Load(),
 	}
-	s.WSMuxData = wsMuxData.Load()
 	s.WSMuxAdmission = wsMuxAdmissionSnapshot()
-	if live, target, configured, mbps := PoolState(); configured > 0 {
-		s.Pool = &PoolStats{Live: live, Target: target, Configured: configured, Mbps: mbps}
+	if sample := currentPoolSample(); sample != nil {
+		s.WSMuxData = sample.data
+		if sample.stats.Configured > 0 {
+			stats := sample.stats
+			s.Pool = &stats
+		}
 	}
 	s.LocalService = localService.Load()
 	// What this process is holding. See runtime.go for why these are here and

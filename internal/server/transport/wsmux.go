@@ -580,7 +580,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
 	}
-	return muxSession{
+	loop := muxSession{
 		relayFrame:    frameSize,
 		tracePort:     s.tracePort,
 		ctx:           owner,
@@ -598,6 +598,10 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 			s.countGeneration(g.ctx, counter, delta)
 		},
 	}
+	if s.config.Mode == config.WSSMUX {
+		loop.udpWriteTimeout = udpIdleTimeout
+	}
+	return loop
 }
 
 // forwarder is this transport's forwarded ports for one generation.

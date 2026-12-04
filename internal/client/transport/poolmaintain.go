@@ -86,7 +86,7 @@ type poolSizer struct {
 	dialFailed       <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
 	sessions     *muxPoolSessions
-	reportData   func(idle int)
+	dataStats    func(idle int) *metrics.WSMuxDataStats
 	adaptiveWS   bool
 	canDial      func() bool
 	routeRetryAt func(time.Time) time.Time
@@ -125,6 +125,7 @@ func (p poolSizer) repair(target int) bool {
 // maintain reacts once a second. Growing by one every ten seconds took minutes
 // to absorb a burst while the server gives queued users only three seconds.
 func (p poolSizer) maintain() {
+	reporter := metrics.RegisterPool(p.ctx)
 	var quietSince time.Time
 	var wsGrowth wssMuxPoolGrowth
 	if p.adaptiveWS {
@@ -342,10 +343,13 @@ func (p poolSizer) maintain() {
 			// blocked. Keep the repair pending if a slot wakeup can help.
 			repairPending = !launched && p.dialSlotReleased != nil &&
 				int(atomic.LoadInt32(p.open)) < newPoolSize
-			metrics.ReportPool(openAvg, newPoolSize, p.size, mbps)
-			if p.reportData != nil {
-				p.reportData(tracked - active)
+			var data *metrics.WSMuxDataStats
+			if p.dataStats != nil {
+				data = p.dataStats(tracked - active)
 			}
+			reporter.Report(metrics.PoolStats{
+				Live: openAvg, Target: newPoolSize, Configured: p.size, Mbps: mbps,
+			}, data)
 			continue
 		}
 		// Keep an early repair pending while routes or pending slots block

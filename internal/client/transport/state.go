@@ -141,6 +141,12 @@ func (s *clientState) WSConn() *websocket.Conn {
 }
 
 func (s *clientState) SetWSConn(c *websocket.Conn) bool {
+	return s.adoptWSConn(c, nil)
+}
+
+// adoptWSConn can publish the accepted connection's status before a
+// concurrent shutdown seals the generation. publish must not call clientState.
+func (s *clientState) adoptWSConn(c *websocket.Conn, publish func()) bool {
 	s.mu.Lock()
 	if s.stopping || (s.ctx != nil && s.ctx.Err() != nil) {
 		s.mu.Unlock()
@@ -150,6 +156,9 @@ func (s *clientState) SetWSConn(c *websocket.Conn) bool {
 		return false
 	}
 	s.wsConn = c
+	if publish != nil {
+		publish()
+	}
 	s.mu.Unlock()
 	return true
 }

@@ -75,6 +75,11 @@ func (l *lifecycle) publish(ctx context.Context, cancel context.CancelFunc) {
 // Running reports whether a control channel is up.
 func (l *lifecycle) Running() bool { return connected(l.status.get()) }
 
+func (l *lifecycle) clearControlStatus() {
+	l.status.set("")
+	metrics.ClearPeer()
+}
+
 // WaitStopped joins this transport after its owner cancels it. A fallback or
 // reload must not publish its replacement while old pool dials and streams are
 // still winding down. Serialize with Restart so the generation being joined
@@ -88,9 +93,8 @@ func (l *lifecycle) WaitStopped() {
 	l.state.seal()
 	l.state.Wait()
 	l.state.CloseConn()
-	l.status.set("")
+	l.clearControlStatus()
 	metrics.ClearPool()
-	metrics.ClearPeer()
 }
 
 // restart ends the running generation and, unless the whole tunnel is shutting
@@ -98,11 +102,24 @@ func (l *lifecycle) WaitStopped() {
 // control channel (optional); reset clears the transport's own per-generation
 // state (optional); start begins the next generation.
 func (l *lifecycle) restart(teardown, reset, start func()) {
-	if !l.restartMutex.TryLock() {
+	l.restartWhen(nil, teardown, reset, start)
+}
+
+// Check an automatic recovery's precondition under the lock that replaces
+// the generation. Manual restarts do not need a precondition.
+func (l *lifecycle) restartWhen(canRestart func() bool, teardown, reset, start func()) {
+	if canRestart != nil {
+		// A concurrent control callback may hold the lock and then decide
+		// its generation is obsolete. Check this request after it leaves.
+		l.restartMutex.Lock()
+	} else if !l.restartMutex.TryLock() {
 		l.logger.Warn("client is already restarting")
 		return
 	}
 	defer l.restartMutex.Unlock()
+	if canRestart != nil && !canRestart() {
+		return
+	}
 
 	l.logger.Info("restarting client...")
 
@@ -111,12 +128,17 @@ func (l *lifecycle) restart(teardown, reset, start func()) {
 	level := l.logger.GetLevel()
 	l.logger.SetLevel(logrus.FatalLevel)
 
-	l.state.Stop()
+	l.state.seal()
+	l.clearControlStatus()
+	l.state.CloseConn()
 	if teardown != nil {
 		teardown()
 	}
 
 	l.state.Wait()
+	// A handshake that was already completing may have published status
+	// before noticing cancellation. Clear it again before the retry delay.
+	l.clearControlStatus()
 	timer := time.NewTimer(restartPause)
 	select {
 	case <-l.parentctx.Done():
@@ -133,28 +155,19 @@ func (l *lifecycle) restart(teardown, reset, start func()) {
 		// The level was turned down to hide the timeouts a teardown produces;
 		// leaving it there would silence the shutdown itself.
 		l.logger.SetLevel(level)
-		// Abandoning is not a reason to keep claiming a peer: this end
-		// publishes the status the panel reads and the "connected" flag the
-		// watchdog reads, and both used to survive a restart that gave up.
-		l.status.set("")
-		metrics.ClearPeer()
 		l.logger.Debug("restart abandoned: the tunnel is shutting down")
 		return
 	}
 
 	ctx, cancel := context.WithCancel(l.parentctx)
 	l.publish(ctx, cancel)
-	l.status.set("")
 	if reset != nil {
 		reset()
 	}
 	atomic.StoreInt32(&l.poolConnections, 0)
 	atomic.StoreInt32(&l.loadConnections, 0)
-	// The published pool figures and the peer belong to the run that just
-	// ended. Left behind, the panel would keep showing a connection that is
-	// gone until the new run's first tick replaced them.
+	// Pool figures belong to the run that just ended.
 	metrics.ClearPool()
-	metrics.ClearPeer()
 	drain(l.controlFlow)
 	drain(l.poolDialReleased)
 

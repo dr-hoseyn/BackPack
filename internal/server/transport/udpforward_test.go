@@ -11,7 +11,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/xtaci/smux"
 )
 
 // A source whose flow could not be started must be able to start one on its
@@ -222,6 +225,85 @@ func testForwarder(t *testing.T, target string) *udpForwarder {
 	}
 	t.Cleanup(fw.close)
 	return fw
+}
+
+func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
+	fw := testForwarder(t, "9000")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1, MaxConnections: 1}, silentLogger())
+	g := server.newGen(ctx)
+	forward := server.forwarder(g)
+	loop := server.session(g, ctx)
+	if loop.udpWriteTimeout != udpIdleTimeout {
+		t.Fatalf("WSSMux UDP write timeout = %v, want %v", loop.udpWriteTimeout, udpIdleTimeout)
+	}
+	loop.udpWriteTimeout = 150 * time.Millisecond
+
+	a, b := net.Pipe()
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	session, err := smux.Client(a, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	peer, err := smux.Server(b, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
+	server.countGeneration(g.ctx, &server.sessionCounter, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		loop.run(session)
+	}()
+	defer func() { cancel(); session.Close(); <-done }()
+
+	source := netip.MustParseAddrPort("127.0.0.1:1234")
+	datagram := make([]byte, 32<<10)
+	for range 16 {
+		fw.deliver(source, datagram, forward.admitUDP)
+	}
+	stalled, err := peer.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stalled.SetReadDeadline(time.Now().Add(time.Second))
+	if target, err := utils.ReceiveBinaryString(stalled); err != nil || target != fw.target {
+		t.Fatalf("stalled stream target = %q, err = %v", target, err)
+	}
+	// The peer leaves the remaining bytes unread until the receive window
+	// fills. The write timeout should return the slot while the peer is up.
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	expired := time.NewTimer(2 * time.Second)
+	defer expired.Stop()
+	for server.limits.active.Load() != 0 {
+		select {
+		case <-tick.C:
+		case <-expired.C:
+			t.Fatal("stalled UDP write still held the connection slot")
+		}
+	}
+
+	fw.deliver(source, []byte("next"), forward.admitUDP)
+	next, err := peer.AcceptStream()
+	if err != nil {
+		t.Fatalf("shared carrier could not accept the next flow: %v", err)
+	}
+	_ = next.SetReadDeadline(time.Now().Add(time.Second))
+	if target, err := utils.ReceiveBinaryString(next); err != nil || target != fw.target {
+		t.Fatalf("replacement stream target = %q, err = %v", target, err)
+	}
+	var payload [8]byte
+	n, err := network.ReadDatagram(next, payload[:])
+	if err != nil || string(payload[:n]) != "next" {
+		t.Fatalf("replacement flow datagram = %q, err = %v", payload[:n], err)
+	}
 }
 
 func TestWSSMuxUDPReadPreservesQueuedDatagrams(t *testing.T) {

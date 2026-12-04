@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
@@ -35,6 +38,44 @@ func echoService(t *testing.T) string {
 		}
 	}()
 	return ln.Addr().String()
+}
+
+func TestWSSMuxBackendDialsDropRepeatedRefusals(t *testing.T) {
+	up := echoService(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := listener.Addr().String()
+	listener.Close()
+
+	target := down + backendSep + up
+	group := backends.group([]string{down, up})
+	group.mu.Lock()
+	// Only live dials can change health during this test.
+	group.lastCheck = time.Now().Add(time.Hour)
+	group.mu.Unlock()
+	client := NewWSMuxClient(t.Context(), &WsMuxConfig{Mode: config.WSSMUX, DialTimeOut: 4 * time.Second}, silentLogger())
+	defer client.state.Stop()
+
+	for i := 0; i < 2*backendMaxFailed+1; i++ {
+		conn := client.dialBackend(target, client.backend())
+		if conn == nil {
+			t.Fatalf("dial %d did not reach the healthy backend", i)
+		}
+		addr := conn.RemoteAddr().String()
+		conn.Close()
+		if addr != up {
+			t.Fatalf("dial %d reached %s, want %s", i, addr, up)
+		}
+	}
+
+	group.mu.Lock()
+	dropped := !group.healthy[0] && group.healthy[1]
+	group.mu.Unlock()
+	if !dropped {
+		t.Fatal("live connection refusals did not remove the failed backend from healthy rotation")
+	}
 }
 
 // A mux session as the client serves it: the server side opens streams and
@@ -330,6 +371,7 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 		}
 	}()
 	user.SetDeadline(time.Now().Add(time.Second))
+	beforeIn, beforeOut := metrics.Traffic()
 	payload := []byte("connected before cancellation")
 	if err := network.WriteDatagram(user, payload); err != nil {
 		t.Fatal(err)
@@ -340,11 +382,12 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 	if err != nil || !bytes.Equal(received[:n], payload) {
 		t.Fatalf("UDP backend payload=%q err=%v", received[:n], err)
 	}
-	if _, err := backend.WriteToUDP(received[:n], from); err != nil {
+	reply := []byte("backend reply")
+	if _, err := backend.WriteToUDP(reply, from); err != nil {
 		t.Fatal(err)
 	}
 	n, err = network.ReadDatagram(user, received)
-	if err != nil || !bytes.Equal(received[:n], payload) {
+	if err != nil || !bytes.Equal(received[:n], reply) {
 		t.Fatalf("UDP tunnel reply=%q err=%v", received[:n], err)
 	}
 	cancel()
@@ -353,8 +396,113 @@ func TestUDPBackendIdleFlowEndsWithGeneration(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 		t.Fatal("idle UDP flow outlived its generation")
 	}
+	afterIn, afterOut := metrics.Traffic()
+	if in, out := afterIn-beforeIn, afterOut-beforeOut; in != uint64(2+len(payload)) || out != uint64(2+len(reply)) {
+		t.Errorf("forwarded UDP counted %d bytes in and %d out, want %d in and %d out", in, out, 2+len(payload), 2+len(reply))
+	}
 	if _, err := user.Read(make([]byte, 1)); err == nil {
 		t.Fatal("canceled UDP flow left tunnel open")
+	}
+}
+
+type udpRelayFINWire struct {
+	net.Conn
+	hold    atomic.Bool
+	started func()
+	resume  <-chan struct{}
+}
+
+func (c *udpRelayFINWire) Write(p []byte) (int, error) {
+	if c.hold.Load() {
+		c.started()
+		<-c.resume
+	}
+	return c.Conn.Write(p)
+}
+
+func TestWSMuxUDPClosesBackendWhileFINIsBlocked(t *testing.T) {
+	backend, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	destination := backend.LocalAddr().(*net.UDPAddr)
+	conn, err := net.DialUDP("udp4", nil, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	a, b := net.Pipe()
+	finStarted, resume := make(chan struct{}), make(chan struct{})
+	releaseFIN := sync.OnceFunc(func() { close(resume) })
+	wire := &udpRelayFINWire{Conn: a, started: sync.OnceFunc(func() { close(finStarted) }), resume: resume}
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	local, err := smux.Server(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	remote, err := smux.Client(b, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	defer releaseFIN()
+	out, err := remote.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := local.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		relayUDPBackend(ctx, in, conn, silentLogger(), nil, 0, false)
+	}()
+	defer func() {
+		releaseFIN()
+		cancel()
+		<-done
+	}()
+	_ = out.SetWriteDeadline(time.Now().Add(time.Second))
+	if err := network.WriteDatagram(out, []byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	_ = backend.SetReadDeadline(time.Now().Add(time.Second))
+	var packet [32]byte
+	n, _, err := backend.ReadFromUDP(packet[:])
+	if err != nil || string(packet[:n]) != "request" {
+		t.Fatalf("backend request = %q, %v", packet[:n], err)
+	}
+
+	wire.hold.Store(true)
+	if err := out.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finStarted:
+	case <-time.After(time.Second):
+		t.Fatal("the relay did not try to send its FIN")
+	}
+	if _, err := conn.Write([]byte("probe")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("UDP backend socket stayed open while the stream sent its FIN: %v", err)
+	}
+
+	releaseFIN()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the UDP relay did not stop after sending its FIN")
+	}
+	if local.IsClosed() {
+		t.Fatal("closing the UDP relay closed the shared carrier")
 	}
 }
 
@@ -407,7 +555,10 @@ func TestUDPBackendReceivesEveryFramedDatagram(t *testing.T) {
 	defer user.Close()
 	defer stream.Close()
 	done := make(chan struct{})
-	go func() { defer close(done); tunnelToBackend(stream, backend, silentLogger(), nil, 0, false) }()
+	go func() {
+		defer close(done)
+		tunnelToBackend(stream, backend, silentLogger(), time.Now(), new(atomic.Int64))
+	}()
 	t.Cleanup(func() {
 		stream.Close()
 		select {
