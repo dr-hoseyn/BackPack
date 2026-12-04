@@ -809,6 +809,65 @@ func TestWSSMuxTimeoutContinuationAdvancesBackoffOnce(t *testing.T) {
 	}
 }
 
+func TestWSSMuxPreservesFallbackAttemptsWhenTheFirstRouteBecomesUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const first = "first-without-port"
+		backups := []string{"second-without-port", "third-without-port", "fourth-without-port", "fifth-without-port"}
+		client := &WsMuxTransport{
+			config: &WsMuxConfig{Endpoints: network.NewEndpoints(first, backups...), Mode: config.WSSMUX,
+				EdgeIP: "127.0.0.1", DialTimeOut: 4 * time.Second},
+			upgradeSlots: make(chan struct{}, 1),
+		}
+		client.logger = silentLogger()
+		client.upgradeSlots <- struct{}{}
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("data dial did not wait for an upgrade slot")
+		default:
+		}
+
+		// The first route is cooling down by the time the slot opens.
+		// Missing ports make the actual attempts fail without network I/O.
+		client.dataRoutes.record(first, time.Now(), false)
+		<-client.upgradeSlots
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "missing port") {
+			t.Fatalf("fallbacks did not reach the dialer: %v", err)
+		}
+		for i, addr := range backups {
+			var want uint64 = 1
+			if i == 3 {
+				want = 0
+			}
+			if got := client.dataRoutes.routes[addr].attempts; got != want {
+				t.Fatalf("backup %d attempted %d times, want %d", i+1, got, want)
+			}
+		}
+	})
+}
+
+func TestWSSMuxRaceCountsOnlyAdmittedUpgrades(t *testing.T) {
+	recorded := make(map[string]time.Time)
+	conn, used, visited := raceWSMuxDataRoutes(t.Context(), "primary", []string{"blocked", "eligible"}, time.Second, 0,
+		func(_ context.Context, addr string, _ time.Duration, _ *network.WSMuxOptions, started *time.Time) (*websocket.Conn, error) {
+			if addr != "eligible" {
+				return nil, errWSMuxCooldown
+			}
+			*started = time.Now()
+			return nil, context.DeadlineExceeded
+		},
+		func(string, int) time.Duration { return time.Second }, &network.WSMuxOptions{},
+		func(addr string, started time.Time, _ error) { recorded[addr] = started })
+	if conn != nil || used != 1 || visited != 2 || len(recorded) != 3 || recorded["eligible"].IsZero() {
+		t.Fatalf("race used %d attempts, visited %d backups and recorded %v", used, visited, recorded)
+	}
+}
+
 func TestWSSMuxUnresponsiveCarrierReturnsItsPoolSlot(t *testing.T) {
 	const token = "wssmux-half-open-test"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
