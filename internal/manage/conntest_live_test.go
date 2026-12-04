@@ -192,9 +192,13 @@ func testConnectionTestAcrossIPv6(t *testing.T, only string) {
 	script, _ := filepath.Abs(filepath.Join("testdata", "conntestlive.sh"))
 	self, _ := os.Executable()
 	w := t.TempDir()
-	// Bound each namespace run independently so a hung child cannot eat
-	// the package deadline before this test can print the endpoints' logs.
-	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Second)
+	// The full sweep measures speed for each healthy tunnel in sequence.
+	// Focused checks repeat a single tunnel and can use a shorter deadline.
+	budget := 8 * time.Minute
+	if only != "" {
+		budget = 80 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
 	args := []string{"--net", "--mount", "--fork", "--", script}
 	if os.Geteuid() != 0 {
