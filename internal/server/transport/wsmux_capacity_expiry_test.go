@@ -1,0 +1,99 @@
+package transport
+
+import (
+	"context"
+	"net"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
+	"github.com/backpack/backpack/internal/utils"
+)
+
+func TestWSSMuxControlSkipsCapacityRequestsForExpiredUsers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1}, silentLogger())
+		g := server.newGen(ctx)
+		forward := server.forwarder(g)
+		go g.localChannel.drain(ctx, server.limits)
+		if !forward.offer(LocalTCPConn{timeCreated: nowMillis()}) {
+			t.Fatal("original user was not queued")
+		}
+		time.Sleep(pairingTimeout + time.Millisecond)
+		synctest.Wait()
+		if g.localChannel.hasPending() {
+			t.Fatal("original user had not expired")
+		}
+
+		// A failed carrier also asks for a replacement. That independent
+		// repair should still go out when the control connection can write.
+		g.reqNewConnChan <- struct{}{}
+		clientWire, serverWire := net.Pipe()
+		defer clientWire.Close()
+		defer serverWire.Close()
+		received := make(chan struct{}, 10)
+		go func() {
+			for {
+				signal, err := utils.ReceiveBinaryByte(clientWire)
+				if err != nil {
+					return
+				}
+				if signal == utils.SG_Chan {
+					received <- struct{}{}
+				}
+			}
+		}()
+		control := server.control(g, ctx, func() {})
+		control.link = controlwire.Net(serverWire)
+		done := make(chan struct{})
+		go func() { control.run(); close(done) }()
+		defer func() { cancel(); <-done }()
+		synctest.Wait()
+		if got := len(received); got != 1 {
+			t.Fatalf("control sent %d requests after the user expired, want only the carrier repair", got)
+		}
+		<-received
+
+		if !forward.offer(LocalTCPConn{timeCreated: nowMillis()}) {
+			t.Fatal("fresh user was not queued")
+		}
+		synctest.Wait()
+		if got := len(received); got != 1 {
+			t.Fatalf("fresh user triggered %d requests, want one", got)
+		}
+	})
+}
+
+func TestWSSMuxCapacityQueueKeepsFreshDemandWhenFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		g := server.newGen(ctx)
+		forward := server.forwarder(g)
+		go g.localChannel.drain(ctx, server.limits)
+		if !forward.offer(LocalTCPConn{timeCreated: nowMillis()}) {
+			t.Fatal("original user was not queued")
+		}
+		time.Sleep(pairingTimeout + time.Millisecond)
+		synctest.Wait()
+
+		created := nowMillis()
+		if !forward.offer(LocalTCPConn{timeCreated: created}) {
+			t.Fatal("fresh user was not queued")
+		}
+		want := created + pairingTimeout.Milliseconds()
+		select {
+		case got := <-g.capacityRequests:
+			if got != want {
+				t.Fatalf("queued capacity deadline = %d, want fresh deadline %d", got, want)
+			}
+		default:
+			t.Fatal("full request queue discarded the fresh request")
+		}
+	})
+}

@@ -40,6 +40,7 @@ type wsMuxGen struct {
 	tunnelChannel     chan pooledMuxSession
 	localChannel      *muxLocalQueue
 	reqNewConnChan    chan struct{}
+	capacityRequests  chan int64
 	usageMonitor      *traffic.Usage
 	// seat holds the client this generation serves, and serving starts what
 	// outlives any one client — once, whichever claim comes first. See
@@ -171,7 +172,9 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
 	var drain *wsMuxDrain
 	var interactiveSlots chan struct{}
+	var capacityRequests chan int64
 	if s.config.Mode == config.WSSMUX {
+		capacityRequests = make(chan int64, max(s.config.ChannelSize, 1))
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
 			if err != nil || number < 1 || number > 65535 {
@@ -201,6 +204,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		localChannel:     queue,
 		drain:            drain,
 		reqNewConnChan:   make(chan struct{}, s.config.ChannelSize),
+		capacityRequests: capacityRequests,
 		usageMonitor:     s.usageMonitor(ctx),
 	}
 	if s.config.Mode == config.WSSMUX {
@@ -219,13 +223,14 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 // the generation was started with. See controlLoop.
 func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) controlLoop {
 	return controlLoop{
-		ctx:         ctx,
-		link:        controlwire.WS(s.controlChannel.Get()),
-		beat:        s.config.Heartbeat,
-		readTimeout: 3 * maxLivenessBeat,
-		requests:    g.reqNewConnChan,
-		log:         s.logger,
-		restart:     lost,
+		ctx:           ctx,
+		link:          controlwire.WS(s.controlChannel.Get()),
+		beat:          s.config.Heartbeat,
+		readTimeout:   3 * maxLivenessBeat,
+		requests:      g.reqNewConnChan,
+		timedRequests: g.capacityRequests,
+		log:           s.logger,
+		restart:       lost,
 	}
 }
 
@@ -509,17 +514,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {
-					if session.localIdle {
-						if g.localChannel.hasPending() {
-							return false
-						}
-					} else {
-						in, out := metrics.Traffic()
-						if !g.idleTraffic.quiet(time.Now(), in, out) {
-							return false
-						}
-					}
-					return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
+					return s.retireIdleCarrier(g, session)
 				}
 			}
 			if g.interactiveSlots != nil {
@@ -537,6 +532,27 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 			go loop.run(session.Session)
 		}
 	}
+}
+
+func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession) bool {
+	if !session.localIdle {
+		in, out := metrics.Traffic()
+		if !g.idleTraffic.quiet(time.Now(), in, out) {
+			return false
+		}
+	}
+	if s.config.Mode == config.WSSMUX {
+		// Commit retirement and observe both user queues under one lock.
+		// Otherwise a forwarder can enqueue between the empty check and
+		// the carrier count update.
+		queue := g.localChannel
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		if queue.depth() != 0 {
+			return false
+		}
+	}
+	return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
 }
 
 // tlsSettings describes how this listener should obtain its certificate:
@@ -593,7 +609,11 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 		muxQueue:      g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
 		tune:         nodelayTune(s.config.Nodelay, s.logger),
 		tcpKeepAlive: s.config.KeepAlive,
-		queued:       muxRequestForGeneration(g.ctx, &s.counterMutex, &s.streamCounter, &s.sessionCounter, s.config.MuxCon, g.reqNewConnChan, s.logger),
+	}
+	if g.capacityRequests == nil {
+		f.queued = muxRequestForGeneration(g.ctx, &s.counterMutex, &s.streamCounter, &s.sessionCounter, s.config.MuxCon, g.reqNewConnChan, s.logger)
+	} else {
+		f.queuedMuxDemand = func(created int64) { s.queueCapacityRequest(g, created) }
 	}
 	if s.config.Mode == config.WSSMUX {
 		drop := f.expireQueued
@@ -604,4 +624,29 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 		f.onPairingRetry = func() { g.openRetries.Add(1) }
 	}
 	return f
+}
+
+// Keep the user's original deadline on the capacity request, even if the
+// control channel only becomes writable after their connection expires.
+func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if g.ctx.Err() != nil || !recordMuxDemand(&s.streamCounter, &s.sessionCounter, s.config.MuxCon, s.logger) {
+		return
+	}
+	deadline := created + pairingTimeout.Milliseconds()
+	if nowMillis() >= deadline {
+		return
+	}
+	select {
+	case g.capacityRequests <- deadline:
+	default:
+		// Prefer a recent request when the queue is full. Producers are
+		// serialized by counterMutex, and the control loop only receives.
+		select {
+		case <-g.capacityRequests:
+		default:
+		}
+		g.capacityRequests <- deadline
+	}
 }
