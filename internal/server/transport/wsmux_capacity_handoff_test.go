@@ -49,7 +49,7 @@ func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
 				defer cancelOld()
 				oldPeer, oldDone := startControl(oldOwner)
 				synctest.Wait()
-				if len(g.capacityRequests) != 0 {
+				if _, exists := g.capacityRequests.take(); exists {
 					t.Fatal("old control did not take a capacity request into its blocked write")
 				}
 				want := created + pairingTimeout.Milliseconds()
@@ -69,21 +69,20 @@ func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
 				<-oldDone
 
 				if tt.expired {
-					if len(g.capacityRequests) != 0 {
+					if _, exists := g.capacityRequests.take(); exists {
 						t.Fatal("failed write restored an expired capacity request")
 					}
 					return
 				}
 
-				select {
-				case deadline := <-g.capacityRequests:
-					if deadline != want {
-						t.Fatalf("restored deadline = %d, want latest live deadline %d", deadline, want)
-					}
-					g.capacityRequests <- deadline
-				default:
+				deadline, exists := g.capacityRequests.take()
+				if !exists {
 					t.Fatal("old control lost the unsent capacity request during replacement")
 				}
+				if deadline != want {
+					t.Fatalf("restored deadline = %d, want latest live deadline %d", deadline, want)
+				}
+				g.capacityRequests.offer(deadline)
 
 				replacement, _ := startControl(ctx)
 				if got := readSignal(t, replacement, time.Second); got != utils.SG_Chan {
@@ -134,7 +133,7 @@ func TestWSSMuxBlockedCapacityWriteEndsAtTheUsersDeadline(t *testing.T) {
 			t.Fatalf("replacement received signal %d, want the fresh request", got)
 		}
 		synctest.Wait()
-		if len(g.capacityRequests) != 0 {
+		if _, exists := g.capacityRequests.take(); exists {
 			t.Fatal("expired capacity request returned to the queue")
 		}
 	})

@@ -40,7 +40,7 @@ type wsMuxGen struct {
 	tunnelChannel     chan pooledMuxSession
 	localChannel      *muxLocalQueue
 	reqNewConnChan    chan struct{}
-	capacityRequests  chan int64
+	capacityRequests  *wssMuxCapacityQueue
 	usageMonitor      *traffic.Usage
 	// seat holds the client this generation serves, and serving starts what
 	// outlives any one client — once, whichever claim comes first. See
@@ -172,9 +172,9 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
 	var drain *wsMuxDrain
 	var interactiveSlots chan struct{}
-	var capacityRequests chan int64
+	var capacityRequests *wssMuxCapacityQueue
 	if s.config.Mode == config.WSSMUX {
-		capacityRequests = make(chan int64, max(s.config.ChannelSize, 1))
+		capacityRequests = newWSSMuxCapacityQueue(s.config.ChannelSize)
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
 			if err != nil || number < 1 || number > 65535 {
@@ -641,29 +641,12 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	if nowMillis() >= deadline {
 		return
 	}
-	g.enqueueCapacityDeadline(deadline)
+	g.capacityRequests.offer(deadline)
 }
 
 func (s *WsMuxTransport) retryCapacityRequest(g *wsMuxGen, deadline int64) {
-	s.counterMutex.Lock()
-	defer s.counterMutex.Unlock()
 	if g.ctx.Err() != nil || nowMillis() >= deadline {
 		return
 	}
-	g.enqueueCapacityDeadline(deadline)
-}
-
-// enqueueCapacityDeadline keeps the later deadline when the queue is full.
-// The server's counterMutex serializes producers, including failed writes.
-func (g *wsMuxGen) enqueueCapacityDeadline(deadline int64) {
-	select {
-	case g.capacityRequests <- deadline:
-	default:
-		select {
-		case queued := <-g.capacityRequests:
-			deadline = max(queued, deadline)
-		default:
-		}
-		g.capacityRequests <- deadline
-	}
+	g.capacityRequests.offer(deadline)
 }

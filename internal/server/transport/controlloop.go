@@ -33,7 +33,7 @@ type controlLoop struct {
 	// readTimeout bounds replies without changing the heartbeat warm-up.
 	readTimeout   time.Duration
 	requests      <-chan struct{}
-	timedRequests <-chan int64 // current user pairing deadlines in Unix milliseconds
+	timedRequests *wssMuxCapacityQueue // current user pairing deadlines in Unix milliseconds
 	log           *logrus.Logger
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.
@@ -89,6 +89,7 @@ func (c controlLoop) run() {
 		probed = time.Now()
 	}
 
+	timedReady := c.timedRequests.wakeups()
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -100,8 +101,9 @@ func (c controlLoop) run() {
 				return
 			}
 
-		case deadline := <-c.timedRequests:
-			if nowMillis() >= deadline {
+		case <-timedReady:
+			deadline, ok := c.timedRequests.take()
+			if !ok || nowMillis() >= deadline {
 				continue
 			}
 			// A replacement can cancel this peer on either side of the write.
