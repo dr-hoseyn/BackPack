@@ -46,7 +46,7 @@ func pairingWait(createdMillis int64) time.Duration {
 func nowMillis() int64 { return time.Now().UnixMilli() }
 
 // queuedMuxPairing owns a socket's deadline from queue admission through
-// stream opening. Only one of expiry, pairing or generation drain takes it.
+// the stream announcement. Only one of expiry, pairing or drain takes it.
 type queuedMuxPairing struct {
 	trace         *muxAdmissionTrace
 	mu            sync.Mutex
@@ -118,6 +118,15 @@ func (p *queuedMuxPairing) startOpen(created int64) bool {
 		}
 	}
 	return true
+}
+
+func (p *queuedMuxPairing) active() bool {
+	if p == nil {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.released
 }
 
 // claim stops expiry and gives the caller responsibility for the socket.
