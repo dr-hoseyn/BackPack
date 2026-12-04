@@ -258,12 +258,34 @@ to netem. Local application sockets can share a carrier's numeric source
 port on a different connection. The fixture smoke test verifies that those
 sockets bypass the impaired qdisc.
 
+### Experimental WSSMux RTT preference
+
+Set `BP_WSSMUX_RTT_PREFERENCE=1` on a Linux WSSMux server to try RTT-aware
+admission. The default uses the congestion and readiness scheduler described
+above. The experiment prefers a ready sibling in the same carrier class
+when its cached RTT is at least 25 ms and 25% below the normal choice and
+its send pressure is no higher. One active bulk relay may share the
+faster carrier. Above that, the faster carrier must carry no more bulk
+relays than the normal choice. A recent TCP retransmission suspends
+use of that carrier's RTT while it recovers.
+
+The asymmetric workflow uses identical traffic on main and the candidate,
+with RTT disabled and enabled on the same candidate binary. It verifies
+payload integrity and checks paired p99, CPU/GiB and goodput under healthy
+and asymmetric conditions. It resolves both revisions once for the full
+seed matrix. To replay a comparison, dispatch
+`wssmux-asymmetric-bench.yml` at the candidate ref with the recorded
+`baseline_ref` SHA.
+
 ## Recovery, live diagnostics and planned drain
 
 With two or more configured addresses, a WSS Mux data-dial round shares the
 configured `dial_timeout`. It tries up to three routes with an initial quick
-budget of up to 800 ms, adjusted for observed handshake times, then gives one
-route that timed out any remaining budget. A short round can start a backup
+budget of up to 800 ms, adjusted for observed handshake times. When multiple
+routes time out and two upgrade slots are available, the client gives one
+continuation to the first timed-out route and uses the other slot to continue
+the other timed-out routes. With one available slot, the first timed-out
+route can use the full remaining budget. A short round can start a backup
 while the preferred dial is still pending when both upgrade slots are
 available. The backup slot advances through eligible routes within the round
 deadline while the preferred dial keeps its own timeout. With one available
@@ -273,7 +295,8 @@ The control address stays in place. At most 16 WSS Mux upgrades are in flight
 at a time, including requests from pool repair and the control channel.
 A failed data route waits for a jittered exponential cooldown (up to 30
 seconds), then allows one recovery probe at a time. This applies to single
-addresses as well as fallbacks. An explicit admission-limit response uses its
+addresses as well as fallbacks. A quick timeout and its continuation count
+as one failure for backoff. An explicit admission-limit response uses its
 own short cooldown. Other available routes can continue to serve the pool.
 Established carriers use smux keepalives to detect a silent peer. The client
 reconciles lost capacity with the current pool target.
@@ -286,6 +309,8 @@ is unavailable, throughput supplies the load signal. The 85% CPU threshold is
 relative to the process's Go scheduler capacity. Explicit server requests can
 still open carriers for queued users within the configured session and
 in-flight upgrade limits.
+During a short cooldown, the client can coalesce a burst of server requests
+into one dial when a route becomes eligible within the pairing window.
 
 Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived

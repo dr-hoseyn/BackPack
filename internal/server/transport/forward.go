@@ -44,6 +44,8 @@ type portForwarder struct {
 	// waiting in queue: the transport asks its client for a tunnel connection
 	// or a stream to carry it. Optional.
 	queued func()
+	// queuedMuxDemand also receives the user's original admission time.
+	queuedMuxDemand func(int64)
 	// expireQueued is used by mux queues, which can have no consumer while
 	// the data pool is down.
 	expireQueued   func(LocalTCPConn)
@@ -247,7 +249,11 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			}
 			return queued
 		}
-		queued := f.muxQueue.push(local, f.queued)
+		notify := f.queued
+		if f.queuedMuxDemand != nil {
+			notify = func() { f.queuedMuxDemand(local.timeCreated) }
+		}
+		queued := f.muxQueue.push(local, notify)
 		if !queued && p.trace != nil && f.muxQueue.traceStages {
 			p.trace.stage("rejected", time.Now(), f.muxQueue.traceCounts())
 		}
@@ -296,19 +302,27 @@ func nodelayTune(nodelay bool, log *logrus.Logger) func(*net.TCPConn) {
 // timeout. At least one session's worth of slots stays ahead of demand.
 func muxRequest(streams, sessions *int32, muxCon int, reqNewConn chan struct{}, log *logrus.Logger) func() {
 	return func() {
-		n := atomic.AddInt32(streams, 1)
-		capacity := int64(atomic.LoadInt32(sessions)) * int64(max(muxCon, 1))
-		reserve := max(capacity/4, int64(max(muxCon, 1)))
-		if int64(n) < capacity-reserve {
+		if !recordMuxDemand(streams, sessions, muxCon, log) {
 			return
 		}
-		log.Tracef("stream counter: %v, session counter: %v", n, atomic.LoadInt32(sessions))
 		select {
 		case reqNewConn <- struct{}{}:
 		default:
 			log.Warn("failed to request new connection. channel is full")
 		}
 	}
+}
+
+func recordMuxDemand(streams, sessions *int32, muxCon int, log *logrus.Logger) bool {
+	n := atomic.AddInt32(streams, 1)
+	live := atomic.LoadInt32(sessions)
+	capacity := int64(live) * int64(max(muxCon, 1))
+	reserve := max(capacity/4, int64(max(muxCon, 1)))
+	if int64(n) < capacity-reserve {
+		return false
+	}
+	log.Tracef("stream counter: %v, session counter: %v", n, live)
+	return true
 }
 
 func muxRequestForGeneration(ctx context.Context, mu *sync.Mutex, streams, sessions *int32, muxCon int, reqNewConn chan struct{}, log *logrus.Logger) func() {

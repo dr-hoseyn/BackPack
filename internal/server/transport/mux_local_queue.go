@@ -22,11 +22,13 @@ type muxLocalQueue struct {
 	// WebSocket mux spreads new users over healthy carriers; it must not
 	// inherit TCP Forward's preference for concentrating work on a warm pair.
 	balanced         bool
+	rankRTT          bool
 	retrySlowOpen    bool              // only secure WebSocket mux admissions
 	readyWaiters     []*muxQueueWaiter // readiness order for WebSocket carriers
 	selected         *muxQueueWaiter
 	readyVersion     uint64
-	readyInvalidated uint64 // removals and drain changes invalidate an in-flight ranking
+	readyInvalidated uint64 // queue version of the most recent removal or drain update
+	lastDrainVersion uint64
 	ranking          bool
 	candidates       []*muxQueueWaiter // scratch owned by the active ranking pass
 	lastUse          uint64
@@ -53,9 +55,11 @@ type muxQueueWaiter struct {
 	done        <-chan struct{}
 	ownerDone   <-chan struct{}
 	lastUse     uint64
+	readySince  uint64 // queue version when added to readyWaiters, or zero when absent
 	warm        bool
 	interactive bool
 	pressure    func() int
+	rtt         func(time.Time) time.Duration
 	bulk        func() bool
 	bulkStreams atomic.Int32
 	draining    func() bool
@@ -123,35 +127,27 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	p := local.pairing
 	if p != nil {
 		p.mu.Lock()
-		defer p.mu.Unlock()
 	}
 	q.mu.Lock()
 	entries := &q.entries
-	if q.closed || q.entries.Len() >= q.limit {
+	if i := q.interactive; i != nil && local.conn != nil && localForwardPort(local.conn) == i.port {
+		entries = &i.entries
+	}
+	reserved := q.interactive != nil && entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1
+	// A WSSMux opener is off the ready list until OpenStream returns.
+	if q.closed || q.depth() >= q.limit || reserved ||
+		(requireWaiter && !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() })) {
 		q.mu.Unlock()
+		if p != nil {
+			p.mu.Unlock()
+		}
 		return false
 	}
-	if i := q.interactive; i != nil {
-		if local.conn != nil && localForwardPort(local.conn) == i.port {
-			entries = &i.entries
-		}
-		if q.depth() >= q.limit || (entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1) {
-			q.mu.Unlock()
-			return false
-		}
-	}
-	if requireWaiter {
-		// A WSSMux opener is off this list until OpenStream returns.
-		if !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() }) {
-			q.mu.Unlock()
-			return false
-		}
-	}
 	entry := entries.PushBack(local)
-	q.notify()
-	q.mu.Unlock()
-
 	if queued != nil {
+		// Record the request before expiry can release its accounting.
+		// A worker that already woke waits on the pairing lock.
+		q.mu.Unlock()
 		queued()
 	}
 	if p != nil {
@@ -164,7 +160,15 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 			q.mu.Unlock()
 		}
 		p.arm(local.timeCreated)
+		p.mu.Unlock()
 	}
+	if queued != nil {
+		q.mu.Lock()
+	}
+	// Ranking can release the queue lock to sample TCP pressure. Publish
+	// the timer and release pairing ownership before starting a rank pass.
+	q.notify()
+	q.mu.Unlock()
 	return true
 }
 
@@ -241,7 +245,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 	q.ranking = true
 	defer func() { q.ranking = false }()
 	for !q.closed && q.depth() != 0 && len(q.readyWaiters) != 0 {
-		version, invalidated := q.readyVersion, q.readyInvalidated
+		version := q.readyVersion
 		i := q.interactive
 		interactive := i != nil && i.next(q.entries.Len())
 		// Copy the contiguous ready set in one operation under the lock.
@@ -260,6 +264,9 @@ func (q *muxLocalQueue) notifyBalanced() {
 		}
 		if choice.waiter == nil {
 			choice = chooseReadyCarrier(candidates, nil)
+			if q.rankRTT {
+				choice = preferLowerRTT(candidates, choice, time.Now())
+			}
 		}
 		next := choice.waiter
 		clear(candidates)
@@ -269,10 +276,11 @@ func (q *muxLocalQueue) notifyBalanced() {
 		if q.closed || q.depth() == 0 {
 			return
 		}
-		// Appends preserve the snapshot's readiness order. A valid choice
-		// can commit against that snapshot and the new carrier joins the next
-		// decision. Removals can move a waiter to the tail if it rejoins.
-		if invalidated != q.readyInvalidated || (i != nil && interactive != i.next(q.entries.Len())) ||
+		// Other waiters can arrive or depart without changing the order of
+		// the candidates still present. A winner that rejoined is at the
+		// tail and must compete again using its new readiness position.
+		if (q.readyInvalidated > version && (next == nil || q.lastDrainVersion > version ||
+			next.readySince == 0 || next.readySince > version)) || (i != nil && interactive != i.next(q.entries.Len())) ||
 			(next == nil && version != q.readyVersion) || (next != nil && next.unavailable()) {
 			continue
 		}
@@ -293,6 +301,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 type muxCarrierChoice struct {
 	waiter   *muxQueueWaiter
 	pressure int
+	rtt      time.Duration
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {
@@ -300,7 +309,8 @@ func (q *muxLocalQueue) applyDrain(update func()) {
 	defer q.mu.Unlock()
 	update()
 	q.readyVersion++
-	q.readyInvalidated++
+	q.readyInvalidated = q.readyVersion
+	q.lastDrainVersion = q.readyVersion
 	q.notify()
 }
 
@@ -350,6 +360,69 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		}
 	}
 	return best
+}
+
+const (
+	muxRTTMinImprovement = 25 * time.Millisecond
+	muxRTTMinPercent     = 25
+)
+
+// Keep the normal carrier class and TCP pressure limit even if a sibling
+// is substantially faster. Let a single bulk relay share a faster socket,
+// but do not steer into multiple bulk relays above the normal choice's load.
+func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, now time.Time) muxCarrierChoice {
+	if preferred.waiter == nil || preferred.waiter.rtt == nil {
+		return preferred
+	}
+	preferred.rtt = preferred.waiter.rtt(now)
+	if preferred.rtt <= muxRTTMinImprovement {
+		return preferred
+	}
+	maxRTT := preferred.rtt - max(muxRTTMinImprovement, preferred.rtt*muxRTTMinPercent/100)
+	bulkLimit := max(1, preferred.waiter.bulkStreams.Load())
+	var best muxCarrierChoice
+	var bestBulkStreams int32
+	var bestRecentBulk bool
+	for _, waiter := range candidates {
+		if waiter == preferred.waiter || waiter.rtt == nil || waiter.interactive != preferred.waiter.interactive {
+			continue
+		}
+		rtt := waiter.rtt(now)
+		if rtt <= 0 || rtt > maxRTT {
+			continue
+		}
+		if best.waiter != nil && (rtt > best.rtt || (rtt == best.rtt && best.pressure == 0 && !bestRecentBulk && bestBulkStreams == 0)) {
+			continue
+		}
+		// Reading a cached RTT does not touch the socket. Check lifecycle
+		// here, where the candidate can actually displace the current best.
+		if waiter.unavailable() {
+			continue
+		}
+		pressure := 0
+		if waiter.pressure != nil {
+			pressure = waiter.pressure()
+			rtt = waiter.rtt(now)
+		}
+		if rtt <= 0 || rtt > maxRTT || pressure > preferred.pressure {
+			continue
+		}
+		bulkStreams := waiter.bulkStreams.Load()
+		recentBulk := waiter.bulk != nil && waiter.bulk()
+		if bulkStreams > bulkLimit {
+			continue
+		}
+		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&
+			(pressure < best.pressure || (pressure == best.pressure &&
+				((bestRecentBulk && !recentBulk) || (bestRecentBulk == recentBulk && bulkStreams < bestBulkStreams))))) {
+			best = muxCarrierChoice{waiter: waiter, pressure: pressure, rtt: rtt}
+			bestRecentBulk, bestBulkStreams = recentBulk, bulkStreams
+		}
+	}
+	if best.waiter != nil {
+		return best
+	}
+	return preferred
 }
 
 func (q *muxLocalQueue) warmCarrier(waiter *muxQueueWaiter) {
@@ -426,6 +499,7 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 		q.waiters[waiter] = struct{}{}
 		if q.balanced {
 			q.readyVersion++
+			waiter.readySince = q.readyVersion
 			q.readyWaiters = append(q.readyWaiters, waiter)
 		}
 	}
@@ -437,7 +511,8 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 func (q *muxLocalQueue) removeWaiter(waiter *muxQueueWaiter) {
 	if _, exists := q.waiters[waiter]; exists && q.balanced {
 		q.readyVersion++
-		q.readyInvalidated++
+		q.readyInvalidated = q.readyVersion
+		waiter.readySince = 0
 		index := slices.Index(q.readyWaiters, waiter)
 		q.readyWaiters = slices.Delete(q.readyWaiters, index, index+1)
 	}
@@ -540,6 +615,7 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	if selection != nil && local.pairing != nil && local.pairing.trace != nil && waiter != nil {
 		selection.at = time.Now()
 		if q.traceStages {
+			selection.rtt = choice.rtt
 			selection.pressure = choice.pressure
 			selection.carriers = q.traceCarrierCounts(waiter)
 		}
