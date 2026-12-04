@@ -1,6 +1,7 @@
 package tunnelspec
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -57,5 +58,74 @@ func TestWSSMuxServerPhysicalLimitRendersAndDecodes(t *testing.T) {
 	}
 	if cfg.Server.WSSMuxMaxSessions != 80 || cfg.Server.MuxCon != 512 {
 		t.Fatalf("render lost physical or per-session stream capacity: %+v", cfg.Server)
+	}
+}
+
+func TestWSSMuxRouteOverridesAreCheckedBeforeSettingsApply(t *testing.T) {
+	const backup = "backup.example:443"
+	base := Spec{
+		Role: "client", Transport: "wssmux", RemoteAddr: "primary.example:443", Token: "test-private-token",
+		FallbackAddrs: []string{"BACKUP.example"},
+		WSSMuxRoutes:  map[string]config.WSSMuxRoute{backup: {EdgeIP: "2001:db8::9", ServerName: "origin.example"}},
+	}
+	before := []byte(base.Render())
+	if err := base.ValidateEdit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreviewChange(before, before); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		edit func(*Spec)
+		want string
+	}{
+		{
+			name: "removed endpoint",
+			edit: func(s *Spec) { s.FallbackAddrs = nil },
+			want: "must match remote_addr",
+		},
+		{
+			name: "empty override for a missing endpoint",
+			edit: func(s *Spec) { s.WSSMuxRoutes["unused.example:443"] = config.WSSMuxRoute{} },
+			want: "must match remote_addr",
+		},
+		{
+			name: "invalid edge",
+			edit: func(s *Spec) { s.WSSMuxRoutes[backup] = config.WSSMuxRoute{EdgeIP: "edge.example"} },
+			want: "literal edge_ip",
+		},
+		{
+			name: "invalid TLS name",
+			edit: func(s *Spec) { s.WSSMuxRoutes[backup] = config.WSSMuxRoute{ServerName: "https://origin.example"} },
+			want: "TLS hostname",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			edited := base
+			edited.WSSMuxRoutes = maps.Clone(base.WSSMuxRoutes)
+			tt.edit(&edited)
+			after := []byte(edited.Render())
+			if err := edited.ValidateEdit(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("structured validation = %v, want %q", err, tt.want)
+			}
+			if _, err := PreviewChange(before, after); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("raw preview = %v, want %q", err, tt.want)
+			}
+			if _, err := PreviewChange(after, before); err != nil {
+				t.Errorf("repairing an invalid override was rejected: %v", err)
+			}
+			tx := editTransaction{
+				read:   func() ([]byte, error) { return before, nil },
+				active: func() bool { return false },
+				prepare: func() error {
+					return errors.New("invalid candidate reached resource preparation")
+				},
+			}
+			if err := tx.apply(after, "edit", ""); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("raw apply = %v, want %q", err, tt.want)
+			}
+		})
 	}
 }

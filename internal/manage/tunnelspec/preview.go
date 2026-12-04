@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/backpack/backpack/config"
 )
 
 var ErrSettingsChanged = errors.New("settings changed since the preview; review the latest settings and try again")
@@ -34,11 +35,27 @@ func ConfigRevision(body []byte) string {
 }
 
 func PreviewChange(before, after []byte) (EditPreview, error) {
-	flatten := func(body []byte) (map[string]any, error) {
-		var doc map[string]any
-		if _, err := toml.Decode(string(body), &doc); err != nil {
-			return nil, err
+	var oldDoc, nextDoc map[string]any
+	if _, err := toml.Decode(string(before), &oldDoc); err != nil {
+		return EditPreview{}, fmt.Errorf("current config does not parse: %w", err)
+	}
+	if _, err := toml.Decode(string(after), &nextDoc); err != nil {
+		return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
+	}
+	client, _ := nextDoc["client"].(map[string]any)
+	if _, hasRoutes := client["wssmux_routes"]; hasRoutes {
+		var candidate struct {
+			Client config.ClientConfig
 		}
+		if _, err := toml.Decode(string(after), &candidate); err != nil {
+			return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
+		}
+		if err := candidate.Client.NormalizeEndpoints(); err != nil {
+			return EditPreview{}, err
+		}
+	}
+
+	flatten := func(doc map[string]any) map[string]any {
 		out := map[string]any{}
 		var walk func(string, map[string]any)
 		walk = func(prefix string, values map[string]any) {
@@ -52,16 +69,9 @@ func PreviewChange(before, after []byte) (EditPreview, error) {
 			}
 		}
 		walk("", doc)
-		return out, nil
+		return out
 	}
-	old, err := flatten(before)
-	if err != nil {
-		return EditPreview{}, fmt.Errorf("current config does not parse: %w", err)
-	}
-	next, err := flatten(after)
-	if err != nil {
-		return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
-	}
+	old, next := flatten(oldDoc), flatten(nextDoc)
 	keys := map[string]bool{}
 	for key := range old {
 		keys[key] = true

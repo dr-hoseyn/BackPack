@@ -324,24 +324,8 @@ func checkXray(cfg *config.Config) error {
 // chain is that nobody is watching when it rotates, so a silent skip would only
 // be discovered as an outage that never recovered.
 func checkFallbackChain(cfg *config.Config) error {
-	if len(cfg.Client.FallbackAddrs) > 0 {
-		clean, err := config.NormalizeFallbackAddrs(cfg.Client.RemoteAddr, cfg.Client.FallbackAddrs)
-		if err != nil {
-			return fmt.Errorf("[client] fallback_addrs: %w", err)
-		}
-		cfg.Client.FallbackAddrs = clean
-	}
-	for addr, route := range cfg.Client.WSSMuxRoutes {
-		if addr != cfg.Client.RemoteAddr && !slices.Contains(cfg.Client.FallbackAddrs, addr) {
-			return fmt.Errorf("client wssmux_routes endpoint %q must match remote_addr or a normalized fallback_addrs entry", addr)
-		}
-		if route.EdgeIP != "" && net.ParseIP(route.EdgeIP) == nil {
-			return fmt.Errorf("client wssmux_routes endpoint %q requires a literal edge_ip", addr)
-		}
-		if route.ServerName != "" && net.ParseIP(route.ServerName) == nil &&
-			strings.ContainsAny(route.ServerName, ":/[]@?# \t\r\n") {
-			return fmt.Errorf("client wssmux_routes endpoint %q requires a TLS hostname or IP", addr)
-		}
+	if err := cfg.Client.NormalizeEndpoints(); err != nil {
+		return err
 	}
 	if err := config.ValidateFallbackTransports(cfg.Server.Transport, cfg.Server.FallbackTransports); err != nil {
 		return fmt.Errorf("[server] %v", err)

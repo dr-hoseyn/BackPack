@@ -596,6 +596,14 @@ func (s Spec) validateHelpers() error {
 	if err := s.validateNaive(); err != nil {
 		return fmt.Errorf("Naive configuration: %w", err)
 	}
+	if s.Role == "client" && len(s.WSSMuxRoutes) > 0 {
+		client := config.ClientConfig{
+			RemoteAddr: s.RemoteAddr, FallbackAddrs: s.FallbackAddrs, WSSMuxRoutes: s.WSSMuxRoutes,
+		}
+		if err := client.NormalizeEndpoints(); err != nil {
+			return err
+		}
+	}
 	usesWSMux := func(transport string) bool { return isWS(transport) && isMux(transport) }
 	if usesWSMux(s.Transport) || slices.ContainsFunc(s.FallbackTransports, usesWSMux) {
 		var cfg config.Config
