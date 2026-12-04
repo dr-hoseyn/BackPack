@@ -1,9 +1,12 @@
 package manage
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/backpack/backpack/internal/app"
 	"github.com/backpack/backpack/internal/manage/tunnelspec"
 	"github.com/backpack/backpack/internal/tui"
 )
@@ -58,4 +61,34 @@ func TestSafeTLSPlanningDoesNotGenerateCertificates(t *testing.T) {
 	if _, err := (TunnelEdit{ACMEDomain: &domain}).editCertificate(&s); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestWSSPrivateTokenIsCheckedBySettingsReview(t *testing.T) {
+	f, err := os.CreateTemp(app.ConfigDir, "wss-review-*.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(f.Name()) })
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	spec := TunnelSpec{
+		Name: strings.TrimSuffix(filepath.Base(f.Name()), ".toml"), Role: "client", Transport: "tcp",
+		RemoteAddr: "example.test:443", Token: "backpack",
+	}
+	if err := os.WriteFile(f.Name(), []byte(spec.Render()), app.TunnelConfigMode); err != nil {
+		t.Fatal(err)
+	}
+	const want = "client WSS requires a private token"
+	if _, err := SettingsPreview(spec.Name, TunnelEdit{Transport: "wss"}, nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("panel settings preview returned %v, want the private token error", err)
+	}
+
+	restore := tui.SetInput(strings.NewReader(""))
+	defer restore()
+	captureForwardPortScreen(t, func() {
+		if err := SetFallbackTransports(spec.Name, []string{"wssmux"}, 0, reviewSpec); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("terminal fallback review returned %v, want the private token error", err)
+		}
+	})
 }

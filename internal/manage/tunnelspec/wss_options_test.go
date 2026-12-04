@@ -244,7 +244,7 @@ func TestHalfCloseTimeoutSurvivesAnUnrelatedEdit(t *testing.T) {
 			if role == "client" {
 				addrKey = "remote_addr"
 			}
-			_, writeErr := fmt.Fprintf(f, "[%s]\n%s = %q\ntransport = %q\nhalf_close_timeout = 90\n", role, addrKey, "127.0.0.1:443", "wssmux")
+			_, writeErr := fmt.Fprintf(f, "[%s]\n%s = %q\ntransport = %q\ntoken = %q\nhalf_close_timeout = 90\n", role, addrKey, "127.0.0.1:443", "wssmux", "test-private-token")
 			if err := f.Close(); err != nil {
 				t.Fatal(err)
 			}

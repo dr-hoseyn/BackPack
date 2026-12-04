@@ -85,8 +85,8 @@ func applyWith(name string, body []byte, note, revision string, prepare func() e
 // Planning a TLS change only names these paths. Generate missing managed
 // certificates after the user accepts, never while displaying a preview.
 func prepareEditResources(name string, body []byte) error {
-	var cfg config.Config
-	if _, err := toml.Decode(string(body), &cfg); err != nil {
+	cfg, err := decodeEditConfig(string(body))
+	if err != nil {
 		return err
 	}
 	if err := cfg.ValidateWSMuxSessionLimits(); err != nil {
@@ -110,8 +110,19 @@ func prepareEditResources(name string, body []byte) error {
 	return nil
 }
 
+func decodeEditConfig(body string) (config.Config, error) {
+	var cfg config.Config
+	if _, err := toml.Decode(body, &cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.ValidateWSSPrivateToken()
+}
+
 func PreviewBody(name, body string) (EditPreview, error) {
 	if err := core.CheckName(name); err != nil {
+		return EditPreview{}, err
+	}
+	if _, err := decodeEditConfig(body); err != nil {
 		return EditPreview{}, err
 	}
 	before, err := os.ReadFile(app.ConfigPath(name))
