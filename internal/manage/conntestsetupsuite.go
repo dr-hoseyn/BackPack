@@ -3,7 +3,6 @@ package manage
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/backpack/backpack/internal/tui"
 )
@@ -55,12 +54,8 @@ func ctSetupPathsMenu(ctx context.Context, paths []ctSetupMenuPath) {
 		}
 		p := paths[at]
 		r, ok := ctAskSetup(p.rows)
-		if !ok {
+		if !ok || ctWaitForSetupPeer(ctx, p.view) != nil {
 			return
-		}
-		until := time.Now().Add(30 * time.Second)
-		for !p.view().Ready && time.Now().Before(until) && ctx.Err() == nil {
-			ctSleep(ctx, time.Second)
 		}
 		if err := p.start(r); err != nil {
 			tui.Error(err.Error())
@@ -79,7 +74,9 @@ func ctIranSuiteSetupMenu(ctx context.Context, suite *ConnTestSuite, paths []Con
 	var menu []ctSetupMenuPath
 	for _, p := range paths {
 		if s := setups[p.Host]; s != nil {
-			menu = append(menu, ctSetupMenuPath{p.Host, p.Rows, s.View, s.Start})
+			menu = append(menu, ctSetupMenuPath{p.Host, p.Rows, s.View, func(r ConnTestSetupRequest) error {
+				return s.start(ctx, r)
+			}})
 		}
 	}
 	ctSetupPathsMenu(ctx, menu)
@@ -99,7 +96,9 @@ func ctKharejSuiteSetupMenu(parent context.Context, routes []connTestAddr, paths
 		var mu sync.Mutex
 		v := ConnTestSetupView{State: "starting"}
 		read := func() ConnTestSetupView { mu.Lock(); defer mu.Unlock(); return v }
-		menu = append(menu, ctSetupMenuPath{p.Host, p.Rows, read, func(r ConnTestSetupRequest) error { return StartConnTestSetupFromKharej(raw, r) }})
+		menu = append(menu, ctSetupMenuPath{p.Host, p.Rows, read, func(r ConnTestSetupRequest) error {
+			return startConnTestSetupFromKharej(ctx, raw, r)
+		}})
 		workers.Add(1)
 		go func() {
 			defer workers.Done()

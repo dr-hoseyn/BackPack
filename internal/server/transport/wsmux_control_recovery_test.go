@@ -5,12 +5,47 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
 )
+
+func TestWSSMuxAdmissionMetricsExpireWithGeneration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
+		s.config.MaxSessions = 4
+		g := s.newGen(s.run.context())
+		g.queueTimeouts.Store(3)
+		atomic.StoreInt32(&s.sessionCounter, 1)
+		g.admissionSlots <- struct{}{}
+		done := make(chan struct{})
+		go func() { defer close(done); s.handleLoop(g) }()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		collector := metrics.NewCollector("", "", "wssmux", "server", nil, nil)
+		if got := collector.Snapshot().WSMuxAdmission; got == nil ||
+			got.QueueTimeouts != 3 || got.Carriers != 1 || got.MaxCarriers != 4 || got.Reserved != 1 {
+			t.Fatalf("active WSSMux generation did not report its queue: %+v", got)
+		}
+		g.queueTimeouts.Add(1)
+		if got := collector.Snapshot().WSMuxAdmission; got == nil || got.QueueTimeouts != 4 {
+			t.Fatalf("snapshot did not read the current counter: %+v", got)
+		}
+
+		cancel()
+		<-done
+		if got := collector.Snapshot().WSMuxAdmission; got != nil {
+			t.Fatalf("stopped generation still reported admission statistics: %+v", got)
+		}
+	})
+}
 
 // Exercise the actual TLS listener, control seat and recovery callback. A
 // peer that drains heartbeats but never echoes them must not stay connected
@@ -168,6 +203,23 @@ func TestWSSMuxAcknowledgesDataAdmissionAndReleasesCapacity(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	dialData := func() (*websocket.Conn, error) {
+		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
+	}
+	wait(func() bool {
+		probe, err := dial(network.WSProbePath)
+		if err != nil {
+			return false
+		}
+		probe.Close()
+		return true
+	})
+	if unseated, err := dialData(); err == nil {
+		unseated.Close()
+		t.Fatal("data admission succeeded before the control channel was seated")
+	}
+	wait(func() bool { return g.admissionRejected.Load() == 1 && len(g.admissionSlots) == 0 })
+
 	var control *websocket.Conn
 	wait(func() bool {
 		control, _ = dial("/channel")
@@ -175,9 +227,6 @@ func TestWSSMuxAcknowledgesDataAdmissionAndReleasesCapacity(t *testing.T) {
 	})
 	defer control.Close()
 	wait(s.Running)
-	dialData := func() (*websocket.Conn, error) {
-		return dial("/tunnel", &network.WSMuxOptions{PoolSize: 1, ConfirmAdmission: true})
-	}
 	first, err := dialData()
 	if err != nil {
 		t.Fatal(err)

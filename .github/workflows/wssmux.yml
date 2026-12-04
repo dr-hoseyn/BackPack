@@ -47,7 +47,8 @@ jobs:
           -count=3 -timeout 2m
       - name: Authenticate before HTTP and validate real binary frames
         run: >-
-          go test -race ./internal/utils/network ./internal/client/transport ./internal/server/transport ./internal/e2e
+          go test -race ./internal/utils/network ./internal/utils/handlers
+          ./internal/client/transport ./internal/server/transport ./internal/e2e
           -run '^(TestWSS|TestWSMux|TestWebSocket|TestAWSS|TestMuxUpgrade|TestTLSTransports|TestMuxCapacityGrows|TestMuxSessionFailure)'
           -count=1 -timeout 4m
 

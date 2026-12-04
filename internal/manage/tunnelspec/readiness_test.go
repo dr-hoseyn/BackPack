@@ -28,25 +28,47 @@ func (*startupEngine) RestartTransport() error { return nil }
 
 func serveStartupEngine(t *testing.T, e *startupEngine) string {
 	t.Helper()
+	// A temporary directory named after the test can exceed the Unix socket
+	// pathname limit before the socket's filename is even appended.
+	dir, err := os.MkdirTemp("", "bpctl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(dir); err != nil {
+			t.Errorf("remove engine socket directory: %v", err)
+		}
+	})
 	previous := enginectl.Dir
-	enginectl.Dir = t.TempDir()
+	enginectl.Dir = dir
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- enginectl.Serve(ctx, "startup-fixture", e) }()
+	done := make(chan struct{})
+	var serveErr error
+	go func() {
+		defer close(done)
+		serveErr = enginectl.Serve(ctx, "startup-fixture", e)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
 		enginectl.Dir = previous
 	})
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
 		if _, err := os.Stat(enginectl.SocketPath("startup-fixture")); err == nil {
 			return "startup-fixture"
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-done:
+			t.Fatalf("engine socket did not start: %v", serveErr)
+		case <-deadline.C:
+			t.Fatal("timed out waiting for the engine socket")
+		case <-poll.C:
+		}
 	}
-	t.Fatal("engine socket did not start")
-	return ""
 }
 
 func TestApplyReadinessRequiresTheHelperRatherThanALiveProcess(t *testing.T) {

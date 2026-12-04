@@ -26,10 +26,12 @@ type pooledMuxSession struct {
 	idleFloor    int
 	localIdle    bool
 	pressure     func() int
+	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn
-	release      func() // bound on physical carrier lifetime, when configured
+
+	admissionReleased <-chan struct{}
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.
@@ -53,9 +55,6 @@ func enqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) bool {
 		stop := context.AfterFunc(owner, func() { session.Close() })
 		go func() {
 			defer stop()
-			if entry.release != nil {
-				defer entry.release()
-			}
 			// In reverse mux only this side opens streams. AcceptStream
 			// also reports smux parser errors that leave the socket and
 			// CloseChan open. Retire the session on either event.
@@ -111,6 +110,8 @@ type muxSession struct {
 	local      *muxLocalQueue
 	usage      *traffic.Usage
 	reqNewConn chan struct{}
+	// Set for bounded WSSMux carriers. The wire close releases admission.
+	admissionReleased <-chan struct{}
 	// repairPendingOnLoss asks for capacity when a live WSSMux carrier ends
 	// unexpectedly and its generation still has users waiting.
 	repairPendingOnLoss bool
@@ -131,6 +132,7 @@ type muxSession struct {
 	sessions     *int32
 	count        func(*int32, int32)
 	pressure     func() int
+	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
 	traceCarrier net.Conn
@@ -176,6 +178,12 @@ func (m muxSession) run(session *smux.Session) {
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
 	retired := false
+	repairAfterClose := false
+	fail := func(local *LocalTCPConn, err error) {
+		retired = true
+		repairAfterClose = m.admissionReleased != nil
+		m.failed(local, err)
+	}
 	started := false
 	var activity chan struct{}
 	idleSince := time.Now()
@@ -191,18 +199,19 @@ func (m muxSession) run(session *smux.Session) {
 		stop()
 		cancel()
 		session.Close()
+		queuedOnly := !retired && started && m.repairPendingOnLoss
+		if repairAfterClose || queuedOnly {
+			m.requestReplacementAfterAdmission(owner, queuedOnly)
+		}
 		workers.Wait()
 		if !retired {
 			m.add(m.sessions, -1)
-			if m.repairPendingOnLoss && started && owner.Err() == nil && m.local.hasPending() {
-				m.requestReplacement()
-			}
 		}
 	}()
 	var waiter *muxQueueWaiter
 	var bulkStreams *atomic.Int32
 	if m.local.waiters != nil {
-		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
+		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, rtt: m.rtt, bulk: m.bulk, draining: m.draining, interactive: m.interactive}
 		if m.local.traceStages {
 			m.local.registerTraceCarrier(waiter, m.traceCarrier)
 		}
@@ -333,8 +342,7 @@ func (m muxSession) run(session *smux.Session) {
 			if !claimed {
 				// The timer expired the local connection or handed it to a sibling.
 				if err != nil {
-					retired = true
-					m.failed(nil, err)
+					fail(nil, err)
 					return
 				}
 				<-counter
@@ -342,8 +350,7 @@ func (m muxSession) run(session *smux.Session) {
 				continue
 			}
 			if err != nil {
-				retired = true // failed returns the session's slot itself.
-				m.failed(&incomingConn, err)
+				fail(&incomingConn, err)
 				return
 			}
 			// The owner can be replaced while the SYN is being written.
@@ -353,8 +360,7 @@ func (m muxSession) run(session *smux.Session) {
 				if trace != nil && m.local.traceStages {
 					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
 				}
-				retired = true
-				m.failed(&incomingConn, io.ErrClosedPipe)
+				fail(&incomingConn, io.ErrClosedPipe)
 				return
 			}
 			if expired(incomingConn) {
@@ -453,16 +459,30 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 		m.add(m.streams, -1)
 	}
 
-	m.requestReplacement()
+	if m.admissionReleased == nil {
+		m.requestReplacement()
+	}
+}
+
+func (m muxSession) requestReplacementAfterAdmission(owner context.Context, queuedOnly bool) {
+	if m.admissionReleased != nil {
+		select {
+		case <-m.admissionReleased:
+		case <-owner.Done():
+			return
+		}
+	}
+	if owner.Err() == nil && (!queuedOnly || m.local.hasPending()) {
+		m.requestReplacement()
+	}
 }
 
 func (m muxSession) requestReplacement() {
-	if m.reqNewConn == nil {
-		return
-	}
 	select {
 	case m.reqNewConn <- struct{}{}:
 	default:
-		m.log.Warn("request new connection channel is full")
+		if m.reqNewConn != nil {
+			m.log.Warn("request new connection channel is full")
+		}
 	}
 }
