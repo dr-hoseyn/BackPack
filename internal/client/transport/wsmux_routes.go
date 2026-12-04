@@ -27,6 +27,8 @@ type wsMuxDataRoute struct {
 	handshake     time.Duration
 	failureStreak int
 	probe         bool
+
+	lastFullContinuation time.Time
 }
 
 type wsMuxDataRoutes struct {
@@ -185,6 +187,51 @@ func (r *wsMuxDataRoutes) quickBudget(addr string, fallback, limit time.Duration
 		return fallback
 	}
 	return min(limit, max(fallback, min(3*time.Second, 2*duration)))
+}
+
+// selectContinuations keeps this round's eligible routes and moves the one
+// that has waited longest for a full window to the front. With a reserved
+// pair of upgrade slots, claim that route's probe before dividing the budget.
+func (r *wsMuxDataRoutes) selectContinuations(addrs []string, quickStarted []time.Time, now time.Time, claim bool) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	eligible := 0
+	best := -1
+	var oldest time.Time
+	for i, addr := range addrs {
+		state := r.routes[addr]
+		if state.probe || now.Before(state.fullUntil) || state.retryAt.IsZero() || !state.started.Equal(quickStarted[i]) {
+			continue
+		}
+		if best == -1 || state.lastFullContinuation.Before(oldest) {
+			best, oldest = eligible, state.lastFullContinuation
+		}
+		addrs[eligible], quickStarted[eligible] = addr, quickStarted[i]
+		eligible++
+	}
+	if best == -1 {
+		return 0
+	}
+	addr, started := addrs[best], quickStarted[best]
+	copy(addrs[1:best+1], addrs[:best])
+	copy(quickStarted[1:best+1], quickStarted[:best])
+	addrs[0], quickStarted[0] = addr, started
+	if claim {
+		state := r.routes[addr]
+		state.probe = true
+		r.routes[addr] = state
+	}
+	return eligible
+}
+
+func (r *wsMuxDataRoutes) recordFullContinuation(addr string, started time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state := r.routes[addr]
+	if started.After(state.lastFullContinuation) {
+		state.lastFullContinuation = started
+		r.routes[addr] = state
+	}
 }
 
 func (r *wsMuxDataRoutes) record(addr string, started time.Time, success bool) {

@@ -334,19 +334,27 @@ func TestWSSMuxShortDialBudgetSharesTimeAfterWaitingForSlot(t *testing.T) {
 }
 
 func TestWSSMuxSlowBackupRemainsEligibleAfterBothQuickAttemptsTimeOut(t *testing.T) {
-	testWSSMuxSlowRouteWithin(t, 2, 1, 1050*time.Millisecond, 2, 0, 3*time.Second)
+	testWSSMuxSlowRouteWithin(t, 2, 1, 1050*time.Millisecond, 2, 0, 3*time.Second, 1)
 }
 
 func TestWSSMuxOneUpgradeSlotKeepsFullContinuationBudget(t *testing.T) {
-	testWSSMuxSlowRouteWithin(t, 2, 0, 1700*time.Millisecond, 1, 0, 4*time.Second)
+	testWSSMuxSlowRouteWithin(t, 2, 0, 1700*time.Millisecond, 1, 0, 4*time.Second, 1)
+}
+
+func TestWSSMuxOneUpgradeSlotGivesSlowBackupAContinuation(t *testing.T) {
+	testWSSMuxSlowRouteWithin(t, 2, 1, 1100*time.Millisecond, 1, 0, 3500*time.Millisecond, 2)
+}
+
+func TestWSSMuxParallelContinuationsGiveEverySlowRouteAFullWindow(t *testing.T) {
+	testWSSMuxSlowRouteWithin(t, 3, 2, 1150*time.Millisecond, 2, 0, 4*time.Second, 3)
 }
 
 func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
 	t.Helper()
-	testWSSMuxSlowRouteWithin(t, routeCount, healthyIndex, delay, freeSlots, releaseAfter, time.Second)
+	testWSSMuxSlowRouteWithin(t, routeCount, healthyIndex, delay, freeSlots, releaseAfter, time.Second, 1)
 }
 
-func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter, dialTimeout time.Duration) {
+func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter, dialTimeout time.Duration, rounds int) {
 	t.Helper()
 	const token = "slow-primary-test-token"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
@@ -397,16 +405,30 @@ func testWSSMuxSlowRouteWithin(t *testing.T, routeCount, healthyIndex int, delay
 		busy--
 	}
 	mux := network.WSMuxOptions{Version: 2, PoolSize: 2}
-	conn, err := client.dialTunnel(t.Context(), &mux)
-	if got := len(client.upgradeSlots); got != busy {
-		t.Errorf("upgrade slots in use after the round = %d, want %d", got, busy)
-	}
-	if err != nil {
-		t.Fatalf("healthy route should connect within the round: %v", err)
-	}
-	defer conn.Close()
-	if got := conn.RemoteAddr().String(); got != healthyAddr {
-		t.Fatalf("connected to %s, want healthy route %s", got, healthyAddr)
+	for round := 1; round <= rounds; round++ {
+		conn, err := client.dialTunnel(t.Context(), &mux)
+		if got := len(client.upgradeSlots); got != busy {
+			t.Errorf("upgrade slots in use after round %d = %d, want %d", round, got, busy)
+		}
+		if err == nil {
+			got := conn.RemoteAddr().String()
+			conn.Close()
+			if got != healthyAddr {
+				t.Fatalf("connected to %s, want healthy route %s", got, healthyAddr)
+			}
+			return
+		}
+		if round == rounds {
+			t.Fatalf("healthy route should connect within %d round(s): %v", rounds, err)
+		}
+		// Start the next round after both cooldowns. Keep each route's
+		// history so the next round sees the previous continuation.
+		client.dataRoutes.mu.Lock()
+		for addr, route := range client.dataRoutes.routes {
+			route.retryAt = time.Now().Add(-time.Second)
+			client.dataRoutes.routes[addr] = route
+		}
+		client.dataRoutes.mu.Unlock()
 	}
 }
 
@@ -787,6 +809,65 @@ func TestWSSMuxTimeoutContinuationAdvancesBackoffOnce(t *testing.T) {
 	}
 }
 
+func TestWSSMuxPreservesFallbackAttemptsWhenTheFirstRouteBecomesUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const first = "first-without-port"
+		backups := []string{"second-without-port", "third-without-port", "fourth-without-port", "fifth-without-port"}
+		client := &WsMuxTransport{
+			config: &WsMuxConfig{Endpoints: network.NewEndpoints(first, backups...), Mode: config.WSSMUX,
+				EdgeIP: "127.0.0.1", DialTimeOut: 4 * time.Second},
+			upgradeSlots: make(chan struct{}, 1),
+		}
+		client.logger = silentLogger()
+		client.upgradeSlots <- struct{}{}
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("data dial did not wait for an upgrade slot")
+		default:
+		}
+
+		// The first route is cooling down by the time the slot opens.
+		// Missing ports make the actual attempts fail without network I/O.
+		client.dataRoutes.record(first, time.Now(), false)
+		<-client.upgradeSlots
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "missing port") {
+			t.Fatalf("fallbacks did not reach the dialer: %v", err)
+		}
+		for i, addr := range backups {
+			var want uint64 = 1
+			if i == 3 {
+				want = 0
+			}
+			if got := client.dataRoutes.routes[addr].attempts; got != want {
+				t.Fatalf("backup %d attempted %d times, want %d", i+1, got, want)
+			}
+		}
+	})
+}
+
+func TestWSSMuxRaceCountsOnlyAdmittedUpgrades(t *testing.T) {
+	recorded := make(map[string]time.Time)
+	conn, used, visited := raceWSMuxDataRoutes(t.Context(), "primary", []string{"blocked", "eligible"}, time.Second, 0,
+		func(_ context.Context, addr string, _ time.Duration, _ *network.WSMuxOptions, started *time.Time) (*websocket.Conn, error) {
+			if addr != "eligible" {
+				return nil, errWSMuxCooldown
+			}
+			*started = time.Now()
+			return nil, context.DeadlineExceeded
+		},
+		func(string, int) time.Duration { return time.Second }, &network.WSMuxOptions{},
+		func(addr string, started time.Time, _ error) { recorded[addr] = started })
+	if conn != nil || used != 1 || visited != 2 || len(recorded) != 3 || recorded["eligible"].IsZero() {
+		t.Fatalf("race used %d attempts, visited %d backups and recorded %v", used, visited, recorded)
+	}
+}
+
 func TestWSSMuxUnresponsiveCarrierReturnsItsPoolSlot(t *testing.T) {
 	const token = "wssmux-half-open-test"
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
@@ -836,5 +917,61 @@ func TestWSSMuxUnresponsiveCarrierReturnsItsPoolSlot(t *testing.T) {
 		}
 	default:
 		t.Fatal("carrier did not establish and then notify the pool of its loss")
+	}
+}
+
+func TestWSSMuxContinuationBudgetSkipsASupersededRoute(t *testing.T) {
+	const token = "continuation-budget-test"
+	stall := func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}
+	primary := httptest.NewTLSServer(http.HandlerFunc(stall))
+	defer primary.Close()
+
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(1100 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			conn.Close()
+		}
+	}))
+	defer backup.Close()
+
+	client := &WsMuxTransport{upgradeSlots: make(chan struct{}, 2)}
+	changed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Record a newer successful attempt while this earlier upgrade
+		// remains in flight. Its timeout no longer owns the route.
+		addr := r.Context().Value(http.LocalAddrContextKey).(net.Addr).String()
+		client.dataRoutes.recordResult(addr, time.Now(), nil, true)
+		stall(w, r)
+	}))
+	defer changed.Close()
+	backupAddr := backup.Listener.Addr().String()
+	client.config = &WsMuxConfig{
+		Endpoints: network.NewEndpoints(primary.Listener.Addr().String(), backupAddr, changed.Listener.Addr().String()),
+		Token:     token, Mode: config.WSSMUX, DialTimeOut: 4 * time.Second,
+	}
+	client.logger = silentLogger()
+
+	conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+	if err != nil {
+		t.Fatalf("slow backup should fit in the remaining budget without the superseded route: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != backupAddr {
+		t.Fatalf("connected to %s, want the slow backup %s", got, backupAddr)
 	}
 }
