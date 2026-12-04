@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/traffic"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
@@ -72,31 +73,37 @@ func udpForwardContext(ctx context.Context, timeout time.Duration, stream net.Co
 		return
 	}
 
+	stream = metrics.CountedConn(stream)
 	logger.Debugf("forwarding UDP to %s", target)
+	relayUDPBackend(ctx, stream, backend, logger, usage, port, sniffer)
+}
 
+func relayUDPBackend(ctx context.Context, stream net.Conn, backend *net.UDPConn, logger *logrus.Logger, usage *traffic.Usage, port int, sniffer bool) {
 	// Both directions end together. Whichever finishes first closes the pair,
 	// which unblocks the other out of its read.
 	var once sync.Once
 	shutdown := func() {
 		once.Do(func() {
-			stream.Close()
+			// A smux Close can wait for the carrier to send FIN. Release
+			// the local UDP socket and wake its reader before that wait.
 			backend.Close()
+			stream.Close()
 		})
 	}
 	defer shutdown()
 	stop := context.AfterFunc(ctx, shutdown)
 	defer stop()
 
+	started := time.Now()
 	var activity atomic.Int64
-	activity.Store(time.Now().UnixNano())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer shutdown()
-		backendToTunnel(stream, backend, logger, usage, port, sniffer, &activity)
+		backendToTunnel(stream, backend, logger, started, &activity)
 	}()
 
-	tunnelToBackend(stream, backend, logger, usage, port, sniffer, &activity)
+	tunnelToBackend(stream, backend, logger, started, &activity)
 	shutdown()
 	<-done
 }
@@ -119,7 +126,7 @@ func dialUDPContext(ctx context.Context, timeout time.Duration, target string) (
 }
 
 // tunnelToBackend unpacks datagrams from the tunnel and sends them on.
-func tunnelToBackend(stream net.Conn, backend *net.UDPConn, logger *logrus.Logger, usage *traffic.Usage, port int, sniffer bool, activity ...*atomic.Int64) {
+func tunnelToBackend(stream net.Conn, backend *net.UDPConn, logger *logrus.Logger, started time.Time, activity *atomic.Int64) {
 	var buf []byte
 	for {
 		var err error
@@ -132,24 +139,35 @@ func tunnelToBackend(stream net.Conn, backend *net.UDPConn, logger *logrus.Logge
 			logger.Debugf("failed to write to UDP backend %s: %v", backend.RemoteAddr(), err)
 			return
 		}
-		if len(activity) > 0 {
-			activity[0].Store(time.Now().UnixNano())
-			_ = backend.SetReadDeadline(time.Now().Add(udpBackendIdle))
-		}
+		touchUDPActivity(started, activity)
 	}
 }
 
 // backendToTunnel frames the backend's replies and writes them to the tunnel.
-func backendToTunnel(stream net.Conn, backend *net.UDPConn, logger *logrus.Logger, usage *traffic.Usage, port int, sniffer bool, activity ...*atomic.Int64) {
+func backendToTunnel(stream, backend net.Conn, logger *logrus.Logger, started time.Time, activity *atomic.Int64) {
+	stream = network.WithDatagramWriteTimeout(stream, udpBackendIdle)
 	buf := make([]byte, network.MaxDatagram)
+	// A quiet backend's original deadline can fire while tunnel requests
+	// keep the flow active. Rearm to the shared deadline without updating
+	// the socket timer for every datagram.
+	armReadDeadline := func() bool {
+		deadline := started.Add(time.Duration(activity.Load()) + udpBackendIdle)
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		if err := backend.SetReadDeadline(deadline); err != nil {
+			logger.Tracef("failed to set UDP backend read deadline: %v", err)
+			return false
+		}
+		return true
+	}
+	if !armReadDeadline() {
+		return
+	}
 	for {
-		// The deadline is what ends a flow the far side abandoned without
-		// closing the stream — otherwise this read would block forever on a
-		// socket nobody will ever send to again.
-		_ = backend.SetReadDeadline(time.Now().Add(udpBackendIdle))
 		n, err := backend.Read(buf)
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() && len(activity) > 0 && time.Since(time.Unix(0, activity[0].Load())) < udpBackendIdle {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() && armReadDeadline() {
 				continue
 			}
 			logger.Tracef("UDP backend %s ended: %v", backend.RemoteAddr(), err)
@@ -159,10 +177,7 @@ func backendToTunnel(stream net.Conn, backend *net.UDPConn, logger *logrus.Logge
 			logger.Debugf("failed to write a datagram to the tunnel: %v", err)
 			return
 		}
-		if len(activity) > 0 {
-			activity[0].Store(time.Now().UnixNano())
-			_ = backend.SetReadDeadline(time.Now().Add(udpBackendIdle))
-		}
+		touchUDPActivity(started, activity)
 	}
 }
 

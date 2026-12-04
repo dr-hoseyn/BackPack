@@ -19,14 +19,13 @@ import (
 )
 
 const ( // Default values
-	defaultToken          = "backpack"
-	defaultChannelSize    = 2048
-	defaultRetryInterval  = 3 // only for client
-	defaultConnectionPool = 32
-	defaultLogLevel       = "info"
-	defaultMuxSession     = 1
-	defaultKeepAlive      = 75
-	defaultHeartbeat      = 40 // 40 seconds
+	defaultToken         = "backpack"
+	defaultChannelSize   = 2048
+	defaultRetryInterval = 3 // only for client
+	defaultLogLevel      = "info"
+	defaultMuxSession    = 1
+	defaultKeepAlive     = 75
+	defaultHeartbeat     = 40 // 40 seconds
 
 	// defaultDatagramSockBuf is the socket buffer a datagram transport asks
 	// for when its config names none. See applyDefaults.
@@ -39,9 +38,9 @@ const ( // Default values
 	// the moment one end was upgraded — and the version is settled on the
 	// control channel now instead, so nothing read it. Both the mechanism and
 	// that reasoning live in internal/utils/network/mux.go.
-	defaultMaxFrameSize     = 32768    // 32KB
-	defaultMaxReceiveBuffer = 33554432 // 32MB
-	defaultMaxStreamBuffer  = 16777216 // 16MB
+	defaultMaxFrameSize     = network.DefaultMuxFrameSize
+	defaultMaxReceiveBuffer = network.DefaultMuxReceiveBuffer
+	defaultMaxStreamBuffer  = network.DefaultMuxStreamBuffer
 	defaultSnifferLog       = "backpack.json"
 	defaultMuxCon           = 256
 )
@@ -116,12 +115,7 @@ func applyDefaults(cfg *config.Config) {
 	}
 
 	// Connection pool
-	if cfg.Client.ConnectionPool <= 0 {
-		cfg.Client.ConnectionPool = defaultConnectionPool
-		if config.IsTCPForward(cfg.Client.Transport) {
-			cfg.Client.ConnectionPool = config.TCPFWDDefaultPool
-		}
-	}
+	cfg.Client.ConnectionPool = cfg.Client.EffectiveConnectionPool()
 
 	// Mux Session
 	if cfg.Server.MuxSession <= 0 {
@@ -229,14 +223,8 @@ func validateConfig(cfg *config.Config) error {
 	if err := checkWSSPrivateToken(cfg); err != nil {
 		return err
 	}
-	if cfg.Server.WSSMuxMaxSessions < 0 || cfg.Server.WSSMuxMaxSessions > 65536 {
-		return fmt.Errorf("server wssmux_max_sessions must be between 0 and 65536")
-	}
-	if cfg.Client.WSMuxMaxSessions < 0 || cfg.Client.WSMuxMaxSessions > 65536 {
-		return fmt.Errorf("wsmux_max_sessions must be between 0 and 65536")
-	}
-	if cfg.Client.WSMuxMaxSessions > 0 && cfg.Client.WSMuxMaxSessions < cfg.Client.ConnectionPool {
-		return fmt.Errorf("wsmux_max_sessions must be at least connection_pool")
+	if err := cfg.ValidateWSMuxSessionLimits(); err != nil {
+		return err
 	}
 
 	for _, check := range []func(*config.Config) error{
@@ -324,24 +312,8 @@ func checkXray(cfg *config.Config) error {
 // chain is that nobody is watching when it rotates, so a silent skip would only
 // be discovered as an outage that never recovered.
 func checkFallbackChain(cfg *config.Config) error {
-	if len(cfg.Client.FallbackAddrs) > 0 {
-		clean, err := config.NormalizeFallbackAddrs(cfg.Client.RemoteAddr, cfg.Client.FallbackAddrs)
-		if err != nil {
-			return fmt.Errorf("[client] fallback_addrs: %w", err)
-		}
-		cfg.Client.FallbackAddrs = clean
-	}
-	for addr, route := range cfg.Client.WSSMuxRoutes {
-		if addr != cfg.Client.RemoteAddr && !slices.Contains(cfg.Client.FallbackAddrs, addr) {
-			return fmt.Errorf("client wssmux_routes endpoint %q must match remote_addr or a normalized fallback_addrs entry", addr)
-		}
-		if route.EdgeIP != "" && net.ParseIP(route.EdgeIP) == nil {
-			return fmt.Errorf("client wssmux_routes endpoint %q requires a literal edge_ip", addr)
-		}
-		if route.ServerName != "" && net.ParseIP(route.ServerName) == nil &&
-			strings.ContainsAny(route.ServerName, ":/[]@?# \t\r\n") {
-			return fmt.Errorf("client wssmux_routes endpoint %q requires a TLS hostname or IP", addr)
-		}
+	if err := cfg.Client.NormalizeEndpoints(); err != nil {
+		return err
 	}
 	if err := config.ValidateFallbackTransports(cfg.Server.Transport, cfg.Server.FallbackTransports); err != nil {
 		return fmt.Errorf("[server] %v", err)

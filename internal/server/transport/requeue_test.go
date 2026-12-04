@@ -155,19 +155,19 @@ func TestNoMuxTransportBlocksPuttingAConnectionBack(t *testing.T) {
 			if strings.Count(src, "requeueLocal(") != 2 {
 				t.Errorf("%s.go does not use requeueLocal on both of its re-queue paths", name)
 			}
-			// The failed-address path has to return its mux slot and close the
+			// A failed announcement has to return its mux slot and close the
 			// stream it cannot use.
-			i := strings.Index(src, "failed to send address over stream")
+			i := strings.Index(src, "utils.SendBinaryString(stream, incomingConn.remoteAddr)")
 			if i < 0 {
-				t.Fatalf("%s.go no longer has the failed-address path", name)
+				t.Fatalf("%s.go no longer announces the stream target", name)
 			}
 			block := src[i:]
 			if j := strings.Index(block, "continue"); j > 0 {
 				block = block[:j]
 			}
 			if !strings.Contains(block, "<-counter") {
-				t.Errorf("%s.go does not give back the mux slot when it fails to send "+
-					"the address — after MuxCon failures the session stops taking "+
+				t.Errorf("%s.go does not give back the mux slot when it fails to announce "+
+					"the stream — after MuxCon failures the session stops taking "+
 					"connections at all", name)
 			}
 			if !strings.Contains(block, "stream.Close()") {

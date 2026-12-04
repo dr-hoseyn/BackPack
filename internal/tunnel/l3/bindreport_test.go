@@ -24,13 +24,12 @@ import (
 // From the outside that is a port that quietly does nothing, which no amount of
 // retrying at the other end can fix.
 func TestAUDPListenerThatCannotBindIsReported(t *testing.T) {
-	held, err := net.ListenPacket("udp", "127.0.0.1:0")
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	held, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		t.Fatalf("could not hold the port: %v", err)
 	}
 	defer held.Close()
-	addr := held.LocalAddr().String()
-
 	backend := echoUDP(t, "U:")
 	log, captured := testLoggerCapturing(t)
 	forwarder, err := NewForwarder(Config{

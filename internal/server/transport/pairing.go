@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/sirupsen/logrus"
 )
 
@@ -25,7 +26,7 @@ import (
 // against max_connections was never returned, and the socket stayed open for
 // the life of the run. The timeout now runs on a timer, so it fires whether or
 // not anything arrives.
-const pairingTimeout = 3 * time.Second
+const pairingTimeout = controlwire.ForwardPairingTimeout
 
 // pairingWait returns how long is left of a connection's pairing timeout.
 //
@@ -45,7 +46,7 @@ func pairingWait(createdMillis int64) time.Duration {
 func nowMillis() int64 { return time.Now().UnixMilli() }
 
 // queuedMuxPairing owns a socket's deadline from queue admission through
-// stream opening. Only one of expiry, pairing or generation drain takes it.
+// the stream announcement. Only one of expiry, pairing or drain takes it.
 type queuedMuxPairing struct {
 	trace         *muxAdmissionTrace
 	mu            sync.Mutex
@@ -64,8 +65,14 @@ const slowMuxOpenDelay = 250 * time.Millisecond
 // arm is called under mu. The timer identity prevents a stale callback from
 // expiring a claimed or requeued connection.
 func (p *queuedMuxPairing) arm(created int64) {
+	delay := pairingWait(created)
+	if p.opening && delay >= 2*slowMuxOpenDelay {
+		delay = slowMuxOpenDelay
+	} else {
+		p.opening = false
+	}
 	var timer *time.Timer
-	timer = time.AfterFunc(pairingWait(created), func() {
+	timer = time.AfterFunc(delay, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.timer != timer {
@@ -73,13 +80,15 @@ func (p *queuedMuxPairing) arm(created int64) {
 		}
 		p.timer = nil
 		if p.opening {
-			p.opening = false
 			p.checkSlowOpen = false
 			if pairingWait(created) >= slowMuxOpenDelay && p.finish(true) {
+				p.opening = false
 				p.released = true
 				p.remove = nil
 				return
 			}
+			// A sibling can become ready after the first check. Keep checking
+			// while there is still time for it to open under the same deadline.
 			p.arm(created)
 			return
 		}
@@ -109,6 +118,15 @@ func (p *queuedMuxPairing) startOpen(created int64) bool {
 		}
 	}
 	return true
+}
+
+func (p *queuedMuxPairing) active() bool {
+	if p == nil {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.released
 }
 
 // claim stops expiry and gives the caller responsibility for the socket.

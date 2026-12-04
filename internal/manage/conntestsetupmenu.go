@@ -75,6 +75,16 @@ func ctWaitSetup(ctx context.Context, view func() ConnTestSetupView) {
 	}
 }
 
+// Give the peer time to connect. If the wait expires, submission can
+// report the coordinator's current setup state.
+func ctWaitForSetupPeer(ctx context.Context, view func() ConnTestSetupView) error {
+	until := time.Now().Add(30 * time.Second)
+	for ctx.Err() == nil && time.Now().Before(until) && !view().Ready {
+		ctSleep(ctx, time.Second)
+	}
+	return ctx.Err()
+}
+
 // The poller runs while the kharej operator reads or fills the menu. Iran can
 // therefore initiate setup without another click on this server.
 func ctKharejSetupMenu(ctx context.Context, raw string, results []ConnTestResult) {
@@ -112,12 +122,8 @@ func ctKharejSetupMenu(ctx context.Context, raw string, results []ConnTestResult
 		pick = 1
 	}
 	if pick == 0 {
-		if r, ok := ctAskSetup(results); ok {
-			until := time.Now().Add(30 * time.Second)
-			for !view().Ready && time.Now().Before(until) && ctx.Err() == nil {
-				ctSleep(ctx, time.Second)
-			}
-			if err := StartConnTestSetupFromKharej(raw, r); err != nil {
+		if r, ok := ctAskSetup(results); ok && ctWaitForSetupPeer(ctx, view) == nil {
+			if err := startConnTestSetupFromKharej(ctx, raw, r); err != nil {
 				tui.Error(err.Error())
 				cancel()
 			} else {

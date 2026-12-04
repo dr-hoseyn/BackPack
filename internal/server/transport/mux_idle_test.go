@@ -7,11 +7,36 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/xtaci/smux"
 )
+
+func TestMuxIdleDeadlineUsesSlotReturnTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Minute
+		idle := muxIdleClock{since: time.Now()}
+		slots := make(chan struct{}, 2)
+		slots <- struct{}{}
+		slots <- struct{}{}
+		idle.releaseSlot(slots)
+		time.Sleep(2 * timeout)
+		if idle.elapsed(slots, timeout) {
+			t.Fatal("carrier was eligible while the final relay occupied its slot")
+		}
+		idle.releaseSlot(slots)
+		time.Sleep(timeout / 2)
+		if idle.elapsed(slots, timeout) {
+			t.Fatal("carrier was eligible before the last relay had been idle long enough")
+		}
+		time.Sleep(timeout / 2)
+		if !idle.elapsed(slots, timeout) {
+			t.Fatal("the first idle check extended the carrier's idle window")
+		}
+	})
+}
 
 func TestMuxIdleRetirementNeverClosesAnOpenStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())

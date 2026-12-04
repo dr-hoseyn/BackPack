@@ -1,9 +1,11 @@
 package transport
 
 import (
+	"context"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,10 +25,8 @@ import (
 // so every existing tunnel behaves exactly as before: this is inert until a
 // second backend is configured.
 //
-// The check is a plain TCP connect (item 10's active health check) and the
-// pick is round-robin over the healthy set (item 9's load balancing) — the two
-// are the same mechanism here, because the check is what decides the set the
-// balancer draws from.
+// TCP probes and live dial outcomes maintain the healthy set used by the
+// round-robin picker.
 
 // backendSep separates several backends inside one port mapping.
 const backendSep = "|"
@@ -35,6 +35,7 @@ const (
 	backendCheckInterval = 10 * time.Second
 	backendProbeTimeout  = 3 * time.Second
 	backendMaxFailed     = 3 // consecutive failures before a backend is dropped
+	backendProbesPerPass = 4
 
 	// The target a backend list is derived from arrives over the tunnel, not
 	// out of this side's config, so its shape is not something this process
@@ -49,33 +50,37 @@ const (
 
 var backends = &backendPool{groups: map[string]*backendGroup{}}
 
+// Keep the process-wide probe limit at one slot per possible cached group.
+var backendProbeSlots = make(chan struct{}, backendMaxGroups)
+
 type backendPool struct {
 	mu     sync.Mutex
 	groups map[string]*backendGroup
 }
 
 // candidates returns backends in dial order, with a round-robin healthy
-// backend first when one is available.
+// backend first when one is available. Single destinations have no group.
 //
 // A target only becomes a group once it has survived parsing into two or more
 // real addresses. "a:1|" is one backend and "||" is none, and neither has
 // anything to balance — the old code counted the pipe rather than the result,
 // so a mapping like "||" built a group with an empty list and the round-robin
 // then took `g.next % 0` and brought the process down.
-func (p *backendPool) candidates(target string) []string {
+func (p *backendPool) candidates(ctx context.Context, target string) ([]string, *backendGroup) {
 	if !strings.Contains(target, backendSep) {
-		return []string{target}
+		return []string{target}, nil
 	}
 	list := splitBackends(target)
 	switch {
 	case len(list) == 0:
-		return []string{target} // nothing usable; let the dial fail and be reported
+		return []string{target}, nil // nothing usable; let the dial fail and be reported
 	case len(list) == 1:
-		return list
+		return list, nil
 	}
 	// Key on the parsed list rather than the raw target so that spacing and a
 	// trailing separator do not each get a pool of their own.
-	return p.group(list).candidates()
+	g := p.group(list)
+	return g.candidates(ctx), g
 }
 
 // group returns the pool for a parsed backend list, creating it the first time
@@ -98,10 +103,11 @@ func (p *backendPool) group(list []string) *backendGroup {
 	g := &backendGroup{
 		// Reference the bounded canonical key, not slices of the raw target.
 		// Otherwise an ignored suffix stays alive for the group's lifetime.
-		list:     strings.Split(key, backendSep),
-		healthy:  make([]bool, len(list)),
-		fails:    make([]int, len(list)),
-		lastUsed: time.Now(),
+		list:        strings.Split(key, backendSep),
+		healthy:     make([]bool, len(list)),
+		fails:       make([]int, len(list)),
+		lastSuccess: make([]time.Time, len(list)),
+		lastUsed:    time.Now(),
 	}
 	for i := range g.healthy {
 		g.healthy[i] = true // optimistic until the first check proves otherwise
@@ -122,18 +128,33 @@ func (p *backendPool) evictOldestLocked() {
 			oldestKey, oldest = key, used
 		}
 	}
+	oldestGroup := p.groups[oldestKey]
 	delete(p.groups, oldestKey)
+	oldestGroup.evict()
 }
 
 type backendGroup struct {
-	list      []string
-	mu        sync.Mutex
-	healthy   []bool
-	fails     []int
-	next      int
-	checking  bool
-	lastCheck time.Time
-	lastUsed  time.Time
+	list        []string
+	mu          sync.Mutex
+	healthy     []bool
+	fails       []int
+	lastSuccess []time.Time
+	next        int
+	cancelCheck context.CancelFunc
+	evicted     bool
+	lastCheck   time.Time
+	lastUsed    time.Time
+}
+
+// Eviction stops background work. A foreground dial might already hold this
+// group and can still use its cached candidates.
+func (g *backendGroup) evict() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.evicted = true
+	if g.cancelCheck != nil {
+		g.cancelCheck()
+	}
 }
 
 func (g *backendGroup) touch() {
@@ -150,8 +171,8 @@ func (g *backendGroup) lastUsedAt() time.Time {
 
 // candidates advances the rotation once per incoming connection. A backend
 // marked down can still be used as a fallback if it recovered between checks.
-func (g *backendGroup) candidates() []string {
-	g.startCheck()
+func (g *backendGroup) candidates(ctx context.Context) []string {
+	g.startCheck(ctx)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -179,51 +200,111 @@ func (g *backendGroup) candidates() []string {
 // This used to be a goroutine per group looping forever, which meant a group
 // was never collectible and never stopped probing — it outlived the tunnel
 // generation that created it and went on dialling backends nothing was routing
-// to. Driving the checks from candidates() instead ties the probing to use:
-// an abandoned group finishes its current pass and then does nothing at all.
+// to. Driving the checks from candidates ties probing to use, and canceling
+// the generation stops the pass even when a backend is still resolving.
 // The cost is that a backend that recovers while no traffic is flowing is not
 // noticed until the next connection arrives, which is the moment the answer
 // starts to matter anyway.
-func (g *backendGroup) startCheck() {
+func (g *backendGroup) startCheck(ctx context.Context) {
 	g.mu.Lock()
-	if g.checking || time.Since(g.lastCheck) < backendCheckInterval {
+	if ctx.Err() != nil || g.evicted || g.cancelCheck != nil || time.Since(g.lastCheck) < backendCheckInterval {
 		g.mu.Unlock()
 		return
 	}
-	g.checking = true
+	ctx, cancel := context.WithCancel(ctx)
+	g.cancelCheck = cancel
 	g.lastCheck = time.Now()
 	g.mu.Unlock()
 
 	go func() {
-		g.check(backendProbe)
+		defer cancel()
+		g.check(ctx, backendProbe)
 		g.mu.Lock()
-		g.checking = false
-		g.lastCheck = time.Now()
+		g.cancelCheck = nil
+		if ctx.Err() != nil {
+			// A replacement generation can start fresh immediately.
+			g.lastCheck = time.Time{}
+		} else {
+			g.lastCheck = time.Now()
+		}
 		g.mu.Unlock()
 	}()
 }
 
 // check probes every backend once, dropping one after backendMaxFailed
 // consecutive failures and restoring it the moment it answers again.
-func (g *backendGroup) check(probe func(string) bool) {
-	for i, b := range g.list {
-		ok := probe(b)
-		g.mu.Lock()
-		if ok {
-			g.healthy[i], g.fails[i] = true, 0
-		} else {
-			g.fails[i]++
-			if g.fails[i] >= backendMaxFailed {
-				g.healthy[i] = false
+func (g *backendGroup) check(ctx context.Context, probe func(context.Context, string) bool) {
+	var next atomic.Uint32
+	var workers sync.WaitGroup
+	checkMembers := func() {
+		for ctx.Err() == nil {
+			i := int(next.Add(1)) - 1
+			if i >= len(g.list) {
+				return
 			}
+			started := time.Now()
+			ok := probe(ctx, g.list[i])
+			g.mu.Lock()
+			if ctx.Err() == nil {
+				g.recordHealthLocked(i, started, ok)
+			}
+			g.mu.Unlock()
 		}
-		g.mu.Unlock()
+	}
+	// A stalled member should not serialize the recovery of its siblings.
+	for range min(len(g.list), backendProbesPerPass) - 1 {
+		workers.Go(checkMembers)
+	}
+	checkMembers()
+	workers.Wait()
+}
+
+// A live timeout may just have exhausted this member's share of the dial
+// budget. Count explicit connection refusals and leave other failures to probes.
+func (g *backendGroup) recordDial(ctx context.Context, addr string, started time.Time, err error) {
+	if err != nil && whyLocalDialFailed(err) != "refused" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ctx.Err() != nil || g.evicted {
+		return
+	}
+	for i, backend := range g.list {
+		if backend == addr {
+			g.recordHealthLocked(i, started, err == nil)
+		}
+	}
+}
+
+func (g *backendGroup) recordHealthLocked(i int, started time.Time, ok bool) {
+	if ok {
+		g.healthy[i], g.fails[i] = true, 0
+		g.lastSuccess[i] = time.Now()
+		return
+	}
+	// A connection succeeded while this attempt was still in flight.
+	if !started.After(g.lastSuccess[i]) {
+		return
+	}
+	if g.fails[i] < backendMaxFailed {
+		g.fails[i]++
+	}
+	if g.fails[i] == backendMaxFailed {
+		g.healthy[i] = false
 	}
 }
 
 // backendProbe is a plain TCP connect.
-func backendProbe(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, backendProbeTimeout)
+func backendProbe(ctx context.Context, addr string) bool {
+	select {
+	case backendProbeSlots <- struct{}{}:
+		defer func() { <-backendProbeSlots }()
+	case <-ctx.Done():
+		return false
+	}
+	dialer := net.Dialer{Timeout: backendProbeTimeout}
+	c, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return false
 	}

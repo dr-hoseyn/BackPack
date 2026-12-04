@@ -2,12 +2,105 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/backpack/backpack/internal/controlwire"
+	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/shirou/gopsutil/v4/process"
 )
+
+// wssMuxPendingCapacityRequests keeps one demand while routes or pool slots
+// are blocked. Floor repair runs independently.
+func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func(time.Time) {
+	endpoints := c.config.Endpoints.All()
+	var pending wssMuxCapacityWaiter
+	waitForSlot := func(deadline time.Time) func() {
+		return c.waitForTunnelDial(ctx, deadline, endpoints)
+	}
+	return func(receivedAt time.Time) {
+		expires := receivedAt.Add(controlwire.ForwardPairingTimeout)
+		if ctx.Err() != nil || !time.Now().Before(expires) {
+			return
+		}
+		atomic.AddInt32(&c.loadConnections, 1)
+		c.state.Go(func() {
+			for ctx.Err() == nil && time.Now().Before(expires) {
+				var finish func()
+				if c.dataRoutes.anyAvailable(endpoints, time.Now()) {
+					finish = c.reserveTunnelDial()
+				}
+				if finish == nil {
+					finish, expires = pending.wait(expires, waitForSlot)
+				}
+				if finish == nil {
+					return
+				}
+				if ctx.Err() != nil || !time.Now().Before(expires) {
+					c.finishTunnelDial(finish)
+					return
+				}
+				err := c.dialReservedTunnel(expires, finish)
+				if !errors.Is(err, errWSMuxUpgradeDeferred) && !errors.Is(err, network.ErrWSMuxCapacity) {
+					return
+				}
+			}
+		})
+	}
+}
+
+type wssMuxCapacityWaiter struct {
+	mu       sync.Mutex
+	deadline time.Time
+}
+
+// wait coalesces demands that could not reserve immediately. A newer request
+// keeps its own deadline if the only waiter is still blocked at the old one.
+func (w *wssMuxCapacityWaiter) wait(deadline time.Time, reserve func(time.Time) func()) (func(), time.Time) {
+	w.mu.Lock()
+	if !w.deadline.IsZero() {
+		if deadline.After(w.deadline) {
+			w.deadline = deadline
+		}
+		w.mu.Unlock()
+		return nil, time.Time{}
+	}
+	w.deadline = deadline
+	w.mu.Unlock()
+
+	for {
+		finish := reserve(deadline)
+		w.mu.Lock()
+		latest := w.deadline
+		if finish != nil || !latest.After(deadline) {
+			w.deadline = time.Time{}
+			w.mu.Unlock()
+			return finish, latest
+		}
+		deadline = latest
+		w.mu.Unlock()
+	}
+}
+
+func (c *WsMuxTransport) waitForTunnelDial(ctx context.Context, deadline time.Time, endpoints []string) func() {
+	wait, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	for c.dataRoutes.waitAvailable(wait, endpoints) {
+		if finish := c.reserveTunnelDial(); finish != nil {
+			return finish
+		}
+		select {
+		case <-wait.Done():
+			return nil
+		case <-c.poolSlotReleased:
+		}
+	}
+	return nil
+}
 
 // The pool loop owns this state. A single burst or one noisy TCP sample
 // cannot raise the long-lived repair target.
