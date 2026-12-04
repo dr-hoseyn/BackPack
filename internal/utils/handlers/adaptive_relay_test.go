@@ -18,7 +18,7 @@ func TestAdaptiveRelayFramedReadsPreservePayloadAndGrowth(t *testing.T) {
 				to := &completedWriteConn{}
 				buffer := newRelayCopyBuffer()
 				buffer.frameSize = frame
-				if !copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false) {
+				if reusable, _ := copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false); !reusable {
 					t.Fatal("framed copy lost buffer ownership")
 				}
 				defer buffer.release()
@@ -49,7 +49,7 @@ func TestAdaptiveRelayFramedFailedWriteKeepsQueuedBytes(t *testing.T) {
 	to := &queuedWriteConn{err: net.ErrClosed}
 	buffer := newRelayCopyBuffer()
 	buffer.frameSize = frame
-	if copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false) {
+	if reusable, _ := copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false); reusable {
 		t.Fatal("framed failed write allowed recycling its queued slice")
 	}
 	if len(to.queued) != frame || !bytes.Equal(to.queued, bytes.Repeat([]byte("q"), frame)) {
@@ -80,7 +80,7 @@ func TestAdaptiveRelayPreservesPayloadAndGrowsOnlyForFullReads(t *testing.T) {
 		from := &sizedReadConn{data: payload}
 		to := &completedWriteConn{}
 		buffer := newRelayCopyBuffer()
-		if !copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false) {
+		if reusable, _ := copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false); !reusable {
 			t.Fatal("completed transfer lost buffer ownership")
 		}
 		if !bytes.Equal(payload, to.received) {
@@ -104,7 +104,7 @@ func TestAdaptiveRelayFailedWriteDoesNotRecycleQueuedBytes(t *testing.T) {
 		from := &sizedReadConn{data: bytes.Repeat([]byte{'q'}, size)}
 		to := &queuedWriteConn{err: net.ErrClosed}
 		buffer := newRelayCopyBuffer()
-		if copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false) {
+		if reusable, _ := copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false); reusable {
 			t.Fatal("failed smux write allowed reuse of its outstanding slice")
 		}
 		if len(to.queued) != min(size, smallRelayBufferSize) || !bytes.Equal(to.queued, bytes.Repeat([]byte{'q'}, len(to.queued))) {
@@ -149,7 +149,7 @@ func TestWSMuxRelayStartsSmallAndGrowsWithoutHoldingTailBytes(t *testing.T) {
 				to := &completedWriteConn{}
 				buffer := newMuxRelayCopyBuffer(new(MuxRelayBufferBudget))
 				buffer.frameSize = frame
-				if !copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false) {
+				if reusable, _ := copyBuffered(from, to, &buffer, quietLogger(), nil, 0, false); !reusable {
 					t.Fatal("copy lost ownership of its buffer")
 				}
 				defer buffer.release()
@@ -181,7 +181,7 @@ func TestWSMuxRelayFailedSmallWriteDoesNotRecycleItsPayload(t *testing.T) {
 	want := bytes.Repeat([]byte("q"), quietMuxRelayBufferSize)
 	to := &queuedWriteConn{err: net.ErrClosed}
 	buffer := newMuxRelayCopyBuffer(new(MuxRelayBufferBudget))
-	if copyBuffered(&sizedReadConn{data: want}, to, &buffer, quietLogger(), nil, 0, false) {
+	if reusable, _ := copyBuffered(&sizedReadConn{data: want}, to, &buffer, quietLogger(), nil, 0, false); reusable {
 		t.Fatal("failed write allowed recycling its outstanding slice")
 	}
 	if !bytes.Equal(to.queued, want) {
