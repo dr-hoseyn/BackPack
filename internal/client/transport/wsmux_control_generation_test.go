@@ -66,3 +66,53 @@ func TestWSSMuxOldControlCannotRestartAReplacementGeneration(t *testing.T) {
 		}
 	})
 }
+
+func TestWSSMuxCurrentControlRecoversAfterRejectedRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+		Endpoints: network.NewEndpoints("missing-port"), DialTimeOut: time.Second}, silentLogger())
+	active := client.state.Ctx()
+	recoverControl := client.control().restart
+
+	checking, proceed, staleDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	go func() {
+		defer close(staleDone)
+		client.restartWithCheck(func() bool {
+			close(checking)
+			<-proceed
+			return false
+		})
+	}()
+	<-checking
+
+	recovering, recoveryDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(recoveryDone)
+		close(recovering)
+		recoverControl()
+	}()
+	defer func() {
+		release()
+		// Stop during the recovery delay so no new network connection is made.
+		cancel()
+		<-staleDone
+		<-recoveryDone
+		client.state.Wait()
+	}()
+	<-recovering
+	select {
+	case <-recoveryDone:
+		t.Fatal("control recovery returned while the rejected restart held the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	<-staleDone
+	select {
+	case <-active.Done():
+	case <-time.After(time.Second):
+		t.Fatal("current control failure did not restart its generation")
+	}
+}

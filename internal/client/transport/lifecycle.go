@@ -103,7 +103,11 @@ func (l *lifecycle) restart(teardown, reset, start func()) {
 // Check an automatic recovery's precondition under the lock that replaces
 // the generation. Manual restarts do not need a precondition.
 func (l *lifecycle) restartWhen(canRestart func() bool, teardown, reset, start func()) {
-	if !l.restartMutex.TryLock() {
+	if canRestart != nil {
+		// A concurrent control callback may hold the lock and then decide
+		// its generation is obsolete. Check this request after it leaves.
+		l.restartMutex.Lock()
+	} else if !l.restartMutex.TryLock() {
 		l.logger.Warn("client is already restarting")
 		return
 	}
