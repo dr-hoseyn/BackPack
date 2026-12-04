@@ -82,3 +82,29 @@ func TestWSSMuxReranksWhenAnOpeningCarrierGivesUpTheReserve(t *testing.T) {
 	}
 	takeScheduledWSMux(t, q, ordinary, 1)
 }
+
+func TestWSSMuxInteractiveReserveSkipsAnAssignedOrdinaryCarrier(t *testing.T) {
+	q := newBalancedMuxLocalQueue(4)
+	q.interactive = &muxInteractiveQueue{port: 9001}
+	reserved, assigned, spare := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+	q.wait(reserved)
+	q.wait(assigned)
+	q.wait(spare)
+
+	if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 1}, nil) {
+		t.Fatal("ordinary request was rejected")
+	}
+	if q.selected != assigned {
+		t.Fatal("ordinary request was not assigned before reserve loss")
+	}
+
+	q.leave(reserved)
+	if got := q.interactive.reserved; got != spare {
+		t.Fatal("replacement reserve was assigned to a carrier already scheduled for ordinary work")
+	}
+	if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 2}, nil) {
+		t.Fatal("interactive request was rejected")
+	}
+	takeScheduledWSMux(t, q, assigned, 1)
+	takeScheduledWSMux(t, q, spare, 2)
+}

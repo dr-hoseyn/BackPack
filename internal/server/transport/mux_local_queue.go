@@ -136,7 +136,8 @@ func (q *muxLocalQueue) reserveInteractiveCarrier(i *muxInteractiveQueue) {
 		return
 	}
 	for _, waiter := range q.readyWaiters {
-		if !waiter.unavailable() {
+		// An assigned ordinary carrier is about to leave the ready set.
+		if !waiter.unavailable() && (waiter != q.selected || i.selected) {
 			i.setReserved(waiter)
 			return
 		}
