@@ -243,11 +243,11 @@ func (c *WsMuxTransport) dataDialGate() func() bool {
 }
 
 func (c *WsMuxTransport) tunnelDialer() {
-	ready, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
+	finishDial, ok := c.beginPoolDial(c.poolLimit(), c.maxPendingDials())
 	if !ok {
 		return
 	}
-	defer ready()
+	defer finishDial()
 
 	c.logger.Debugf("initiating new %s tunnel connection to address %s", c.config.Mode, c.config.RemoteAddr)
 
@@ -264,15 +264,7 @@ func (c *WsMuxTransport) tunnelDialer() {
 
 	defer c.state.Own(tunnelWSConn)()
 
-	// Increment active connections counter
-	atomic.AddInt32(&c.poolConnections, 1)
-	ready()
-	select {
-	case c.poolReady <- struct{}{}:
-	default:
-	}
-
-	c.handleSession(tunnelWSConn, mux)
+	c.handleSession(tunnelWSConn, mux, finishDial)
 }
 
 // Limit concurrent TLS upgrades when a lost pool has a large target.
@@ -607,19 +599,7 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 	return conn, used
 }
 
-func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.WSMuxOptions) {
-	established := false
-	defer func() {
-		atomic.AddInt32(&c.poolConnections, -1)
-		if established && c.state.Ctx().Err() == nil {
-			select {
-			case c.poolLost <- struct{}{}:
-			default:
-			}
-		}
-	}()
-
-	// SMUX server
+func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.WSMuxOptions, finishDial func()) {
 	cfg := *c.smuxConfig
 	cfg.Version = mux.NegotiatedVersion
 	wire := network.WSMuxStream(tunnelConn)
@@ -633,8 +613,31 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 		return
 	}
 
-	established = true
+	ctx := c.state.Ctx()
+	if ctx.Err() != nil || session.IsClosed() {
+		session.Close()
+		return
+	}
+	defer func() {
+		atomic.AddInt32(&c.poolConnections, -1)
+		if ctx.Err() == nil {
+			select {
+			case c.poolLost <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, carrier)()
+
+	// Keep the pending reservation through session setup. Publish the live
+	// carrier before clearing that reservation so the ceiling holds.
+	atomic.AddInt32(&c.poolConnections, 1)
+	finishDial()
+	select {
+	case c.poolReady <- struct{}{}:
+	default:
+	}
+
 	backend := c.backend()
 	if backend.relayFrame > 0 {
 		backend.relayBudget = new(handlers.MuxRelayBufferBudget)
