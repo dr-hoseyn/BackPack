@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,7 +12,7 @@ import (
 // A single backend is a passthrough: no pipe, no health-checking, unchanged.
 func TestBackendPoolSinglePassthrough(t *testing.T) {
 	p := &backendPool{groups: map[string]*backendGroup{}}
-	if got := p.candidates("127.0.0.1:8443"); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
+	if got := p.candidates(t.Context(), "127.0.0.1:8443"); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
 		t.Fatalf("single backend = %q, want unchanged", got)
 	}
 	if len(p.groups) != 0 {
@@ -30,7 +31,7 @@ func TestBackendGroupPrefersHealthyBackends(t *testing.T) {
 	}
 	seen := map[string]int{}
 	for i := 0; i < 6; i++ {
-		order := g.candidates()
+		order := g.candidates(t.Context())
 		if len(order) != 3 || order[2] != "b:2" || order[0] == order[1] {
 			t.Fatalf("dial order = %v, want both healthy backends before the unhealthy one", order)
 		}
@@ -47,7 +48,7 @@ func TestBackendGroupPrefersHealthyBackends(t *testing.T) {
 // The health checker drops a backend after MaxFailed and restores it on recovery.
 func TestBackendHealthCheckDropsAndRestores(t *testing.T) {
 	// "down:0" always fails, everything else answers.
-	probe := func(addr string) bool { return addr != "down:0" }
+	probe := func(_ context.Context, addr string) bool { return addr != "down:0" }
 
 	g := &backendGroup{
 		list:      []string{"up:1", "down:0"},
@@ -57,7 +58,7 @@ func TestBackendHealthCheckDropsAndRestores(t *testing.T) {
 	}
 	// Run enough probe rounds to cross the failure threshold.
 	for i := 0; i < backendMaxFailed; i++ {
-		g.check(probe)
+		g.check(t.Context(), probe)
 	}
 	g.mu.Lock()
 	dropped := !g.healthy[1] && g.healthy[0]
@@ -67,13 +68,13 @@ func TestBackendHealthCheckDropsAndRestores(t *testing.T) {
 	}
 	// The healthy one must now be first.
 	for i := 0; i < 4; i++ {
-		if got := g.candidates()[0]; got != "up:1" {
+		if got := g.candidates(t.Context())[0]; got != "up:1" {
 			t.Fatalf("pick = %q, want only the healthy up:1", got)
 		}
 	}
 
 	// One answering pass puts it straight back in the rotation.
-	g.check(func(string) bool { return true })
+	g.check(t.Context(), func(context.Context, string) bool { return true })
 	g.mu.Lock()
 	restored := g.healthy[1] && g.fails[1] == 0
 	g.mu.Unlock()
@@ -88,10 +89,10 @@ func TestBackendHealthCheckDropsAndRestores(t *testing.T) {
 func TestBackendPoolSurvivesEmptyAndSingletonLists(t *testing.T) {
 	p := &backendPool{groups: map[string]*backendGroup{}}
 
-	if got := p.candidates("||"); !slices.Equal(got, []string{"||"}) {
+	if got := p.candidates(t.Context(), "||"); !slices.Equal(got, []string{"||"}) {
 		t.Fatalf("empty backend list = %q, want the target unchanged", got)
 	}
-	if got := p.candidates(" 127.0.0.1:8443 | "); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
+	if got := p.candidates(t.Context(), " 127.0.0.1:8443 | "); !slices.Equal(got, []string{"127.0.0.1:8443"}) {
 		t.Fatalf("one real backend = %q, want it trimmed and returned", got)
 	}
 	if len(p.groups) != 0 {
@@ -103,8 +104,8 @@ func TestBackendPoolSurvivesEmptyAndSingletonLists(t *testing.T) {
 // must share one group rather than each getting their own.
 func TestBackendPoolKeysOnTheParsedList(t *testing.T) {
 	p := &backendPool{groups: map[string]*backendGroup{}}
-	p.candidates("a:1|b:2")
-	p.candidates(" a:1 | b:2 |")
+	p.candidates(t.Context(), "a:1|b:2")
+	p.candidates(t.Context(), " a:1 | b:2 |")
 	if len(p.groups) != 1 {
 		t.Fatalf("equivalent targets created %d groups, want 1", len(p.groups))
 	}
@@ -134,7 +135,7 @@ func TestBackendPoolBoundsMembersPerGroup(t *testing.T) {
 		}
 		target += fmt.Sprintf("host-%d:1", i)
 	}
-	if got := p.candidates(target); len(got) != backendMaxMembers {
+	if got := p.candidates(t.Context(), target); len(got) != backendMaxMembers {
 		t.Fatalf("an over-long backend list produced %d candidates, want %d", len(got), backendMaxMembers)
 	}
 	if len(p.groups) != 1 {
