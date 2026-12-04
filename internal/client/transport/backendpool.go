@@ -5,6 +5,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,7 @@ const (
 	backendCheckInterval = 10 * time.Second
 	backendProbeTimeout  = 3 * time.Second
 	backendMaxFailed     = 3 // consecutive failures before a backend is dropped
+	backendProbesPerPass = 4
 
 	// The target a backend list is derived from arrives over the tunnel, not
 	// out of this side's config, so its shape is not something this process
@@ -47,6 +49,9 @@ const (
 )
 
 var backends = &backendPool{groups: map[string]*backendGroup{}}
+
+// Keep the process-wide probe limit at one slot per possible cached group.
+var backendProbeSlots = make(chan struct{}, backendMaxGroups)
 
 type backendPool struct {
 	mu     sync.Mutex
@@ -229,20 +234,29 @@ func (g *backendGroup) startCheck(ctx context.Context) {
 // check probes every backend once, dropping one after backendMaxFailed
 // consecutive failures and restoring it the moment it answers again.
 func (g *backendGroup) check(ctx context.Context, probe func(context.Context, string) bool) {
-	for i, b := range g.list {
-		if ctx.Err() != nil {
-			return
-		}
-		started := time.Now()
-		ok := probe(ctx, b)
-		g.mu.Lock()
-		if ctx.Err() != nil {
+	var next atomic.Uint32
+	var workers sync.WaitGroup
+	checkMembers := func() {
+		for ctx.Err() == nil {
+			i := int(next.Add(1)) - 1
+			if i >= len(g.list) {
+				return
+			}
+			started := time.Now()
+			ok := probe(ctx, g.list[i])
+			g.mu.Lock()
+			if ctx.Err() == nil {
+				g.recordHealthLocked(i, started, ok)
+			}
 			g.mu.Unlock()
-			return
 		}
-		g.recordHealthLocked(i, started, ok)
-		g.mu.Unlock()
 	}
+	// A stalled member should not serialize the recovery of its siblings.
+	for range min(len(g.list), backendProbesPerPass) - 1 {
+		workers.Go(checkMembers)
+	}
+	checkMembers()
+	workers.Wait()
 }
 
 // A live timeout may just have exhausted this member's share of the dial
@@ -283,6 +297,12 @@ func (g *backendGroup) recordHealthLocked(i int, started time.Time, ok bool) {
 
 // backendProbe is a plain TCP connect.
 func backendProbe(ctx context.Context, addr string) bool {
+	select {
+	case backendProbeSlots <- struct{}{}:
+		defer func() { <-backendProbeSlots }()
+	case <-ctx.Done():
+		return false
+	}
 	dialer := net.Dialer{Timeout: backendProbeTimeout}
 	c, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {

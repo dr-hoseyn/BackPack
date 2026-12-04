@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -107,17 +108,75 @@ func TestBackendLiveSuccessSupersedesAnInFlightFailedProbe(t *testing.T) {
 	}
 }
 
+func TestBackendSlowProbeDoesNotDelaySiblingRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := &backendPool{}
+		group := pool.group([]string{"slow:1", "recovering:2"})
+		group.healthy[1] = false
+		group.fails[1] = backendMaxFailed
+
+		slowStarted, resume := make(chan struct{}), make(chan struct{})
+		defer close(resume)
+		go group.check(t.Context(), func(_ context.Context, addr string) bool {
+			if addr == "slow:1" {
+				close(slowStarted)
+				<-resume
+				return false
+			}
+			return true
+		})
+		<-slowStarted
+		synctest.Wait()
+		if !group.healthy[1] || group.fails[1] != 0 {
+			t.Fatal("the recovering backend is still out of rotation while its sibling is stalled")
+		}
+	})
+}
+
+func TestBackendProbePassBoundsConcurrencyAndCancelsQueuedWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		pool := &backendPool{}
+		var addrs []string
+		for i := range backendProbesPerPass + 2 {
+			addrs = append(addrs, fmt.Sprintf("backend:%d", i))
+		}
+		group := pool.group(addrs)
+		started, done := make(chan string, len(addrs)), make(chan struct{})
+		go func() {
+			defer close(done)
+			group.check(ctx, func(ctx context.Context, addr string) bool {
+				started <- addr
+				<-ctx.Done()
+				return false
+			})
+		}()
+		synctest.Wait()
+		if got := len(started); got != backendProbesPerPass {
+			t.Fatalf("started %d simultaneous probes, want %d", got, backendProbesPerPass)
+		}
+		cancel()
+		<-done
+		if got := len(started); got != backendProbesPerPass {
+			t.Fatalf("canceled pass started %d additional probes", got-backendProbesPerPass)
+		}
+		for _, failures := range group.fails {
+			if failures != 0 {
+				t.Fatal("canceled pass changed backend health")
+			}
+		}
+	})
+}
+
 func TestBackendCancelledProbePreservesLiveFailures(t *testing.T) {
 	const backend = "down:1"
 	pool := &backendPool{}
-	group := pool.group([]string{backend, "other:2"})
+	group := pool.group([]string{backend})
 	probeCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	group.check(probeCtx, func(_ context.Context, addr string) bool {
-		if addr != backend {
-			t.Fatalf("cancelled probe continued to %s", addr)
-		}
 		for range backendMaxFailed {
 			group.recordDial(t.Context(), addr, time.Now(), syscall.ECONNREFUSED)
 		}
