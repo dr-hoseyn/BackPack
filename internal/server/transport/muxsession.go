@@ -112,8 +112,8 @@ type muxSession struct {
 	reqNewConn chan struct{}
 	// Set for bounded WSSMux carriers. The wire close releases admission.
 	admissionReleased <-chan struct{}
-	// repairPendingOnLoss asks for capacity when a WSSMux carrier admitted
-	// by handleLoop ends unexpectedly and users are still waiting.
+	// repairPendingOnLoss rechecks waiting users after a WSSMux carrier
+	// fails or a retiring carrier releases a bounded admission slot.
 	repairPendingOnLoss bool
 
 	// muxCon is how many streams one session may carry at once.
@@ -198,20 +198,22 @@ func (m muxSession) run(session *smux.Session) {
 		stop()
 		cancel()
 		session.Close()
-		queuedOnly := !retired && m.repairPendingOnLoss
-		if repairAfterClose || queuedOnly {
+		// A user can queue after idle retirement commits but before the
+		// closing carrier returns its physical admission slot.
+		checkQueuedDemand := m.repairPendingOnLoss && (!retired || m.admissionReleased != nil)
+		if repairAfterClose || checkQueuedDemand {
 			m.waitForAdmissionRelease(owner)
-			if queuedOnly {
+			if !retired {
 				// New demand can arrive while the disconnected relay workers
 				// are still cleaning up. Count the released carrier out now.
 				m.add(m.sessions, -1)
 			}
-			if owner.Err() == nil && (!queuedOnly || m.local.hasPending()) {
+			if owner.Err() == nil && (repairAfterClose || m.local.hasPending()) {
 				m.requestReplacement()
 			}
 		}
 		workers.Wait()
-		if !retired && !queuedOnly {
+		if !retired && !checkQueuedDemand {
 			m.add(m.sessions, -1)
 		}
 	}()

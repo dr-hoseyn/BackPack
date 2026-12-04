@@ -4,9 +4,12 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 )
@@ -21,6 +24,79 @@ func (c *heldCarrierClose) Close() error {
 	close(c.closing)
 	<-c.proceed
 	return c.Conn.Close()
+}
+
+func TestWSSMuxIdleCarrierReleaseRechecksQueuedDemand(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "quiet"
+		if pending {
+			name = "user arrives during close"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 2}, silentLogger())
+				g := s.newGen(ctx)
+				repairs := make(chan struct{}, 1)
+				if !g.seat.sit(ctx, func() {}, func() { g.carrierRepairs = repairs }, func(context.Context, func()) {}) {
+					t.Fatal("could not install the control owner")
+				}
+				owner := g.seat.client()
+				s.countGeneration(ctx, &s.sessionCounter, 2)
+				g.admissionSlots <- struct{}{}
+				g.admissionSlots <- struct{}{}
+
+				local, peer := net.Pipe()
+				defer peer.Close()
+				proceed := make(chan struct{})
+				finishClose := sync.OnceFunc(func() { close(proceed) })
+				defer finishClose()
+				wire := &heldCarrierClose{Conn: local, closing: make(chan struct{}), proceed: proceed}
+				released := make(chan struct{})
+				cfg := smux.DefaultConfig()
+				cfg.KeepAliveDisabled = true
+				carrier, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+					<-g.admissionSlots
+					close(released)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry := pooledMuxSession{Session: carrier, owner: owner, localIdle: true, idleFloor: 1}
+				loop := s.session(g, owner)
+				loop.admissionReleased = released
+				loop.repairPendingOnLoss = true
+				loop.idleTimeout = time.Second
+				loop.idleRetire = func() bool { return s.retireIdleCarrier(g, entry) }
+
+				done := make(chan struct{})
+				go func() { defer close(done); loop.run(carrier) }()
+				select {
+				case <-wire.closing:
+				case <-time.After(2 * time.Second):
+					t.Fatal("idle carrier did not start closing")
+				}
+				if got := len(g.admissionSlots); got != 2 {
+					t.Fatalf("admission slots while closing = %d, want 2", got)
+				}
+				if pending && !g.localChannel.push(LocalTCPConn{timeCreated: nowMillis()}, nil) {
+					t.Fatal("could not queue demand while the carrier closed")
+				}
+				if len(repairs) != 0 {
+					t.Fatal("carrier repair was requested before the physical slot was free")
+				}
+				finishClose()
+				<-done
+				if got := len(repairs) != 0; got != pending {
+					t.Fatalf("repair requested = %v, want %v", got, pending)
+				}
+				if got := atomic.LoadInt32(&s.sessionCounter); got != 1 || len(g.admissionSlots) != 1 {
+					t.Fatalf("retirement left %d counted carriers and %d reserved slots, want one of each", got, len(g.admissionSlots))
+				}
+			})
+		})
+	}
 }
 
 func TestWSSMuxKeepsAdmissionSlotUntilTheCarrierCloses(t *testing.T) {
