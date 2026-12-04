@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 )
@@ -26,7 +27,7 @@ import (
 
 var (
 	wsMuxData      atomic.Pointer[WSMuxDataStats]
-	wsMuxAdmission atomic.Pointer[WSMuxAdmissionStats]
+	wsMuxAdmission atomic.Pointer[wsMuxAdmissionSource]
 	poolLive       atomic.Int64 // connections open right now
 	poolTarget     atomic.Int64 // size the pool is currently aiming for
 	poolConfigured atomic.Int64 // size the operator asked for
@@ -92,6 +93,30 @@ type WSMuxAdmissionStats struct {
 	OpenRetries   uint64 `json:"open_retries"`
 }
 
-func ReportWSMuxAdmission(stats WSMuxAdmissionStats) {
-	wsMuxAdmission.Store(&stats)
+type wsMuxAdmissionSource struct {
+	ctx  context.Context
+	read func() WSMuxAdmissionStats
+}
+
+// RegisterWSMuxAdmission supplies live counters for the current server run.
+// Cancelling an older run must only remove that run's source.
+func RegisterWSMuxAdmission(ctx context.Context, read func() WSMuxAdmissionStats) {
+	if ctx.Err() != nil {
+		return
+	}
+	source := &wsMuxAdmissionSource{ctx: ctx, read: read}
+	wsMuxAdmission.Store(source)
+	context.AfterFunc(ctx, func() { wsMuxAdmission.CompareAndSwap(source, nil) })
+}
+
+func wsMuxAdmissionSnapshot() *WSMuxAdmissionStats {
+	source := wsMuxAdmission.Load()
+	if source == nil || source.ctx.Err() != nil {
+		return nil
+	}
+	stats := source.read()
+	if source.ctx.Err() != nil || wsMuxAdmission.Load() != source {
+		return nil
+	}
+	return &stats
 }
