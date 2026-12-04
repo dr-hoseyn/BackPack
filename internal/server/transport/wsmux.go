@@ -174,8 +174,6 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 	var interactiveSlots chan struct{}
 	var capacityRequests chan int64
 	if s.config.Mode == config.WSSMUX {
-		queue.nextRank = make(chan struct{}, 1)
-		go queue.rankReadyCarriers(ctx)
 		capacityRequests = make(chan int64, max(s.config.ChannelSize, 1))
 		if port := os.Getenv("BP_WSSMUX_INTERACTIVE_PORT"); port != "" {
 			number, err := strconv.Atoi(port)
@@ -186,6 +184,8 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				interactiveSlots = make(chan struct{}, 1)
 			}
 		}
+		queue.nextRank = make(chan struct{}, 1)
+		go queue.rankReadyCarriers(ctx)
 		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
 			drain = &wsMuxDrain{}
 			if peers, ok := readWSMuxDrain(path, s.logger); ok {
