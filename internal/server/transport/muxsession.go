@@ -201,12 +201,11 @@ func (m muxSession) run(session *smux.Session) {
 	// no streams at all — so it is not left to the caller.
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
+	var idleClock *muxIdleClock
 	retired := false
-	var activity chan struct{}
-	idleSince := time.Now()
 	var idleTick <-chan time.Time
 	if m.idleRetire != nil && m.idleTimeout > 0 {
-		activity = make(chan struct{}, 1)
+		idleClock = &muxIdleClock{since: time.Now()}
 		ticker := time.NewTicker(min(m.idleTimeout, 5*time.Second))
 		defer ticker.Stop()
 		idleTick = ticker.C
@@ -284,21 +283,13 @@ func (m muxSession) run(session *smux.Session) {
 		case <-session.CloseChan():
 			return
 
-		case now := <-idleTick:
+		case <-idleTick:
 			m.local.unwait(waiter)
 			// This loop is the only stream opener. Release its speculative
 			// slot and retire only when no worker or stream remains; checking
 			// NumStreams from a concurrent client-side timer cannot do that.
 			<-counter
-			// Completion is queued before its worker returns the slot. Drain
-			// it here even when the timer wins select, so a long-lived stream
-			// that just ended gets a full idle period before retirement.
-			select {
-			case <-activity:
-				idleSince = time.Now()
-			default:
-			}
-			if len(counter) == 0 && session.NumStreams() == 0 && now.Sub(idleSince) >= m.idleTimeout && m.idleRetire() {
+			if session.NumStreams() == 0 && idleClock.elapsed(counter, m.idleTimeout) && m.idleRetire() {
 				retired = true
 				return
 			}
@@ -315,7 +306,9 @@ func (m muxSession) run(session *smux.Session) {
 				<-counter
 				continue
 			}
-			idleSince = time.Now()
+			if idleClock != nil {
+				idleClock.reset()
+			}
 			if !incomingConn.pairing.startOpen(incomingConn.timeCreated) {
 				<-counter
 				continue
@@ -482,11 +475,7 @@ func (m muxSession) run(session *smux.Session) {
 					tracked.release()
 				}
 				m.add(m.streams, -1)
-				select {
-				case activity <- struct{}{}:
-				default:
-				}
-				<-counter // publish completion only after its idle notification
+				idleClock.releaseSlot(counter)
 			}()
 		}
 	}
