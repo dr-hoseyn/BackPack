@@ -76,11 +76,15 @@ func TestWSSMuxClientKeepsPoolSlotUntilTheCarrierCloses(t *testing.T) {
 	client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1, MaxSessions: 1,
 		MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
 	}, silentLogger())
-	atomic.AddInt32(&client.poolConnections, 1)
+	finish, reserved := client.beginPoolDial(client.poolLimit())
+	if !reserved {
+		t.Fatal("could not reserve a pending dial")
+	}
+	defer finish()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		client.handleSession(conn, network.WSMuxOptions{NegotiatedVersion: 2})
+		client.handleSession(conn, network.WSMuxOptions{NegotiatedVersion: 2}, finish)
 	}()
 	var session *smux.Session
 	for session == nil {
@@ -124,7 +128,7 @@ func TestWSSMuxClientKeepsPoolSlotUntilTheCarrierCloses(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("carrier handler did not exit")
 	}
-	finish, reserved := client.beginPoolDial(client.poolLimit())
+	finish, reserved = client.beginPoolDial(client.poolLimit())
 	if !reserved {
 		t.Fatal("pool slot was still unavailable after its carrier closed")
 	}
