@@ -131,6 +131,47 @@ func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 	}
 }
 
+func TestWSSMuxPoolRepairsAsSoonAsARouteLeavesCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const addr = "data"
+		endpoints := []string{addr}
+		retryAt := time.Now().Add(1500 * time.Millisecond)
+		routes := wsMuxDataRoutes{routes: map[string]wsMuxDataRoute{addr: {retryAt: retryAt}}}
+		var open, pending, taken, attempts int32
+		go poolSizer{
+			ctx: ctx, log: silentLogger(), size: 1, maxSize: 1, mux: true,
+			open: &open, pending: &pending, taken: &taken,
+			canDial:      func() bool { return routes.anyAvailable(endpoints, time.Now()) },
+			routeRetryAt: func(now time.Time) time.Time { return routes.nextEligible(endpoints, now) },
+			spawn:        func(fn func()) { fn() },
+			dial: func() {
+				atomic.AddInt32(&attempts, 1)
+				if routes.available(addr, time.Now()) {
+					atomic.AddInt32(&open, 1)
+				}
+			},
+		}.maintain()
+		synctest.Wait()
+		time.Sleep(time.Until(retryAt) - time.Millisecond)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&attempts); got != 1 {
+			t.Fatalf("the pool launched %d dials before the route was eligible, want only the initial attempt", got)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&open); got != 1 {
+			t.Fatalf("open carriers = %d when the cooldown ended, want 1 without waiting for a tick", got)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := atomic.LoadInt32(&attempts); got != 2 {
+			t.Fatalf("cooldown repair left %d dials, want 2", got)
+		}
+	})
+}
+
 func TestWSSMuxDeferredCapacityRequestIsBoundedByPairingAndGeneration(t *testing.T) {
 	for _, tt := range []struct {
 		name     string

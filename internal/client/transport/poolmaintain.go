@@ -81,10 +81,11 @@ type poolSizer struct {
 	sessionLost  <-chan struct{}
 	sessionReady <-chan struct{}
 	// Only peers that negotiated safe retirement participate in mux shrink.
-	sessions   *muxPoolSessions
-	reportData func(idle int)
-	adaptiveWS bool
-	canDial    func() bool
+	sessions     *muxPoolSessions
+	reportData   func(idle int)
+	adaptiveWS   bool
+	canDial      func() bool
+	routeRetryAt func(time.Time) time.Time
 }
 
 func (p poolSizer) launch() {
@@ -151,6 +152,36 @@ func (p poolSizer) maintain() {
 	repairedEarly := false
 	warming := p.sessionReady != nil
 
+	var routeTimer *time.Timer
+	var routeReady <-chan time.Time
+	stopRouteRetry := func() {
+		if routeTimer != nil {
+			routeTimer.Stop()
+			routeReady = nil
+		}
+	}
+	defer stopRouteRetry()
+	repairOrWaitForRoute := func() bool {
+		if p.repair(newPoolSize) {
+			return true
+		}
+		if p.routeRetryAt == nil || p.pending == nil || poolOccupancy(p.pending, p.open) >= newPoolSize {
+			return false
+		}
+		now := time.Now()
+		retryAt := p.routeRetryAt(now)
+		if !retryAt.After(now) {
+			return false
+		}
+		if routeTimer == nil {
+			routeTimer = time.NewTimer(retryAt.Sub(now))
+		} else {
+			routeTimer.Reset(retryAt.Sub(now))
+		}
+		routeReady = routeTimer.C
+		return false
+	}
+
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -176,7 +207,14 @@ func (p poolSizer) maintain() {
 				repairedEarly = p.repair(target)
 			}
 
+		case <-routeReady:
+			routeReady = nil
+			if !repairedEarly {
+				repairedEarly = repairOrWaitForRoute()
+			}
+
 		case <-ticker.C:
+			stopRouteRetry()
 			repairedEarly = false
 			// Count the time between actual samples. The ticker can deliver
 			// an older timestamp after a scheduler or pool-loop delay.
@@ -282,7 +320,7 @@ func (p poolSizer) maintain() {
 			}
 			// Repairs and growth use one reconciler, so a growth decision does
 			// not launch the same missing connections twice.
-			p.repair(newPoolSize)
+			repairOrWaitForRoute()
 			metrics.ReportPool(openAvg, newPoolSize, p.size, mbps)
 			if p.reportData != nil {
 				p.reportData(tracked - active)
