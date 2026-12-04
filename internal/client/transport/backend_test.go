@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -407,7 +408,10 @@ func TestUDPBackendReceivesEveryFramedDatagram(t *testing.T) {
 	defer user.Close()
 	defer stream.Close()
 	done := make(chan struct{})
-	go func() { defer close(done); tunnelToBackend(stream, backend, silentLogger(), nil, 0, false) }()
+	go func() {
+		defer close(done)
+		tunnelToBackend(stream, backend, silentLogger(), time.Now(), new(atomic.Int64))
+	}()
 	t.Cleanup(func() {
 		stream.Close()
 		select {
