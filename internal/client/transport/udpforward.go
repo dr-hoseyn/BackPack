@@ -73,14 +73,19 @@ func udpForwardContext(ctx context.Context, timeout time.Duration, stream net.Co
 	}
 
 	logger.Debugf("forwarding UDP to %s", target)
+	relayUDPBackend(ctx, stream, backend, logger, usage, port, sniffer)
+}
 
+func relayUDPBackend(ctx context.Context, stream net.Conn, backend *net.UDPConn, logger *logrus.Logger, usage *traffic.Usage, port int, sniffer bool) {
 	// Both directions end together. Whichever finishes first closes the pair,
 	// which unblocks the other out of its read.
 	var once sync.Once
 	shutdown := func() {
 		once.Do(func() {
-			stream.Close()
+			// A smux Close can wait for the carrier to send FIN. Release
+			// the local UDP socket and wake its reader before that wait.
 			backend.Close()
+			stream.Close()
 		})
 	}
 	defer shutdown()
