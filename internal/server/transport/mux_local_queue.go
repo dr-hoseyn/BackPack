@@ -119,6 +119,24 @@ func (q *muxLocalQueue) hasPending() bool {
 	return q.depth() != 0
 }
 
+// latestQueuedAdmission keeps a replacement request live for the newest
+// waiting user. Entries can be requeued out of admission order.
+func (q *muxLocalQueue) latestQueuedAdmission() int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	queues := []*list.List{&q.entries}
+	if q.interactive != nil {
+		queues = append(queues, &q.interactive.entries)
+	}
+	var latest int64
+	for _, entries := range queues {
+		for entry := entries.Front(); entry != nil; entry = entry.Next() {
+			latest = max(latest, entry.Value.(LocalTCPConn).timeCreated)
+		}
+	}
+	return latest
+}
+
 func (q *muxLocalQueue) push(local LocalTCPConn, queued func()) bool {
 	return q.pushLocal(local, queued, false)
 }

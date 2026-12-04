@@ -602,11 +602,11 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
 	requests := g.reqNewConnChan
-	var retryAfterOwnerLoss func(int64, <-chan struct{})
+	var retryAfterOwnerLoss func(<-chan struct{})
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
-		retryAfterOwnerLoss = func(created int64, released <-chan struct{}) {
-			s.retryQueuedUserAfterOwnerLoss(g, created, released)
+		retryAfterOwnerLoss = func(released <-chan struct{}) {
+			s.retryQueuedDemandAfterOwnerLoss(g, released)
 		}
 		requests = nil
 		if owner != g.ctx {
@@ -669,9 +669,9 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	s.offerCapacityForUser(g, created, true)
 }
 
-func (s *WsMuxTransport) retryQueuedUserAfterOwnerLoss(g *wsMuxGen, created int64, released <-chan struct{}) {
+func (s *WsMuxTransport) retryQueuedDemandAfterOwnerLoss(g *wsMuxGen, released <-chan struct{}) {
 	if released != nil {
-		wait, cancel := context.WithTimeout(g.ctx, pairingWait(created))
+		wait, cancel := context.WithTimeout(g.ctx, pairingTimeout)
 		defer cancel()
 		select {
 		case <-released:
@@ -679,9 +679,13 @@ func (s *WsMuxTransport) retryQueuedUserAfterOwnerLoss(g *wsMuxGen, created int6
 			return
 		}
 	}
-	// The user belongs to the listener. Only carrier repair is tied to
-	// the failed control owner.
-	if g.localChannel.hasPending() {
+	if g.ctx.Err() != nil {
+		return
+	}
+	// Users can still be queued after the old peer received their request.
+	// Recheck after closing the carrier and carry the original user deadline
+	// over to the replacement control.
+	if created := g.localChannel.latestQueuedAdmission(); created != 0 {
 		s.offerCapacityForUser(g, created, false)
 	}
 }

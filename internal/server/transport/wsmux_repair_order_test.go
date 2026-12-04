@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/config"
@@ -30,6 +31,91 @@ func TestWSSMuxRequestsRepairAfterTheAdmissionSlotIsFree(t *testing.T) {
 	})
 	t.Run("replacement receives queued user demand", func(t *testing.T) {
 		testWSSMuxRepairAfterAdmission(t, true)
+	})
+}
+
+func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 1}, silentLogger())
+		g := server.newGen(server.run.context())
+		g.admissionSlots <- struct{}{}
+		server.countGeneration(g.ctx, &server.sessionCounter, 1)
+
+		raw, peer := net.Pipe()
+		defer peer.Close()
+		resume := make(chan struct{})
+		finishClose := sync.OnceFunc(func() { close(resume) })
+		defer finishClose()
+		wire := &heldCarrierClose{Conn: raw, closing: make(chan struct{}), proceed: resume}
+		released := make(chan struct{})
+		cfg := smux.DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+			<-g.admissionSlots
+			close(released)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		owner, cancelOwner := context.WithCancel(g.ctx)
+		defer cancelOwner()
+		worker := server.session(g, owner)
+		worker.repairPendingOnLoss = true
+		worker.admissionReleased = released
+		worker.draining = func() bool { return true }
+		startControl := func(ctx context.Context) *atomic.Int32 {
+			peer, wire := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			control := server.control(g, ctx, func() {})
+			control.link = controlwire.Net(wire)
+			go control.run()
+			demand := new(atomic.Int32)
+			go func() {
+				for {
+					signal, err := utils.ReceiveBinaryByte(peer)
+					if err != nil {
+						return
+					}
+					if signal == utils.SG_Chan {
+						demand.Add(1)
+					}
+				}
+			}()
+			return demand
+		}
+		oldDemand := startControl(owner)
+		if !server.forwarder(g).offer(LocalTCPConn{timeCreated: nowMillis()}) {
+			t.Fatal("could not queue user")
+		}
+		// The old control peer already took this user's demand. The user
+		// remains queued, even though its capacity request left the queue.
+		synctest.Wait()
+		if oldDemand.Load() != 1 || !g.localChannel.hasPending() {
+			t.Fatal("the old peer did not receive the waiting user's request")
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); worker.run(session) }()
+		synctest.Wait()
+		cancelOwner()
+		<-wire.closing
+		replacementDemand := startControl(g.ctx)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if replacementDemand.Load() != 0 {
+			t.Fatal("user demand replayed before the carrier released admission")
+		}
+		finishClose()
+		<-done
+		synctest.Wait()
+		if got := replacementDemand.Load(); got != 1 {
+			t.Fatalf("replacement received %d capacity requests, want one", got)
+		}
+		if got := atomic.LoadInt32(&server.streamCounter); got != 1 {
+			t.Fatalf("queued user counted %d times, want one", got)
+		}
 	})
 }
 
