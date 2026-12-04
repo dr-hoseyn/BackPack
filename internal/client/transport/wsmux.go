@@ -490,13 +490,13 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 		conn := try(first, func() time.Duration { return timeout }, time.Time{})
 		return conn, err
 	}
-	if slowCount > 0 && ctx.Err() == nil {
+	routes := slowRoutes[:slowCount]
+	if slowCount > 0 && ctx.Err() == nil && c.dataRoutes.prioritizeContinuation(routes, slowStarted[:slowCount]) {
 		collectTimeouts = false
 		deadline, _ := ctx.Deadline()
 		remainingBudget := func(_ string, count int) time.Duration {
 			return time.Until(deadline) / time.Duration(count)
 		}
-		routes := slowRoutes[:slowCount]
 		raced := false
 		// A quick timeout identifies a candidate for another attempt. Give
 		// the preferred candidate and the backups separate upgrade slots
@@ -515,13 +515,9 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			}
 		}
 		if !raced {
-			// A single slot gives one route the full remaining window.
-			// Rotate across rounds so a stalled route cannot take every turn.
-			if i := c.dataRoutes.nextContinuation(routes, slowStarted[:slowCount]); i >= 0 {
-				budget := func() time.Duration { return time.Until(deadline) }
-				if conn := try(routes[i], budget, slowStarted[i]); conn != nil {
-					return conn, nil
-				}
+			budget := func() time.Duration { return time.Until(deadline) }
+			if conn := try(routes[0], budget, slowStarted[0]); conn != nil {
+				return conn, nil
 			}
 		}
 	}

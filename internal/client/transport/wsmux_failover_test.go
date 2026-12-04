@@ -345,6 +345,10 @@ func TestWSSMuxOneUpgradeSlotGivesSlowBackupAContinuation(t *testing.T) {
 	testWSSMuxSlowRouteWithin(t, 2, 1, 1100*time.Millisecond, 1, 0, 3500*time.Millisecond, 2)
 }
 
+func TestWSSMuxParallelContinuationsGiveEverySlowRouteAFullWindow(t *testing.T) {
+	testWSSMuxSlowRouteWithin(t, 3, 2, 1150*time.Millisecond, 2, 0, 4*time.Second, 3)
+}
+
 func testWSSMuxSlowRoute(t *testing.T, routeCount, healthyIndex int, delay time.Duration, freeSlots int, releaseAfter time.Duration) {
 	t.Helper()
 	testWSSMuxSlowRouteWithin(t, routeCount, healthyIndex, delay, freeSlots, releaseAfter, time.Second, 1)
