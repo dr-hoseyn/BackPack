@@ -283,3 +283,20 @@ func (r *wsMuxDataRoutes) availableFallbacks(endpoints []string, first string, n
 		return addr == first || !r.routes[addr].available(now)
 	})
 }
+
+// eligibleContinuations compacts the caller's candidates before they share
+// the remaining round budget. begin still rechecks each route at admission.
+func (r *wsMuxDataRoutes) eligibleContinuations(addrs []string, quickStarted []time.Time, now time.Time) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	eligible := 0
+	for i, addr := range addrs {
+		state := r.routes[addr]
+		if state.probe || now.Before(state.fullUntil) || state.retryAt.IsZero() || !state.started.Equal(quickStarted[i]) {
+			continue
+		}
+		addrs[eligible], quickStarted[eligible] = addr, quickStarted[i]
+		eligible++
+	}
+	return eligible
+}

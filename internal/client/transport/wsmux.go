@@ -486,6 +486,9 @@ func (c *WsMuxTransport) dialTunnel(ctx context.Context, mux *network.WSMuxOptio
 			return conn, nil
 		}
 	}
+	if slowCount > 0 && ctx.Err() == nil {
+		slowCount = c.dataRoutes.eligibleContinuations(slowRoutes[:slowCount], slowStarted[:slowCount], time.Now())
+	}
 	if cfg.Mode != config.WSSMUX && attempts == 0 {
 		conn := try(first, func() time.Duration { return timeout }, time.Time{})
 		return conn, err

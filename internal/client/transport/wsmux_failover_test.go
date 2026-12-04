@@ -860,3 +860,59 @@ func TestWSSMuxUnresponsiveCarrierReturnsItsPoolSlot(t *testing.T) {
 		t.Fatal("carrier did not establish and then notify the pool of its loss")
 	}
 }
+
+func TestWSSMuxContinuationBudgetSkipsASupersededRoute(t *testing.T) {
+	const token = "continuation-budget-test"
+	stall := func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}
+	primary := httptest.NewTLSServer(http.HandlerFunc(stall))
+	defer primary.Close()
+
+	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(1100 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+		proof, err := network.WSSServerAnswer(r.TLS, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		headers := http.Header{}
+		headers.Set(network.WSSServerProofHeader, proof)
+		if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+			conn.Close()
+		}
+	}))
+	defer backup.Close()
+
+	client := &WsMuxTransport{upgradeSlots: make(chan struct{}, 2)}
+	changed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Record a newer successful attempt while this earlier upgrade
+		// remains in flight. Its timeout no longer owns the route.
+		addr := r.Context().Value(http.LocalAddrContextKey).(net.Addr).String()
+		client.dataRoutes.recordResult(addr, time.Now(), nil, true)
+		stall(w, r)
+	}))
+	defer changed.Close()
+	backupAddr := backup.Listener.Addr().String()
+	client.config = &WsMuxConfig{
+		Endpoints: network.NewEndpoints(primary.Listener.Addr().String(), backupAddr, changed.Listener.Addr().String()),
+		Token:     token, Mode: config.WSSMUX, DialTimeOut: 4 * time.Second,
+	}
+	client.logger = silentLogger()
+
+	conn, err := client.dialTunnel(t.Context(), &network.WSMuxOptions{})
+	if err != nil {
+		t.Fatalf("slow backup should fit in the remaining budget without the superseded route: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != backupAddr {
+		t.Fatalf("connected to %s, want the slow backup %s", got, backupAddr)
+	}
+}
