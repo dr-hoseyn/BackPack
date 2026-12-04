@@ -367,6 +367,19 @@ func (m muxSession) run(session *smux.Session) {
 					trace.stage(muxTraceWriteFailure(err), trace.opened, selection.carriers)
 				}
 			}
+			// The target and optional PROXY header are both part of pairing.
+			// A stalled write can hand the user to a waiting sibling, just
+			// like a stalled SYN. Application data waits for claim below.
+			canAnnounce := err == nil && incomingConn.pairing.active() &&
+				m.ctx.Err() == nil && !session.IsClosed() && !expired(incomingConn)
+			var announceErr error
+			if canAnnounce {
+				_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
+				announceErr = utils.SendBinaryString(stream, incomingConn.remoteAddr)
+				if announceErr == nil && m.proxyProtocol && !isUDPFlow(incomingConn.conn) {
+					announceErr = handlers.WriteProxyProtocol(incomingConn.conn, metrics.CountedConn(stream))
+				}
+			}
 			claimed := incomingConn.pairing.claim()
 			if timer != nil {
 				claimed = timer.Stop()
@@ -388,9 +401,8 @@ func (m muxSession) run(session *smux.Session) {
 				fail(&incomingConn, err)
 				return
 			}
-			// The owner can be replaced while the SYN is being written.
-			// Retry until the target is announced, while the user is still
-			// owned locally and no application data has entered the stream.
+			// The owner can be replaced while opening or announcing the
+			// stream. The user still belongs to pairing until relay starts.
 			if m.ctx.Err() != nil || session.IsClosed() {
 				if trace != nil && m.local.traceStages {
 					trace.stage("carrier_unavailable", time.Now(), selection.carriers)
@@ -398,7 +410,7 @@ func (m muxSession) run(session *smux.Session) {
 				fail(&incomingConn, io.ErrClosedPipe)
 				return
 			}
-			if expired(incomingConn) {
+			if !canAnnounce || expired(incomingConn) {
 				if trace != nil && m.local.traceStages {
 					trace.stage("expired", time.Now(), selection.carriers)
 				}
@@ -408,13 +420,11 @@ func (m muxSession) run(session *smux.Session) {
 				continue
 			}
 
-			// Send the target port over the tunnel connection
-			_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
-			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
+			if announceErr != nil {
 				if trace != nil && m.local.traceStages {
-					trace.stage(muxTraceWriteFailure(err), time.Now(), selection.carriers)
+					trace.stage(muxTraceWriteFailure(announceErr), time.Now(), selection.carriers)
 				}
-				m.log.Tracef("failed to send address over stream: %v", err)
+				m.log.Tracef("failed to announce stream: %v", announceErr)
 				// Give back the mux slot this attempt took. It was not given
 				// back, so a session that failed this way MuxCon times stopped
 				// taking connections at all: the loop blocks at the top on a
@@ -465,7 +475,7 @@ func (m muxSession) run(session *smux.Session) {
 					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams}
 					relay = tracked
 				}
-				handlers.TCPConnectionHandler(m.ctx, m.proxyProtocol && !isUDPFlow(incomingConn.conn),
+				handlers.TCPConnectionHandler(m.ctx, false,
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
 					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget})
 				if tracked != nil {
