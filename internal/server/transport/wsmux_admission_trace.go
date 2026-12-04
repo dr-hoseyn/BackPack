@@ -22,6 +22,7 @@ type muxTraceCounts struct {
 
 type muxTraceSelection struct {
 	at       time.Time
+	rtt      time.Duration
 	pressure int
 	carriers muxTraceCounts
 }
@@ -58,9 +59,9 @@ func startMuxAdmissionTrace(local LocalTCPConn, port int, selected time.Time) *m
 }
 
 func (t *muxAdmissionTrace) stage(stage string, at time.Time, counts muxTraceCounts) {
-	fmt.Fprintf(os.Stderr, "WSSMUX_STAGE source_port=%d id=%d accepted_us=%d at_us=%d stage=%s carrier_port=%d rank_rtt_us=0 pressure=%d ready=%d busy=%d draining=%d closed=%d\n",
+	fmt.Fprintf(os.Stderr, "WSSMUX_STAGE source_port=%d id=%d accepted_us=%d at_us=%d stage=%s carrier_port=%d rank_rtt_us=%d pressure=%d ready=%d busy=%d draining=%d closed=%d\n",
 		t.sourcePort, t.id, t.accepted.UnixMicro(), at.UnixMicro(), stage, t.carrierPort,
-		t.selection.pressure, counts.ready, counts.busy, counts.draining, counts.closed)
+		t.selection.rtt.Microseconds(), t.selection.pressure, counts.ready, counts.busy, counts.draining, counts.closed)
 }
 
 func muxTraceWriteFailure(err error) string {

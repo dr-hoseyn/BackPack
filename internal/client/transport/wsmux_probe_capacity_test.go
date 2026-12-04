@@ -45,7 +45,7 @@ func TestWSSMuxCapacityRequestSurvivesARecoveryProbe(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	client.dataRoutes.finish(addr, started, probe, nil)
+	client.dataRoutes.finish(addr, started, time.Time{}, probe, nil)
 	select {
 	case <-upgrades:
 	case <-time.After(time.Second):
@@ -74,7 +74,7 @@ func TestWSSMuxCapacityRequestExpiresDuringRecoveryProbe(t *testing.T) {
 		client.control().asked()
 		synctest.Wait()
 		time.Sleep(controlwire.ForwardPairingTimeout + time.Millisecond)
-		client.dataRoutes.finish(addr, started, probe, nil)
+		client.dataRoutes.finish(addr, started, time.Time{}, probe, nil)
 		client.state.Wait()
 		if got := client.dataRoutes.snapshot([]string{addr}); len(got) != 1 || got[0].Attempts != 1 {
 			t.Fatalf("the expired request started a dial after probe completion: %+v", got)

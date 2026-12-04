@@ -109,6 +109,10 @@ spread across all of them, so one throttled route slows only its own share of
 the traffic rather than the whole tunnel. The control channel stays pinned to a
 single address, since that is what identifies the peer.
 
+WSS Mux spreads new connections among the available addresses while a route is
+in a retry or capacity cooldown. Routes become eligible again when their cooldown
+ends.
+
 ## The one rule
 
 **Every address must reach the same server.** That can be:
