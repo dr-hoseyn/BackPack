@@ -443,18 +443,23 @@ func (c wsMuxEntryConn) LocalAddr() net.Addr {
 
 func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		port         int
-		reservedOnly bool
-		ordinaryBulk bool
-		ordinaryBusy bool
-		wantReserved bool
+		name                string
+		port                int
+		reservedOnly        bool
+		ordinaryBulk        bool
+		ordinaryBusy        bool
+		rankOrdinaryRTT     bool
+		reservedBulkStreams int32
+		wantReserved        bool
 	}{
 		{name: "interactive entry", port: 9001, wantReserved: true},
 		{name: "ordinary entry", port: 9002},
+		{name: "ordinary RTT preference keeps the reserve free", port: 9002, rankOrdinaryRTT: true},
 		{name: "ordinary bulk preserves interactive capacity", port: 9002, ordinaryBulk: true},
 		{name: "ordinary entry borrows idle spare", port: 9002, reservedOnly: true, wantReserved: true},
 		{name: "ordinary congestion borrows spare", port: 9002, ordinaryBusy: true, wantReserved: true},
+		{name: "interactive entry avoids reserved bulk stream", port: 9001, reservedBulkStreams: 1},
+		{name: "interactive entry can use the only carrier", port: 9001, reservedOnly: true, reservedBulkStreams: 1, wantReserved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := newBalancedMuxLocalQueue(2)
@@ -469,15 +474,25 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 				q.wait(ordinary)
 			}
 			q.wait(reserved)
+			reserved.bulkStreams.Store(tc.reservedBulkStreams)
+			expected := ordinary
+			if tc.rankOrdinaryRTT {
+				q.rankRTT = true
+				reserved.rtt = func(time.Time) time.Duration { return 10 * time.Millisecond }
+				ordinary.rtt = func(time.Time) time.Duration { return 150 * time.Millisecond }
+				fast := wsMuxWaiter(0, nil)
+				fast.rtt = func(time.Time) time.Duration { return 50 * time.Millisecond }
+				q.wait(fast)
+				expected = fast
+			}
 			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: tc.port}}, nil) {
 				t.Fatal("queue rejected test entry")
 			}
-			expected := ordinary
 			if tc.wantReserved {
 				expected = reserved
 			}
 			if q.selected != expected {
-				t.Fatal("queue selected the wrong class of carrier")
+				t.Fatal("queue selected the wrong carrier")
 			}
 		})
 	}
@@ -516,9 +531,42 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 	}
 }
 
+func TestWSSMuxInteractiveRTTKeepsAQuietCarrier(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		bulkStreams int32
+		recentBulk  bool
+	}{
+		{name: "active bulk stream", bulkStreams: 1},
+		{name: "recent bulk on the wire", recentBulk: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(2)
+			q.rankRTT = true
+			q.interactive = &muxInteractiveQueue{port: 9001}
+			reserved, slow := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			busy, quiet := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			reserved.bulkStreams.Store(1)
+			slow.rtt = func(time.Time) time.Duration { return 140 * time.Millisecond }
+			busy.rtt = func(time.Time) time.Duration { return 20 * time.Millisecond }
+			busy.bulkStreams.Store(tt.bulkStreams)
+			busy.bulk = func() bool { return tt.recentBulk }
+			quiet.rtt = func(time.Time) time.Duration { return 50 * time.Millisecond }
+			q.wait(reserved)
+			q.wait(slow)
+			q.wait(busy)
+			q.wait(quiet)
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 1}, nil) {
+				t.Fatal("interactive request was rejected")
+			}
+			takeScheduledWSMux(t, q, quiet, 1)
+		})
+	}
+}
+
 func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
 	now := time.Now()
-	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil), now)
+	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil), now, false)
 }
 
 // The RTT fallback retains readiness order unless a faster ready socket
