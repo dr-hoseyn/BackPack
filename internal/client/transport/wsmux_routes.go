@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,31 @@ func (r *wsMuxDataRoutes) anyAvailable(endpoints []string, now time.Time) bool {
 	return false
 }
 
+// nextEligible returns the earliest known end of a route cooldown. A route
+// with a running probe already has a dial pending, with no known completion.
+func (r *wsMuxDataRoutes) nextEligible(endpoints []string, now time.Time) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var earliest time.Time
+	for _, addr := range endpoints {
+		state := r.routes[addr]
+		if state.probe {
+			continue
+		}
+		at := state.retryAt
+		if state.fullUntil.After(at) {
+			at = state.fullUntil
+		}
+		if !at.After(now) {
+			return now
+		}
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	return earliest
+}
+
 func (r *wsMuxDataRoutes) blockedReason(endpoints []string, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -91,7 +117,7 @@ func (r *wsMuxDataRoutes) begin(addr string, now, retryOf time.Time) (probe bool
 	return true, nil
 }
 
-func (r *wsMuxDataRoutes) finish(addr string, started time.Time, probe bool, err error) {
+func (r *wsMuxDataRoutes) finish(addr string, started, retryOf time.Time, probe bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if probe {
@@ -102,7 +128,7 @@ func (r *wsMuxDataRoutes) finish(addr string, started time.Time, probe bool, err
 	// A winning sibling or a canceled generation provides no evidence
 	// about this endpoint. Release the probe so the next round can try it.
 	if !errors.Is(err, context.Canceled) {
-		r.recordLocked(addr, started, err, true, probe)
+		r.recordLocked(addr, started, retryOf, err, true, probe)
 	}
 }
 
@@ -130,10 +156,10 @@ var errWSMuxCooldown = errors.New("websocket mux data route is cooling down or b
 func (r *wsMuxDataRoutes) recordResult(addr string, started time.Time, err error, adaptive bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recordLocked(addr, started, err, adaptive, false)
+	r.recordLocked(addr, started, time.Time{}, err, adaptive, false)
 }
 
-func (r *wsMuxDataRoutes) recordLocked(addr string, started time.Time, err error, adaptive, probe bool) {
+func (r *wsMuxDataRoutes) recordLocked(addr string, started, retryOf time.Time, err error, adaptive, probe bool) {
 	if r.routes == nil {
 		r.routes = make(map[string]wsMuxDataRoute)
 	}
@@ -151,6 +177,7 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started time.Time, err error
 	inFlightFailure := adaptive && err != nil && !probe &&
 		(!state.retryAt.IsZero() || !state.fullUntil.IsZero()) && started.Before(state.lastFailureAt)
 	if !started.Before(state.started) && !inFlightFailure {
+		sameRound := state.failureStreak > 0 && !retryOf.IsZero() && retryOf.Equal(state.started)
 		state.started = started
 		state.retryAt = time.Time{}
 		state.fullUntil = time.Time{}
@@ -172,8 +199,12 @@ func (r *wsMuxDataRoutes) recordLocked(addr string, started time.Time, err error
 			state.failureStreak = 0
 			state.fullUntil = now.Add(wsMuxDataRetryDelay + rand.N(time.Second))
 		case err != nil && adaptive:
-			delay := min(wsMuxDataRetryDelay<<state.failureStreak, 30*time.Second)
-			state.failureStreak = min(state.failureStreak+1, 4)
+			// A continuation uses the original round's remaining budget.
+			// Restart the cooldown when it ends, with one backoff step per round.
+			if !sameRound {
+				state.failureStreak = min(state.failureStreak+1, 5)
+			}
+			delay := min(wsMuxDataRetryDelay<<(state.failureStreak-1), 30*time.Second)
 			state.retryAt = now.Add(delay - rand.N(delay/4))
 		case err != nil:
 			state.retryAt = now.Add(wsMuxDataRetryDelay)
@@ -211,4 +242,14 @@ func (r *wsMuxDataRoutes) reset() {
 	defer r.mu.Unlock()
 	clear(r.routes)
 	r.fallbackCursor.Store(0)
+}
+
+// availableFallbacks filters a caller-owned list in place under one route
+// snapshot. Admission still rechecks the route when a dial obtains a slot.
+func (r *wsMuxDataRoutes) availableFallbacks(endpoints []string, first string, now time.Time) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.DeleteFunc(endpoints, func(addr string) bool {
+		return addr == first || !r.routes[addr].available(now)
+	})
 }

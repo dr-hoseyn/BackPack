@@ -31,9 +31,10 @@ type controlLoop struct {
 	beat        time.Duration
 	idleTimeout time.Duration
 	// readTimeout bounds replies without changing the heartbeat warm-up.
-	readTimeout time.Duration
-	requests    <-chan struct{}
-	log         *logrus.Logger
+	readTimeout   time.Duration
+	requests      <-chan struct{}
+	timedRequests <-chan int64 // current user pairing deadlines in Unix milliseconds
+	log           *logrus.Logger
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.
 	restart func()
@@ -101,6 +102,11 @@ func (c controlLoop) run() {
 
 		case <-c.requests:
 			if !c.requestConnection() {
+				return
+			}
+
+		case deadline := <-c.timedRequests:
+			if nowMillis() < deadline && !c.requestConnection() {
 				return
 			}
 

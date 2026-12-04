@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,14 +19,18 @@ import (
 
 func TestRefusedMessageExplainsTheRealCause(t *testing.T) {
 	msg := localDialMessage("127.0.0.1:4545", syscall.ECONNREFUSED)
+	command := "ss -tlnp | grep 4545"
+	if runtime.GOOS == "windows" {
+		command = "Get-NetTCPConnection -State Listen -LocalPort 4545"
+	}
 
 	for _, want := range []string{
-		"127.0.0.1:4545",       // the address that failed
-		"THIS server",          // which machine the problem is on
-		"tunnel delivered",     // that the tunnel is not the problem
-		"not running",          // first real cause
-		"bound",                // second real cause
-		"ss -tlnp | grep 4545", // what to run next
+		"127.0.0.1:4545",   // the address that failed
+		"THIS server",      // which machine the problem is on
+		"tunnel delivered", // that the tunnel is not the problem
+		"not running",      // first real cause
+		"bound",            // second real cause
+		command,            // what to run next
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message is missing %q:\n%s", want, msg)
@@ -57,9 +62,13 @@ func TestRealRefusedDialProducesTheRightMessage(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 
-	_, dialErr := net.DialTimeout("tcp", addr, 2*time.Second)
+	conn, dialErr := net.DialTimeout("tcp", addr, 2*time.Second)
 	if dialErr == nil {
+		conn.Close()
 		t.Skip("something took the port between closing and dialling")
+	}
+	if got := whyLocalDialFailed(dialErr); got != "refused" {
+		t.Errorf("a real refused dial was classified as %q: %v", got, dialErr)
 	}
 	if msg := localDialMessage(addr, dialErr); !strings.Contains(msg, "nothing is listening") {
 		t.Errorf("a real refused dial was not recognised:\n%s", msg)
