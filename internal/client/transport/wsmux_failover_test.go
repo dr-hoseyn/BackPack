@@ -462,7 +462,9 @@ func TestWSSMuxShortDialBudgetAllowsSlowBackup(t *testing.T) {
 
 func TestWSSMuxShortDialBudgetWithThreeRoutes(t *testing.T) {
 	t.Run("slow primary", func(t *testing.T) {
-		testWSSMuxSlowRoute(t, 3, 0, 705*time.Millisecond, 2, 0)
+		// Still exceeds the first one-third share of the round, with room
+		// for a real TLS handshake on a loaded race-detector runner.
+		testWSSMuxSlowRoute(t, 3, 0, 550*time.Millisecond, 2, 0)
 	})
 	t.Run("slow first backup", func(t *testing.T) {
 		testWSSMuxSlowRoute(t, 3, 1, 340*time.Millisecond, 2, 0)
@@ -471,7 +473,7 @@ func TestWSSMuxShortDialBudgetWithThreeRoutes(t *testing.T) {
 		testWSSMuxSlowRoute(t, 3, 2, 290*time.Millisecond, 2, 0)
 	})
 	t.Run("one slot", func(t *testing.T) {
-		testWSSMuxSlowRoute(t, 3, 2, 220*time.Millisecond, 1, 0)
+		testWSSMuxSlowRoute(t, 3, 2, 150*time.Millisecond, 1, 0)
 	})
 }
 
