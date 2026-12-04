@@ -1,6 +1,10 @@
 package metrics
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"testing/synctest"
+)
 
 // The pool is allowed to outgrow its configured size, and from outside that is
 // indistinguishable from a leak: somebody who set 8 and counts thirty sockets
@@ -52,4 +56,26 @@ func TestClearingForgetsThePool(t *testing.T) {
 	if s := (&Collector{}).Snapshot(); s.Pool != nil {
 		t.Errorf("a cleared pool still reached the snapshot: %+v", s.Pool)
 	}
+}
+
+func TestWSMuxAdmissionCancellationOnlyClearsItsOwnSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, cancelOld := context.WithCancel(t.Context())
+		defer cancelOld()
+		RegisterWSMuxAdmission(old, func() WSMuxAdmissionStats { return WSMuxAdmissionStats{Carriers: 1} })
+		next, cancelNext := context.WithCancel(t.Context())
+		defer cancelNext()
+		RegisterWSMuxAdmission(next, func() WSMuxAdmissionStats { return WSMuxAdmissionStats{Carriers: 2} })
+
+		cancelOld()
+		synctest.Wait()
+		if got := wsMuxAdmissionSnapshot(); got == nil || got.Carriers != 2 {
+			t.Fatalf("old cancellation cleared the replacement source: %+v", got)
+		}
+		cancelNext()
+		synctest.Wait()
+		if got := wsMuxAdmission.Load(); got != nil {
+			t.Fatal("canceled source remained registered")
+		}
+	})
 }

@@ -83,8 +83,8 @@ eight bulk workers. Artifacts `wss-cpu-quality` and `wssmux-cpu-quality` contain
 the raw samples, exact commits, comparison and CPU profiles. These workloads
 measure a combined loopback process, not an isolated production server.
 
-TCP relay directions start with a pooled 16 KiB buffer. A full read grows that
-direction immediately to the existing pooled 64 KiB bulk buffer. No bytes are
+Other buffered TCP relay directions start with a pooled 16 KiB buffer. A full
+read grows that direction immediately to the pooled 64 KiB bulk buffer. No bytes are
 held back to gather a larger write, and no application deadline changes.
 Directions that never fill the small buffer retain one quarter of the previous
 copy-buffer memory. This is a buffer-size calculation, not a claim that process
@@ -103,26 +103,20 @@ existing pool settings, framing and authentication.
 
 ## Physical session growth and retirement
 
-WS Mux and WSS Mux sample the number of sessions with actual open streams once
-per second. While users are present, the established request and throughput
-growth policy is retained: limiting physical TCP paths can shift loss-recovery
-queues onto fresh users. Occupancy prevents stale byte-rate growth after all
-streams have ended and preserves occupied sessions when lowering the repair
-target. Warm capacity and the existing automatic protocol choice are retained;
-new-user bursts still use the existing pending-dial ceiling.
+WS Mux and WSS Mux sample session occupancy once per second. WS Mux grows
+its pool based on connection requests and throughput. WSS Mux raises its
+repair target after three consecutive samples with all tracked carriers in
+use, CPU headroom, and sustained TCP send pressure or sufficient throughput
+and demand. See [WSS Mux recovery](wssmux-security-throughput.md#recovery-live-diagnostics-and-planned-drain)
+for the sizing and cooldown rules.
 
-When both peers support retirement, the client lowers its repair target after
-30 seconds without forwarded traffic or new session demand, retaining at least `connection_pool`
-and all occupied sessions. The server closes a surplus session only after it
-has no streams or relay workers for 60 seconds and the tunnel's forwarded
-traffic counters have been unchanged for a full 30-second observation period.
-The observation begins when an eligible idle session first checks, so release
-can take about 90–95 seconds after the last user finishes. Warm capacity stays
-available during ongoing transfers. The server's admission loop
-makes that decision, so it cannot race a newly opened stream. Simultaneous
-retirements reserve their removals under the existing counter lock and cannot
-cross the advertised pool floor. A silent open connection is still an occupied
-stream and is preserved. KCP and TCP Mux retain their current retirement policy.
+With negotiated per-carrier WSS Mux retirement, the client can lower its
+repair target after 30 seconds with spare sessions and no new session demand.
+The server can retire a carrier after 60 seconds without streams or relay
+workers when the admission queue is empty, including while another carrier
+is busy. The earlier retirement extension also requires a 30-second
+observation of quiet tunnel-wide traffic. Both paths retain the negotiated
+floor and leave sessions with open streams in service.
 
 ## Version agreement and older peers
 

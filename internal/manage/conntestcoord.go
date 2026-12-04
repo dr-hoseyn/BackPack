@@ -73,6 +73,13 @@ func ctAskContext(parent context.Context, host string, port int, line string) (s
 		if err == nil && strings.TrimSpace(reply) == "" {
 			err = io.ErrUnexpectedEOF
 		}
+		if err == nil && network == "udp" && parts[0] == "result" && strings.HasPrefix(reply, "done ") {
+			// Confirm receipt from the socket that received the verdict.
+			// Older coordinators ignore this one-way message.
+			if ack, _, sealErr := ctSeal(secret, "request", nil, []byte("result-ack "+secret)); sealErr == nil {
+				_, _ = conn.Write(ack)
+			}
+		}
 
 		answers <- answer{strings.TrimSpace(reply), err}
 	}

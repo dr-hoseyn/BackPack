@@ -419,7 +419,7 @@ func (s Spec) Render() string {
 			p("wss_http11_only = true\n")
 		}
 	}
-	if (s.Transport == "wsmux" || s.Transport == "wssmux") && s.WSMuxMaxSessions > 0 {
+	if (s.Transport == "wsmux" || s.Transport == "wssmux") && s.WSMuxMaxSessions != 0 {
 		p("wsmux_max_sessions = %d\n", s.WSMuxMaxSessions)
 	}
 
@@ -603,7 +603,7 @@ func (s Spec) validateHelpers() error {
 
 // ValidateEdit checks the generated settings before they are reviewed or saved.
 func (s Spec) ValidateEdit() error {
-	if s.Role != "server" && s.WSMuxMaxSessions > 0 {
+	if s.Role != "server" && s.WSMuxMaxSessions != 0 {
 		// Check the settings the engine will receive, including an explicit
 		// limit retained for a fallback transport.
 		var cfg config.Config

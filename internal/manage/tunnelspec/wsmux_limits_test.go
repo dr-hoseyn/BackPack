@@ -16,6 +16,7 @@ func TestWSMuxPoolLimitIsCheckedBeforeApplyingEdits(t *testing.T) {
 		{name: "plain mux exceeds ceiling", role: "client", transport: "wsmux", pool: 9, limit: 8, wantErr: "must be at least connection_pool"},
 		{name: "secure mux exceeds ceiling", role: "client", transport: "wssmux", pool: 9, limit: 8, wantErr: "must be at least connection_pool"},
 		{name: "default pool exceeds ceiling", role: "client", transport: "wssmux", limit: 8, wantErr: "must be at least connection_pool"},
+		{name: "negative ceiling", role: "client", transport: "wssmux", pool: 8, limit: -1, wantErr: "must be between 0 and 65536"},
 		{name: "ceiling exceeds supported range", role: "client", transport: "wssmux", pool: 8, limit: 65537, wantErr: "must be between 0 and 65536"},
 		{name: "pool reaches ceiling", role: "client", transport: "wssmux", pool: 8, limit: 8},
 		{name: "default pool fits", role: "client", transport: "wssmux", limit: 64},
