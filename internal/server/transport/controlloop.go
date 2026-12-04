@@ -47,6 +47,8 @@ type controlLoop struct {
 	farewellFlush time.Duration
 	// bye, when set, is said on every way out; see farewell.
 	bye *farewell
+	// carrierRepairs receives requests from this control peer's WSSMux carriers.
+	carrierRepairs <-chan struct{}
 }
 
 // run serves the channel until the generation ends or the channel fails; a
@@ -89,6 +91,11 @@ func (c controlLoop) run() {
 
 	for {
 		select {
+		case <-c.carrierRepairs:
+			if c.ctx.Err() == nil && !c.requestConnection() {
+				return
+			}
+
 		case <-c.ctx.Done():
 			c.farewell()
 			return

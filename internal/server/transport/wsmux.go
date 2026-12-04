@@ -47,6 +47,8 @@ type wsMuxGen struct {
 	// clientSeat.
 	seat    clientSeat
 	serving sync.Once
+	// carrierRepairs belongs to the current WSSMux seat. Access it under the seat lock.
+	carrierRepairs chan struct{}
 }
 
 type WsMuxTransport struct {
@@ -236,9 +238,14 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
+	var carrierRepairs chan struct{}
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
+			if s.config.Mode == config.WSSMUX {
+				carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
+			}
+			g.carrierRepairs = carrierRepairs
 			s.controlChannel.Set(conn)
 			// See metrics.Snapshot.Connected: the watchdog asks the engine, not
 			// the socket table.
@@ -250,6 +257,7 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			loop := s.control(g, ctx, lost)
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
+			loop.carrierRepairs = carrierRepairs
 			loop.run()
 		})
 	if !accepted {
@@ -264,6 +272,7 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 // the mux sessions it opened that wait in the pool are dropped. The listener
 // and the forwarded ports stay up for the next client.
 func (s *WsMuxTransport) vacate(g *wsMuxGen) {
+	g.carrierRepairs = nil
 	s.controlChannel.Close()
 	s.controlChannel.Clear()
 	drainTunnelConns(g.tunnelChannel)
@@ -589,8 +598,16 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 // opened it rather than with the generation — which now outlives its clients.
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
+	requests := g.reqNewConnChan
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
+		requests = nil
+		if owner != g.ctx {
+			g.seat.admitFor(g.ctx, owner, func(context.Context) bool {
+				requests = g.carrierRepairs
+				return true
+			})
+		}
 	}
 	return muxSession{
 		relayFrame:    frameSize,
@@ -598,7 +615,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		ctx:           owner,
 		local:         g.localChannel,
 		usage:         g.usageMonitor,
-		reqNewConn:    g.reqNewConnChan,
+		reqNewConn:    requests,
 		muxCon:        s.config.MuxCon,
 		proxyProtocol: s.config.ProxyProtocol,
 		sniffer:       s.config.Sniffer,
