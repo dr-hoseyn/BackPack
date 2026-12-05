@@ -221,6 +221,7 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 	if f.muxQueue != nil {
 		p := &queuedMuxPairing{
 			checkSlowOpen:               f.muxQueue.retrySlowOpen,
+			retryReplacement:            f.muxQueue.retrySlowOpen,
 			retryOnlyBeforeAnnouncement: f.muxQueue.retrySlowOpen && isUDPFlow(local.conn),
 		}
 		local.pairing = p
@@ -230,11 +231,10 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 				p.trace.stage("accepted", p.trace.accepted, f.muxQueue.traceCounts())
 			}
 		}
-		var capacityDisplaced *atomic.Bool
-		p.finish = func(retry bool) bool {
+		p.finish = func(attempt *queuedMuxPairing, retry bool) bool {
 			if !retry {
-				if p.trace != nil && f.muxQueue.traceStages {
-					p.trace.stage("expired", time.Now(), f.muxQueue.traceCounts())
+				if attempt.trace != nil && f.muxQueue.traceStages {
+					attempt.trace.stage("expired", time.Now(), f.muxQueue.traceCounts())
 				}
 				f.expireQueued(local)
 				return true
@@ -242,20 +242,26 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			next := local
 			// Use another ownership record so the original opener
 			// cannot claim this socket when its SYN eventually returns.
-			next.pairing = &queuedMuxPairing{finish: p.finish, trace: p.trace}
+			next.pairing = &queuedMuxPairing{
+				checkSlowOpen:               attempt.retryReplacement,
+				retryOnlyBeforeAnnouncement: attempt.retryOnlyBeforeAnnouncement,
+				capacityDisplaced:           attempt.capacityDisplaced,
+				finish:                      attempt.finish,
+				trace:                       attempt.trace,
+			}
 			var retryAt time.Time
-			if p.trace != nil && f.muxQueue.traceStages {
+			if attempt.trace != nil && f.muxQueue.traceStages {
 				retryAt = time.Now()
 			}
 			queued := f.muxQueue.pushLocal(next, nil, true)
-			if queued && p.trace != nil && f.muxQueue.traceStages {
-				p.trace.stage("requeued", retryAt, f.muxQueue.traceCounts())
+			if queued && attempt.trace != nil && f.muxQueue.traceStages {
+				attempt.trace.stage("requeued", retryAt, f.muxQueue.traceCounts())
 			}
 			if queued && f.onPairingRetry != nil {
 				f.onPairingRetry()
 			}
-			if !queued && f.requestSlowCapacity != nil && (capacityDisplaced == nil || capacityDisplaced.Load()) {
-				capacityDisplaced = f.requestSlowCapacity(local.timeCreated)
+			if !queued && f.requestSlowCapacity != nil && (attempt.capacityDisplaced == nil || attempt.capacityDisplaced.Load()) {
+				attempt.capacityDisplaced = f.requestSlowCapacity(local.timeCreated)
 			}
 			return queued
 		}

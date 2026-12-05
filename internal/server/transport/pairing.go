@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/backpack/backpack/internal/controlwire"
@@ -54,12 +55,14 @@ type queuedMuxPairing struct {
 	released                    bool // the deadline or another carrier owns the local socket
 	opening                     bool
 	checkSlowOpen               bool
+	retryReplacement            bool // allow one more handoff if the replacement stalls
 	retryOnlyBeforeAnnouncement bool
-	finish                      func(retry bool) bool
+	capacityDisplaced           *atomic.Bool
+	finish                      func(attempt *queuedMuxPairing, retry bool) bool
 	remove                      func()
 }
 
-// Leave time for a second carrier to open a stream under the original
+// Leave time for a replacement to open a stream under the original
 // admission deadline. The typical path still has just one timer.
 const slowMuxOpenDelay = 250 * time.Millisecond
 
@@ -82,7 +85,7 @@ func (p *queuedMuxPairing) arm(created int64) {
 		p.timer = nil
 		if p.opening {
 			p.checkSlowOpen = false
-			if pairingWait(created) >= slowMuxOpenDelay && p.finish(true) {
+			if pairingWait(created) >= slowMuxOpenDelay && p.finish(p, true) {
 				p.opening = false
 				p.released = true
 				p.remove = nil
@@ -96,7 +99,7 @@ func (p *queuedMuxPairing) arm(created int64) {
 		p.released = true
 		p.remove()
 		p.remove = nil
-		p.finish(false)
+		p.finish(p, false)
 	})
 	p.timer = timer
 }

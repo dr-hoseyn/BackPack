@@ -44,7 +44,7 @@ func TestWSSMuxUDPAnnouncementKeepsTheOriginalPairingDeadline(t *testing.T) {
 			checkSlowOpen:               true,
 			retryOnlyBeforeAnnouncement: true,
 			remove:                      func() {},
-			finish: func(retry bool) bool {
+			finish: func(_ *queuedMuxPairing, retry bool) bool {
 				finished <- retry
 				return true
 			},

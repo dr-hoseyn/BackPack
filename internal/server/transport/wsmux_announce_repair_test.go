@@ -432,6 +432,120 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 	}
 }
 
+func TestWSSMuxAStalledReplacementCanHandOff(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		announcement bool
+	}{
+		{name: "stream open"},
+		{name: "target announcement", announcement: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, g := newDrainTestGeneration(t)
+			first, firstStarted := startStalledWSSMuxTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10001"))
+			user := offerDrainTestUser(t, s, g, nowMillis())
+			select {
+			case <-firstStarted:
+			case <-time.After(time.Second):
+				t.Fatal("the first carrier did not start opening the stream")
+			}
+
+			address := netip.MustParseAddrPort("127.0.0.1:10002")
+			var second *smux.Session
+			if tt.announcement {
+				local, unread := net.Pipe()
+				t.Cleanup(func() { unread.Close() })
+				second = startWSSMuxTestCarrierOnWire(t, s, g, address, local)
+				unread.SetReadDeadline(time.Now().Add(time.Second))
+				// Consume the SYN and target frame headers, leaving the
+				// target payload blocked in the shared writer.
+				var headers [2 * 8]byte
+				if _, err := io.ReadFull(unread, headers[:]); err != nil {
+					t.Fatalf("the replacement did not start announcing the destination: %v", err)
+				}
+			} else {
+				var secondStarted <-chan struct{}
+				second, secondStarted = startStalledWSSMuxTestCarrier(t, s, g, address)
+				select {
+				case <-secondStarted:
+				case <-time.After(time.Second):
+					t.Fatal("the replacement did not start opening the stream")
+				}
+			}
+
+			_, peer := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), nil)
+			peer.SetDeadline(time.Now().Add(time.Second))
+			stream, err := peer.AcceptStream()
+			if err != nil {
+				t.Fatalf("the healthy carrier did not receive the stalled replacement's user: %v", err)
+			}
+			t.Cleanup(func() { stream.Close() })
+			stream.SetReadDeadline(time.Now().Add(time.Second))
+			if got, err := utils.ReceiveBinaryString(stream); err != nil || got != drainTestTarget {
+				t.Fatalf("destination on the healthy carrier = %q, err = %v", got, err)
+			}
+			checkDrainTestRelay(t, user, stream)
+			if first.IsClosed() || second.IsClosed() {
+				t.Fatal("the handoffs closed a shared carrier")
+			}
+		})
+	}
+}
+
+func TestWSSMuxLimitsSlowHandoffsAndKeepsTheOriginalDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newBalancedMuxLocalQueue(4)
+		q.retrySlowOpen = true
+		expiredAt := make(chan int64, 1)
+		forward := portForwarder{
+			muxQueue: q,
+			expireQueued: func(LocalTCPConn) {
+				expiredAt <- nowMillis()
+			},
+		}
+		created := nowMillis()
+		if !forward.offer(LocalTCPConn{timeCreated: created}) {
+			t.Fatal("could not admit the test user")
+		}
+		for attempt := range 3 {
+			carrier := wsMuxWaiter(0, nil)
+			q.wait(carrier)
+			if attempt > 0 {
+				time.Sleep(slowMuxOpenDelay)
+				synctest.Wait()
+			}
+			select {
+			case <-carrier.ready:
+			default:
+				t.Fatalf("carrier %d did not receive the user", attempt+1)
+			}
+			local, ok := q.popFor(carrier)
+			if !ok || local.timeCreated != created || !local.pairing.startOpen(local.timeCreated) {
+				t.Fatalf("carrier %d lost the user's original admission", attempt+1)
+			}
+		}
+
+		fourth := wsMuxWaiter(0, nil)
+		q.wait(fourth)
+		deadline := created + pairingTimeout.Milliseconds()
+		time.Sleep(time.Until(time.UnixMilli(deadline)))
+		synctest.Wait()
+		select {
+		case <-fourth.ready:
+			t.Fatal("the stalled open exceeded two handoffs")
+		default:
+		}
+		select {
+		case got := <-expiredAt:
+			if got != deadline {
+				t.Fatalf("the user expired at %d, want the original deadline %d", got, deadline)
+			}
+		default:
+			t.Fatal("the user outlived the original deadline")
+		}
+	})
+}
+
 func TestWSSMuxStalledUsersWithTheSameDeadlineRequestIndependentCapacity(t *testing.T) {
 	t.Setenv("BP_WSSMUX_DRAIN_PEERS", "")
 	t.Setenv("BP_WSSMUX_INTERACTIVE_PORT", "")
@@ -526,10 +640,15 @@ func TestWSSMuxStalledUsersWithTheSameDeadlineRequestIndependentCapacity(t *test
 
 func startStalledWSSMuxTestCarrier(t *testing.T, s *WsMuxTransport, g *wsMuxGen, addr netip.AddrPort) (*smux.Session, <-chan struct{}) {
 	t.Helper()
-	g.admissionSlots <- struct{}{}
 	local, unread := net.Pipe()
 	t.Cleanup(func() { unread.Close() })
 	wire := &muxWriteObserved{Conn: local, started: make(chan struct{})}
+	return startWSSMuxTestCarrierOnWire(t, s, g, addr, wire), wire.started
+}
+
+func startWSSMuxTestCarrierOnWire(t *testing.T, s *WsMuxTransport, g *wsMuxGen, addr netip.AddrPort, wire net.Conn) *smux.Session {
+	t.Helper()
+	g.admissionSlots <- struct{}{}
 	cfg := smux.DefaultConfig()
 	cfg.KeepAliveDisabled = true
 	released := make(chan struct{})
@@ -544,7 +663,7 @@ func startStalledWSSMuxTestCarrier(t *testing.T, s *WsMuxTransport, g *wsMuxGen,
 		Session: session, owner: g.seat.client(), drainPeer: addr,
 		admissionReleased: released,
 	})
-	return session, wire.started
+	return session
 }
 
 func offerStalledWSSMuxTestDatagram(t *testing.T, s *WsMuxTransport, g *wsMuxGen, created int64) func(*smux.Session) {
