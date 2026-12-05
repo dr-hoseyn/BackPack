@@ -831,6 +831,7 @@ func (q *muxLocalQueue) drain(ctx context.Context, limits *limiter) {
 			return
 		}
 		if local.pairing.claim() {
+			local.pairing.cancelCapacityHint()
 			if local.conn != nil {
 				local.conn.Close()
 			}

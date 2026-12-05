@@ -432,6 +432,52 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 	}
 }
 
+func TestWSSMuxWithdrawsTheSpareRequestAfterPairing(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		failedWrite bool
+	}{
+		{name: "still queued"},
+		{name: "failed control write", failedWrite: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, g := newDrainTestGeneration(t)
+			g.admissionSlots <- struct{}{}
+			s.countCarrier(g, netip.MustParseAddrPort("127.0.0.1:10002"), 1)
+			_, started := startStalledWSSMuxTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10001"))
+			created := nowMillis()
+			user := offerDrainTestUser(t, s, g, created)
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("the carrier did not begin opening a stream")
+			}
+			select {
+			case <-g.capacityRequests.wakeups():
+			case <-time.After(time.Second):
+				t.Fatal("the stalled open did not request capacity")
+			}
+
+			control := &wssMuxControlCapacity{queue: g.capacityRequests}
+			deadline := created + pairingTimeout.Milliseconds()
+			if tt.failedWrite {
+				if got, ok := control.take(); !ok || got != deadline {
+					t.Fatalf("capacity deadline = %d, present = %t, want %d", got, ok, deadline)
+				}
+			}
+			_, peer := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), nil)
+			checkDrainTestRelay(t, user, acceptDrainTestUser(t, peer))
+
+			if tt.failedWrite {
+				control.restore(deadline)
+			}
+			if got, ok := g.capacityRequests.take(); ok {
+				t.Fatalf("a paired user still has queued capacity with deadline %d", got)
+			}
+		})
+	}
+}
+
 func TestWSSMuxAStalledReplacementCanHandOff(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
@@ -569,12 +615,12 @@ func TestWSSMuxStalledUsersWithTheSameDeadlineRequestIndependentCapacity(t *test
 	forward := s.forwarder(g)
 	hinted := make(chan struct{}, 2)
 	requestSlowCapacity := forward.requestSlowCapacity
-	forward.requestSlowCapacity = func(created int64) *atomic.Bool {
-		displaced := requestSlowCapacity(created)
-		if displaced != nil {
+	forward.requestSlowCapacity = func(created int64) *muxCapacityHint {
+		hint := requestSlowCapacity(created)
+		if hint != nil {
 			hinted <- struct{}{}
 		}
-		return displaced
+		return hint
 	}
 	created := nowMillis()
 	var users [2]net.Conn

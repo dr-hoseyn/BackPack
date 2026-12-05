@@ -77,6 +77,31 @@ func TestWSSMuxControlSkipsCapacityRequestsForExpiredUsers(t *testing.T) {
 	})
 }
 
+func TestWSSMuxCapacityWithdrawalFreesSpaceAndKeepsOtherUsers(t *testing.T) {
+	queue := newWSSMuxCapacityQueue(2)
+	deadline := nowMillis() + pairingTimeout.Milliseconds()
+	paired, waiting := queue.offerTracked(deadline), queue.offerTracked(deadline)
+	if paired == nil || waiting == nil {
+		t.Fatal("two users with the same deadline must fit in the queue")
+	}
+	paired.cancel()
+	next := queue.offerTracked(deadline)
+	if next == nil {
+		t.Fatal("the withdrawn request still occupied a queue slot")
+	}
+	var retained []*muxCapacityHint
+	for range 2 {
+		request, ok := queue.takeRequest()
+		if !ok {
+			t.Fatal("withdrawing one user removed another user's request")
+		}
+		retained = append(retained, request.hint)
+	}
+	if !slices.Contains(retained, waiting) || !slices.Contains(retained, next) {
+		t.Fatal("withdrawing one user changed the other users' requests")
+	}
+}
+
 func TestWSSMuxCapacityQueueKeepsFreshDemandWhenFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

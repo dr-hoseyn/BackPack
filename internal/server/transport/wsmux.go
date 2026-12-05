@@ -799,7 +799,7 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 			drop(local)
 		}
 		f.onPairingRetry = func() { g.openRetries.Add(1) }
-		f.requestSlowCapacity = func(created int64) *atomic.Bool {
+		f.requestSlowCapacity = func(created int64) *muxCapacityHint {
 			deadline := created + pairingTimeout.Milliseconds()
 			if g.ctx.Err() != nil || nowMillis() >= deadline ||
 				(g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {

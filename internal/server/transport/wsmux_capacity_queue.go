@@ -36,21 +36,24 @@ func (q *wssMuxCapacityQueue) offer(deadline int64) {
 func (q *wssMuxCapacityQueue) offerRequest(request capacityRequest) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if request.hint != nil && request.hint.inactive.Load() {
+		return
+	}
 	q.push(request)
 }
 
 // offerTracked lets a stalled opener retry if its retained request is later
-// displaced while it waits for the control loop to take it.
-func (q *wssMuxCapacityQueue) offerTracked(deadline int64) *atomic.Bool {
+// displaced, and withdraw the request when pairing finishes.
+func (q *wssMuxCapacityQueue) offerTracked(deadline int64) *muxCapacityHint {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	// A refused request can retry without allocating tracking state.
 	if len(q.deadlines) == cap(q.deadlines) && deadline <= q.deadlines[0].deadline {
 		return nil
 	}
-	displaced := new(atomic.Bool)
-	q.push(capacityRequest{deadline: deadline, displaced: displaced})
-	return displaced
+	hint := &muxCapacityHint{queue: q}
+	q.push(capacityRequest{deadline: deadline, hint: hint})
+	return hint
 }
 
 // Drain updates and physical slot releases can wake the same waiting user.
@@ -131,13 +134,38 @@ func (q *wssMuxCapacityQueue) notify() {
 }
 
 type capacityRequest struct {
-	deadline  int64
-	displaced *atomic.Bool
+	deadline int64
+	hint     *muxCapacityHint
 }
 
 func (r capacityRequest) markDisplaced() {
-	if r.displaced != nil {
-		r.displaced.Store(true)
+	if r.hint != nil {
+		r.hint.inactive.Store(true)
+	}
+}
+
+type muxCapacityHint struct {
+	queue    *wssMuxCapacityQueue
+	inactive atomic.Bool // displaced or withdrawn from the control queue
+}
+
+func (h *muxCapacityHint) cancel() {
+	if h == nil || h.inactive.Load() {
+		return
+	}
+	q := h.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// Mark the request even if it is in flight so a failed write cannot
+	// restore it after the user has left pairing.
+	if h.inactive.Swap(true) {
+		return
+	}
+	for i, request := range q.deadlines {
+		if request.hint == h {
+			heap.Remove(&q.deadlines, i)
+			return
+		}
 	}
 }
 

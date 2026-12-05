@@ -52,7 +52,7 @@ type portForwarder struct {
 	onPairingRetry func()
 	// requestSlowCapacity tracks a retained hint so a stalled opener can retry
 	// if the control queue displaces it before taking it.
-	requestSlowCapacity func(int64) *atomic.Bool
+	requestSlowCapacity func(int64) *muxCapacityHint
 }
 
 // run binds every mapping and returns; the listeners live until ctx ends.
@@ -236,7 +236,9 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 				if attempt.trace != nil && f.muxQueue.traceStages {
 					attempt.trace.stage("expired", time.Now(), f.muxQueue.traceCounts())
 				}
-				f.expireQueued(local)
+				expired := local
+				expired.pairing = attempt
+				f.expireQueued(expired)
 				return true
 			}
 			next := local
@@ -245,7 +247,7 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			next.pairing = &queuedMuxPairing{
 				checkSlowOpen:               attempt.retryReplacement,
 				retryOnlyBeforeAnnouncement: attempt.retryOnlyBeforeAnnouncement,
-				capacityDisplaced:           attempt.capacityDisplaced,
+				capacityHint:                attempt.capacityHint,
 				finish:                      attempt.finish,
 				trace:                       attempt.trace,
 			}
@@ -260,8 +262,8 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			if queued && f.onPairingRetry != nil {
 				f.onPairingRetry()
 			}
-			if !queued && f.requestSlowCapacity != nil && (attempt.capacityDisplaced == nil || attempt.capacityDisplaced.Load()) {
-				attempt.capacityDisplaced = f.requestSlowCapacity(local.timeCreated)
+			if !queued && f.requestSlowCapacity != nil && (attempt.capacityHint == nil || attempt.capacityHint.inactive.Load()) {
+				attempt.capacityHint = f.requestSlowCapacity(local.timeCreated)
 			}
 			return queued
 		}

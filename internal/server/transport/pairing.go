@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/backpack/backpack/internal/controlwire"
@@ -57,7 +56,7 @@ type queuedMuxPairing struct {
 	checkSlowOpen               bool
 	retryReplacement            bool // allow one more handoff if the replacement stalls
 	retryOnlyBeforeAnnouncement bool
-	capacityDisplaced           *atomic.Bool
+	capacityHint                *muxCapacityHint
 	finish                      func(attempt *queuedMuxPairing, retry bool) bool
 	remove                      func()
 }
@@ -162,6 +161,13 @@ func (p *queuedMuxPairing) claim() bool {
 	return true
 }
 
+// Pairing has ended. The caller owns the connection or is its expiry callback.
+func (p *queuedMuxPairing) cancelCapacityHint() {
+	if p != nil {
+		p.capacityHint.cancel()
+	}
+}
+
 // requeueLocal puts a connection back on the local queue for another attempt,
 // or gives up on it when the deadline passed or there is no room.
 //
@@ -203,6 +209,7 @@ func requeueLocal(queue *muxLocalQueue, conn LocalTCPConn, lim *limiter, logger 
 	if trace != nil && queue.traceStages {
 		trace.stage("rejected", time.Now(), queue.traceCounts())
 	}
+	conn.pairing.cancelCapacityHint()
 	if conn.conn != nil {
 		logger.Debugf("the local queue cannot accept a retry from %s", conn.conn.RemoteAddr())
 		conn.conn.Close()

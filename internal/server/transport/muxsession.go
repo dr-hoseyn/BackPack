@@ -443,6 +443,7 @@ func (m muxSession) run(session *smux.Session) {
 				continue
 			}
 			_ = stream.SetWriteDeadline(time.Time{})
+			incomingConn.pairing.cancelCapacityHint()
 			incomingConn.pairing = nil
 			if trace != nil {
 				announced := time.Now()

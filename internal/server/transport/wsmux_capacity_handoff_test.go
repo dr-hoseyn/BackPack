@@ -120,8 +120,8 @@ func TestWSSMuxReplacementPreservesTrackedCapacity(t *testing.T) {
 				}
 
 				deadline := nowMillis() + pairingTimeout.Milliseconds()
-				displaced := g.capacityRequests.offerTracked(deadline)
-				if displaced == nil {
+				hint := g.capacityRequests.offerTracked(deadline)
+				if hint == nil {
 					t.Fatal("the empty queue refused the first request")
 				}
 				owner, cancelOwner := context.WithCancel(ctx)
@@ -139,13 +139,13 @@ func TestWSSMuxReplacementPreservesTrackedCapacity(t *testing.T) {
 				<-oldDone
 
 				if tt.displace {
-					if displaced.Load() {
+					if hint.inactive.Load() {
 						t.Fatal("the request was marked lost despite being restored")
 					}
 					g.capacityRequests.offer(deadline + 1)
 				}
 				if tt.queueFull || tt.displace {
-					if !displaced.Load() {
+					if !hint.inactive.Load() {
 						t.Fatal("the stalled opener was not notified that its tracked request was lost")
 					}
 					if got, ok := g.capacityRequests.take(); !ok || got != deadline+1 {
@@ -158,7 +158,7 @@ func TestWSSMuxReplacementPreservesTrackedCapacity(t *testing.T) {
 				if got := readSignal(t, replacement, time.Second); got != utils.SG_Chan {
 					t.Fatalf("replacement received signal %d, want SG_Chan", got)
 				}
-				if displaced.Load() {
+				if hint.inactive.Load() {
 					t.Fatal("a request sent by the replacement was marked lost")
 				}
 			})
