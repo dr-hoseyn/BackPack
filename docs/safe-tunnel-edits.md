@@ -1,6 +1,6 @@
 # Reviewing and undoing tunnel edits
 
-The terminal Edit menu show the current and proposed values
+The terminal Edit menu shows the current and proposed values
 before applying changes. Credentials appear as **Hidden value**; the preview
 never includes a raw configuration file. Cancel, Enter at the confirmation, or
 closed terminal input leaves the settings untouched.
@@ -20,6 +20,8 @@ applying or rolling back changes to the same tunnel at the same time.
 
 All tunnel settings writers use one transaction: parse the proposed file,
 write it atomically, restart the local service, and verify startup readiness.
+Reverse tunnel edits check WSS tokens, WS Mux and WSSMux limits and half-close
+timeouts, and SSH fallback settings before writing the file or restarting.
 Managed carriers also need their helper's readiness response. An unchanged
 configuration does not restart the service or add a history entry.
 
@@ -80,4 +82,4 @@ endpoints require write authentication, like the settings editor and history.
 
 </div>
 
-*Last verified against Backpack v1.27.1 (2026-11-24)*
+*Last verified against Backpack v1.28.0 (2026-12-05)*

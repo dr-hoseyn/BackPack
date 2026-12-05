@@ -14,7 +14,9 @@ itself grants access to the test and must still be kept private.
 TCP uses a bounded four-byte length prefix. Requests are capped at 8 KiB;
 responses are capped at 256 KiB. UDP remains one bounded message. TCP starts
 first and UDP joins after 150 ms, so an unresponsive TCP path does not impose
-its entire timeout before each progress query. Cancellation closes the sockets.
+its entire timeout before each progress query. The UDP client keeps reading
+until a reply authenticates for the current request or its deadline expires.
+Cancellation closes the sockets.
 Verdict and stop acknowledgements still wait until the complete reply is sent.
 IPv4/IPv6 PMTU probes include encryption overhead in their datagram-size budget.
 
@@ -34,4 +36,4 @@ with the test and cannot be promoted as a production sshd login.
 
 </div>
 
-*Last verified against Backpack v1.27.1 (2026-11-24)*
+*Last verified against Backpack v1.28.0 (2026-12-05)*

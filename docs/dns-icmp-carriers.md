@@ -122,4 +122,4 @@ DNS مستقیم بین دو سرور است و به resolver یا دامنه ن
 ---
 [← Back to the docs index](README.md)
 
-*Last verified against Backpack v1.27.1 (2026-11-24)*
+*Last verified against Backpack v1.28.0 (2026-12-05)*

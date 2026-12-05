@@ -287,4 +287,4 @@ Gecko برای Hysteria2 و ECH اختیاری برای Hysteria2، AnyTLS و TU
 
 </div>
 
-*Last verified against Backpack v1.27.1 (2026-11-24)*
+*Last verified against Backpack v1.28.0 (2026-12-05)*

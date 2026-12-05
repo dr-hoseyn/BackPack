@@ -17,6 +17,10 @@ written down, so a release made in a hurry is the same release.
       otherwise.
 - [ ] `README.md` **and `README_FA.md`** are both current. They drift apart, and
       the Persian one is the one most users read.
+- [ ] Review the affected guides, refresh the verification stamps in `docs/`,
+      and regenerate `docs/config-reference.md` with `go run ./tools/configref`.
+      Run `go test ./internal/app -run '^TestEveryDocument'` before dispatching
+      the release.
 - [ ] `go.mod`'s Go version and `install.sh`'s `GO_VERSION` / `GO_SHA_VERSION`
       agree. The installer refuses to run if they do not, and says so.
 - [ ] The full suite is green, with `-race`, and so are `staticcheck` and
@@ -154,4 +158,4 @@ during the incident.
 
 ---
 
-*Last verified against Backpack v1.27.1 (2026-11-24)*
+*Last verified against Backpack v1.28.0 (2026-12-05)*

@@ -38,6 +38,9 @@ no handshake, no shared clock and nothing new on the wire.
 The client's window has a floor of five seconds, so a carrier is never rejected
 for being slower than a dial timeout.
 
+The chain checks connection readiness again when the attempt window expires.
+A candidate that connected after the last poll can stay in service.
+
 ## Why one carrier at a time
 
 Starting a transport on the server binds the forwarded ports. Two live
@@ -53,6 +56,10 @@ carrier that is up keeps its own reconnect behaviour, and the chain leaves it
 alone. Rotation resumes only if a carrier that was working stays down for five
 minutes, which is the case where the carrier really has been taken away rather
 than a transient drop.
+
+A tunnel with just one candidate lets that transport keep reconnecting during
+an outage. Editing a fallback chain preserves the TLS, WebSocket edge, mux,
+and KCP settings used by its configured candidates.
 
 ## Relationship to backup addresses
 
@@ -123,4 +130,4 @@ timeout رد نشود.
 
 ---
 
-*Last verified against Backpack v1.27.1 (2026-11-24)*
+*Last verified against Backpack v1.28.0 (2026-12-05)*
