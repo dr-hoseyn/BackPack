@@ -680,32 +680,39 @@ func awaitWSMuxCarrierConfirmation(gen context.Context, session pooledMuxSession
 }
 
 func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession) bool {
+	floor := session.idleFloor
+	if floor < 1 {
+		return false
+	}
 	if !session.localIdle {
 		in, out := metrics.Traffic()
 		if !g.idleTraffic.quiet(time.Now(), in, out) {
 			return false
 		}
 	}
+	var queue *muxLocalQueue
 	if s.config.Mode == config.WSSMUX {
-		// Commit retirement and observe both user queues under one lock.
-		// Otherwise a forwarder can enqueue between the empty check and
-		// the carrier count update.
-		queue := g.localChannel
+		// Order retirement against arrivals and changes to drain policy.
+		queue = g.localChannel
 		queue.mu.Lock()
 		defer queue.mu.Unlock()
-		if queue.depth() != 0 {
-			return false
-		}
 	}
 	s.counterMutex.Lock()
 	defer s.counterMutex.Unlock()
-	// Keep the negotiated floor available for new admissions. A draining
-	// carrier still occupies a physical slot, but cannot provide that capacity.
-	if g.drain != nil && !g.drain.marked(session.drainPeer) &&
-		atomic.LoadInt32(&s.sessionCounter)-g.drain.draining <= int32(session.idleFloor) {
-		return false
+	if g.drain != nil && g.drain.marked(session.drainPeer) {
+		// This idle carrier cannot take the queued users. Closing it lets
+		// a replacement use its physical slot, even at the pool floor.
+		floor = 0
+	} else {
+		if queue != nil && queue.depth() != 0 {
+			return false
+		}
+		// Preserve the negotiated floor among carriers that can take users.
+		if g.drain != nil && atomic.LoadInt32(&s.sessionCounter)-g.drain.draining <= int32(floor) {
+			return false
+		}
 	}
-	if !s.retireIdleSessionLocked(g.ctx, session.owner, &s.sessionCounter, session.idleFloor) {
+	if !s.retireIdleSessionLocked(g.ctx, session.owner, &s.sessionCounter, floor) {
 		return false
 	}
 	if g.drain != nil {
@@ -812,9 +819,9 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 		return
 	}
 	streams := atomic.AddInt32(&s.streamCounter, 1)
-	eligible := g.eligibleCarriers(atomic.LoadInt32(&s.sessionCounter))
+	eligible, canRequest := g.capacityForNewUser(atomic.LoadInt32(&s.sessionCounter))
 	s.counterMutex.Unlock()
-	if muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+	if canRequest && muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
 		s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
 	}
 }
