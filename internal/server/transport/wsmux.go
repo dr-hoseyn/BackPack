@@ -801,8 +801,7 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 			}
 			// The pairing timer sends this hint once per stalled user.
 			// Separate users can share the same millisecond deadline.
-			g.capacityRequests.offer(deadline)
-			return true
+			return g.capacityRequests.offer(deadline)
 		}
 	}
 	return f

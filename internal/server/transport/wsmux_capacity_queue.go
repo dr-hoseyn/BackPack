@@ -28,10 +28,11 @@ func (q *wssMuxCapacityQueue) wakeups() <-chan struct{} {
 	return q.ready
 }
 
-func (q *wssMuxCapacityQueue) offer(deadline int64) {
+// offer reports whether the queue retained this deadline.
+func (q *wssMuxCapacityQueue) offer(deadline int64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.push(deadline)
+	return q.push(deadline)
 }
 
 // Drain updates and physical slot releases can wake the same waiting user.
@@ -43,14 +44,18 @@ func (q *wssMuxCapacityQueue) offerOnce(deadline int64) {
 	}
 }
 
-func (q *wssMuxCapacityQueue) push(deadline int64) {
+func (q *wssMuxCapacityQueue) push(deadline int64) bool {
+	retained := true
 	if len(q.deadlines) < cap(q.deadlines) {
 		heap.Push(&q.deadlines, deadline)
 	} else if deadline > q.deadlines[0] {
 		q.deadlines[0] = deadline
 		heap.Fix(&q.deadlines, 0)
+	} else {
+		retained = false
 	}
 	q.notify()
+	return retained
 }
 
 func (q *wssMuxCapacityQueue) take() (int64, bool) {

@@ -328,10 +328,12 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 		name               string
 		full               bool
 		interactiveReserve bool
+		fullRequestQueue   bool
 		udp                bool
 	}{
 		{name: "free physical slot"},
 		{name: "slot opens after the first check", full: true},
+		{name: "capacity queue frees its slot", fullRequestQueue: true},
 		{name: "only the interactive reserve is ready", interactiveReserve: true},
 		{name: "a UDP flow waiting for SYN", udp: true},
 	} {
@@ -394,6 +396,12 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 				case <-time.After(slowMuxOpenDelay + 50*time.Millisecond):
 				}
 				g.releaseAdmissionSlot(nil)
+			}
+			if tt.fullRequestQueue {
+				newer := created + 1
+				g.capacityRequests.offer(newer + pairingTimeout.Milliseconds())
+				time.Sleep(slowMuxOpenDelay + 50*time.Millisecond)
+				waitDrainCapacity(t, g, newer)
 			}
 
 			waitDrainCapacity(t, g, created)
