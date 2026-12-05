@@ -235,16 +235,38 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	return true
 }
 
-// hasReadyCarrier checks whether a slow open can hand the user off now.
-// The queue lock protects the reservation and ready set.
+// hasReadyCarrier checks whether the ready set has room for a slow open
+// after the requests ahead of it. The caller holds the queue lock.
 func (q *muxLocalQueue) hasReadyCarrier(entries *list.List) bool {
+	ahead := entries.Len()
 	var reserve *muxQueueWaiter
-	if i := q.interactive; i != nil && entries == &q.entries && i.hasOrdinaryCarrier() {
-		reserve = i.reserved
+	if i := q.interactive; i != nil {
+		if entries == &q.entries && i.hasOrdinaryCarrier() {
+			reserve = i.reserved
+		}
+		if selected := q.selected; selected != nil && selected != reserve && !selected.unavailable() {
+			assigned := &q.entries
+			if i.selected {
+				assigned = &i.entries
+			}
+			if assigned != entries && assigned.Len() != 0 {
+				// This carrier already has an assignment from the other queue.
+				ahead++
+			}
+		}
 	}
-	return slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool {
-		return w != reserve && !w.unavailable()
-	})
+	if ahead >= len(q.readyWaiters) {
+		return false
+	}
+	for _, waiter := range q.readyWaiters {
+		if waiter != reserve && !waiter.unavailable() {
+			if ahead == 0 {
+				return true
+			}
+			ahead--
+		}
+	}
+	return false
 }
 
 // notify wakes one worker. A pop passes the wake to another worker when

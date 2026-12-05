@@ -594,6 +594,80 @@ func offerStalledWSSMuxTestDatagram(t *testing.T, s *WsMuxTransport, g *wsMuxGen
 	}
 }
 
+func TestWSSMuxSlowOpenNeedsAReadyCarrierBeyondPendingAssignments(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		firstPort int
+		retryPort int
+	}{
+		{name: "same queue", firstPort: 9002, retryPort: 9002},
+		{name: "interactive retry behind an ordinary assignment", firstPort: 9002, retryPort: 9001},
+		{name: "ordinary retry behind an interactive assignment on an ordinary carrier", firstPort: 9001, retryPort: 9002},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			first, spare := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			if tt.firstPort != tt.retryPort {
+				q.interactive = &muxInteractiveQueue{port: 9001}
+				reserve := wsMuxWaiter(0, nil)
+				q.wait(reserve)
+				q.unwait(reserve)
+			}
+			q.wait(first)
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: tt.firstPort}, timeCreated: 1}, nil) || q.selected != first {
+				t.Fatal("the first request did not reserve the ready carrier")
+			}
+
+			retry := LocalTCPConn{conn: wsMuxEntryConn{port: tt.retryPort}, timeCreated: 2}
+			if q.pushLocal(retry, nil, true) {
+				t.Fatal("the stalled open requeued behind a carrier assigned to another user")
+			}
+			q.wait(spare)
+			if !q.pushLocal(retry, nil, true) {
+				t.Fatal("the stalled open could not requeue after a spare arrived")
+			}
+			takeScheduledWSMux(t, q, first, 1)
+			takeScheduledWSMux(t, q, spare, 2)
+		})
+	}
+}
+
+func TestWSSMuxSlowOpenAccountsForRequestsWaitingForRanking(t *testing.T) {
+	q := newBalancedMuxLocalQueue(4)
+	q.nextRank = make(chan struct{}, 1)
+	q.wait(wsMuxWaiter(0, nil))
+	q.wait(wsMuxWaiter(0, nil))
+	for created := int64(1); created <= 2; created++ {
+		if !q.push(LocalTCPConn{timeCreated: created}, nil) {
+			t.Fatal("could not queue a request before ranking")
+		}
+	}
+	retry := LocalTCPConn{timeCreated: 3}
+	if q.selected != nil || q.pushLocal(retry, nil, true) {
+		t.Fatal("the stalled open requeued with only enough carriers for the existing queue")
+	}
+	q.wait(wsMuxWaiter(0, nil))
+	if !q.pushLocal(retry, nil, true) {
+		t.Fatal("the stalled open could not requeue after a third carrier became ready")
+	}
+}
+
+func TestWSSMuxSlowOpenCanRequeueWhileTheReserveTakesAnInteractiveRequest(t *testing.T) {
+	q := newBalancedMuxLocalQueue(4)
+	q.interactive = &muxInteractiveQueue{port: 9001}
+	reserve, ordinary := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+	q.wait(reserve)
+	q.wait(ordinary)
+	if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 1}, nil) || q.selected != reserve {
+		t.Fatal("the interactive request did not use its reserve")
+	}
+	if !q.pushLocal(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 2}, nil, true) {
+		t.Fatal("the ordinary retry could not use its ready carrier")
+	}
+	takeScheduledWSMux(t, q, reserve, 1)
+	takeScheduledWSMux(t, q, ordinary, 2)
+}
+
 func TestWSSMuxSlowOpenDoesNotRequeueOrdinaryTrafficToTheInteractiveReserve(t *testing.T) {
 	q := newBalancedMuxLocalQueue(4)
 	q.interactive = &muxInteractiveQueue{port: 9001}
