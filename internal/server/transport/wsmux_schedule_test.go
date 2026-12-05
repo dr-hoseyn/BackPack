@@ -193,14 +193,14 @@ func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
 func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
 	var active atomic.Int32
 	stream := wssMuxBulkStream{active: &active}
-	stream.observe(&stream.readBytes, wssMuxBulkStreamBytes-1)
-	stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes-1)
+	stream.observe(&stream.readBulk, wssMuxBulkStreamBytes-1)
+	stream.observe(&stream.writeBulk, wssMuxBulkStreamBytes-1)
 	if got := active.Load(); got != 0 {
 		t.Fatalf("short transfers counted as bulk: %d", got)
 	}
 	var directions sync.WaitGroup
-	directions.Go(func() { stream.observe(&stream.readBytes, 1) })
-	directions.Go(func() { stream.observe(&stream.writtenBytes, 1) })
+	directions.Go(func() { stream.observe(&stream.readBulk, 1) })
+	directions.Go(func() { stream.observe(&stream.writeBulk, 1) })
 	directions.Wait()
 	if got := active.Load(); got != 1 {
 		t.Fatalf("duplex bulk stream counted %d times", got)
@@ -215,9 +215,9 @@ func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var active atomic.Int32
 		stream := wssMuxBulkStream{active: &active}
-		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		stream.observe(&stream.readBulk, wssMuxBulkStreamBytes)
 		time.Sleep(wssMuxBulkIdleTime / 2)
-		stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes)
+		stream.observe(&stream.writeBulk, wssMuxBulkStreamBytes)
 		time.Sleep(wssMuxBulkIdleTime/2 + time.Millisecond)
 		synctest.Wait()
 		if got := active.Load(); got != 1 {
@@ -228,7 +228,7 @@ func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
 		if got := active.Load(); got != 0 {
 			t.Fatalf("quiet stream retained its bulk count: %d", got)
 		}
-		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		stream.observe(&stream.readBulk, wssMuxBulkStreamBytes)
 		if got := active.Load(); got != 1 {
 			t.Fatalf("resumed transfer did not regain its count: %d", got)
 		}
@@ -239,6 +239,49 @@ func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
 			t.Fatalf("release and expiry both decremented the count: %d", got)
 		}
 	})
+}
+
+func TestWSSMuxOnlyCountsRecentBulkBytes(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		sizes []int
+		gap   time.Duration
+	}{
+		{name: "small transfer after idle", sizes: []int{wssMuxBulkStreamBytes - 1, 1}, gap: wssMuxBulkIdleTime + time.Millisecond},
+		{name: "steady trickle", sizes: []int{64 << 10, 64 << 10, 64 << 10, 64 << 10}, gap: wssMuxBulkIdleTime / 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				queue := newBalancedMuxLocalQueue(2)
+				first, sibling := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+				queue.wait(first)
+				queue.wait(sibling)
+				relay := wssMuxBulkStream{active: &first.bulkStreams}
+				defer relay.release()
+				for i, size := range tt.sizes {
+					if i != 0 {
+						time.Sleep(tt.gap)
+					}
+					relay.observe(&relay.readBulk, size)
+				}
+				if got := first.bulkStreams.Load(); got != 0 {
+					t.Fatalf("the scheduler counted %d bulk streams from traffic outside the observation window", got)
+				}
+				if !queue.push(LocalTCPConn{timeCreated: 1}, nil) {
+					t.Fatal("the admission queue refused the user")
+				}
+				takeScheduledWSMux(t, queue, first, 1)
+
+				time.Sleep(wssMuxBulkIdleTime)
+				relay.observe(&relay.readBulk, wssMuxBulkStreamBytes/2)
+				time.Sleep(wssMuxBulkIdleTime / 2)
+				relay.observe(&relay.readBulk, wssMuxBulkStreamBytes/2)
+				if got := first.bulkStreams.Load(); got != 1 {
+					t.Fatalf("the next bulk burst counted %d streams, want one", got)
+				}
+			})
+		})
+	}
 }
 
 func TestWSMuxReadinessOrderSurvivesIdleChecksAndDepartures(t *testing.T) {

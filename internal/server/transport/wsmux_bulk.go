@@ -16,34 +16,49 @@ const (
 // and the relay joins both directions before releasing the count.
 type wssMuxBulkStream struct {
 	net.Conn
-	active       *atomic.Int32
-	readBytes    int
-	writtenBytes int
-	mu           sync.Mutex
-	lastBulk     time.Time
-	expiry       *time.Timer
+	active    *atomic.Int32
+	readBulk  wssMuxBulkWindow
+	writeBulk wssMuxBulkWindow
+	mu        sync.Mutex
+	lastBulk  time.Time
+	expiry    *time.Timer
+}
+
+type wssMuxBulkWindow struct {
+	started time.Time
+	bytes   int
 }
 
 func (s *wssMuxBulkStream) UnderlyingConn() net.Conn { return s.Conn }
 
 func (s *wssMuxBulkStream) Read(p []byte) (int, error) {
 	n, err := s.Conn.Read(p)
-	s.observe(&s.readBytes, n)
+	s.observe(&s.readBulk, n)
 	return n, err
 }
 
 func (s *wssMuxBulkStream) Write(p []byte) (int, error) {
 	n, err := s.Conn.Write(p)
-	s.observe(&s.writtenBytes, n)
+	s.observe(&s.writeBulk, n)
 	return n, err
 }
 
-func (s *wssMuxBulkStream) observe(total *int, n int) {
-	*total += n
-	if *total < wssMuxBulkStreamBytes {
+func (s *wssMuxBulkStream) observe(window *wssMuxBulkWindow, n int) {
+	if n == 0 {
 		return
 	}
-	*total %= wssMuxBulkStreamBytes
+	now := time.Now()
+	if now.Sub(window.started) >= wssMuxBulkIdleTime {
+		// Expire partial blocks too, so old or low-rate traffic cannot
+		// accumulate into a fresh bulk observation.
+		*window = wssMuxBulkWindow{started: now}
+	}
+	window.bytes += n
+	if window.bytes < wssMuxBulkStreamBytes {
+		return
+	}
+	window.bytes %= wssMuxBulkStreamBytes
+	window.started = now
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastBulk = time.Now()

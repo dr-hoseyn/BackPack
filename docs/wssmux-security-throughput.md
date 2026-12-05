@@ -339,6 +339,7 @@ pressure buckets of at most 10 ms so moderate queue delay can steer new
 streams away from busy carriers on a high-RTT path.
 The scheduler also applies a bounded penalty for recent bulk in either
 direction, since the local kernel can only report its own send queue.
+Each direction counts a stream's bytes within a one-second window.
 With otherwise equal scores, it prefers lower send pressure, then less
 recent bulk activity and fewer active bulk streams. A relay counts as one
 bulk stream after carrying 256 KiB in either direction. The count expires
