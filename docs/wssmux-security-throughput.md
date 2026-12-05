@@ -421,7 +421,9 @@ serve it. Leave the variable unset for the default FIFO scheduler. Compare
 fresh p95/p99 and sustained verified goodput on your path.
 
 If the reserved carrier drains or leaves, another ready carrier takes over
-the reservation.
+the reservation. After ordinary traffic borrows the only usable carrier, an
+idle sibling can take over the reservation when it becomes ready. Open
+ordinary relays stay on their original carrier.
 
 ## Experimental stream resume sidecar
 
