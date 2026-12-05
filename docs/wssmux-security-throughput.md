@@ -342,7 +342,9 @@ direction, since the local kernel can only report its own send queue.
 With otherwise equal scores, it prefers lower send pressure, then less
 recent bulk activity and fewer active bulk streams. A relay counts as one
 bulk stream after carrying 256 KiB in either direction. The count expires
-one second after the last such block or when the relay ends.
+one second after the last such block or when the relay ends. If a carrier
+becomes ready while the scheduler is choosing a busy carrier, it makes one
+additional ranking pass before assigning the request.
 A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP

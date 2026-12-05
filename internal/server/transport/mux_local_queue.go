@@ -317,6 +317,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 	}
 	q.ranking = true
 	defer func() { q.ranking = false }()
+	checkedNewArrival := false
 	for !q.closed && q.depth() != 0 && len(q.readyWaiters) != 0 {
 		version := q.readyVersion
 		i := q.interactive
@@ -381,6 +382,13 @@ func (q *muxLocalQueue) notifyBalanced() {
 			continue
 		}
 		if next != nil {
+			// A newly ready carrier can spare this user a busy path.
+			// Check once so ongoing arrivals cannot delay assignment indefinitely.
+			last := len(q.readyWaiters) - 1
+			if choice.busy && !checkedNewArrival && last >= 0 && q.readyWaiters[last].readySince > version {
+				checkedNewArrival = true
+				continue
+			}
 			if i != nil {
 				i.selected = interactive
 			}
@@ -398,6 +406,7 @@ type muxCarrierChoice struct {
 	waiter   *muxQueueWaiter
 	pressure int
 	rtt      time.Duration
+	busy     bool
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {
@@ -479,7 +488,7 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		}
 		if best.waiter == nil || score < bestScore || (score == bestScore && (pressure < best.pressure ||
 			(pressure == best.pressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
-			best = muxCarrierChoice{waiter: waiter, pressure: pressure}
+			best = muxCarrierChoice{waiter: waiter, pressure: pressure, busy: true}
 			bestScore, bestRecent, bestBulkStreams = score, recent, bulkStreams
 		}
 	}
@@ -542,7 +551,12 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&
 			(pressure < best.pressure || (pressure == best.pressure &&
 				((bestRecentBulk && !recentBulk) || (bestRecentBulk == recentBulk && bulkStreams < bestBulkStreams))))) {
-			best = muxCarrierChoice{waiter: waiter, pressure: pressure, rtt: rtt}
+			best = muxCarrierChoice{
+				waiter:   waiter,
+				pressure: pressure,
+				rtt:      rtt,
+				busy:     pressure != 0 || recentBulk || bulkStreams > 0,
+			}
 			bestRecentBulk, bestBulkStreams = recentBulk, bulkStreams
 		}
 	}
