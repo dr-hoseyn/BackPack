@@ -1,8 +1,11 @@
 package transport
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -10,14 +13,24 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 )
 
 func TestWSSMuxTCPListenerReusesItsTargetFrame(t *testing.T) {
+	t.Run("target only", func(t *testing.T) { testWSSMuxTCPListenerAnnouncements(t, false, 0, 1) })
+	t.Run("target and PROXY header", func(t *testing.T) { testWSSMuxTCPListenerAnnouncements(t, true, 0, 1) })
+	t.Run("small configured frame", func(t *testing.T) { testWSSMuxTCPListenerAnnouncements(t, true, 32, 2) })
+}
+
+func testWSSMuxTCPListenerAnnouncements(t *testing.T, proxy bool, frameSize, writesPerUser int) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 4}, silentLogger())
+	s := NewWSMuxServer(ctx, &WsMuxConfig{
+		Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 4, ProxyProtocol: proxy, MaxFrameSize: frameSize,
+	}, silentLogger())
 	g := s.newGen(ctx)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -55,25 +68,59 @@ func TestWSSMuxTCPListenerReusesItsTargetFrame(t *testing.T) {
 	local, remote := net.Pipe()
 	defer local.Close()
 	defer remote.Close()
-	cfg := smux.DefaultConfig()
+	cfg := *s.smuxConfig
 	cfg.KeepAliveDisabled = true
-	carrier, err := smux.Client(local, cfg)
+	wire := &muxAnnouncementTestWire{Conn: local}
+	carrier, err := smux.Client(wire, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer carrier.Close()
-	peer, err := smux.Server(remote, cfg)
+	peer, err := smux.Server(remote, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer peer.Close()
+	_, outBefore := metrics.Traffic()
 	s.startCarrier(g, pooledMuxSession{Session: carrier, owner: ctx})
 	for _, user := range users {
 		stream := acceptDrainTestUser(t, peer)
+		if proxy {
+			var header [28]byte
+			if _, err := io.ReadFull(stream, header[:]); err != nil ||
+				!bytes.HasPrefix(header[:], []byte("\r\n\r\n\x00\r\nQUIT\n")) ||
+				binary.BigEndian.Uint16(header[24:]) != uint16(user.LocalAddr().(*net.TCPAddr).Port) ||
+				binary.BigEndian.Uint16(header[26:]) != uint16(listener.Addr().(*net.TCPAddr).Port) {
+				t.Fatalf("unexpected PROXY header %x, error %v", header, err)
+			}
+		}
 		checkDrainTestRelay(t, user, stream)
 		user.Close()
 		stream.Close()
 	}
+	if got, want := wire.dataWrites.Load(), int32(len(users)*writesPerUser); got != want {
+		t.Fatalf("%d TCP users sent %d smux data writes, want %d", len(users), got, want)
+	}
+	_, outAfter := metrics.Traffic()
+	var want uint64
+	if proxy {
+		want = 28 * uint64(len(users))
+	}
+	if got := outAfter - outBefore; got != want {
+		t.Fatalf("counted %d outbound metadata bytes, want %d", got, want)
+	}
+}
+
+type muxAnnouncementTestWire struct {
+	net.Conn
+	dataWrites atomic.Int32
+}
+
+func (c *muxAnnouncementTestWire) Write(p []byte) (int, error) {
+	if len(p) >= 8 && p[1] == 2 {
+		c.dataWrites.Add(1)
+	}
+	return c.Conn.Write(p)
 }
 
 type failedMuxListener struct {

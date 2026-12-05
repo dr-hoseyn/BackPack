@@ -373,14 +373,7 @@ func (m muxSession) run(session *smux.Session) {
 			var announceErr error
 			if canAnnounce {
 				_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
-				if frame := incomingConn.targetFrame; frame != nil {
-					announceErr = frame.Send(stream)
-				} else {
-					announceErr = utils.SendBinaryString(stream, incomingConn.remoteAddr)
-				}
-				if announceErr == nil && m.proxyProtocol && !isUDPFlow(incomingConn.conn) {
-					announceErr = handlers.WriteProxyProtocol(incomingConn.conn, metrics.CountedConn(stream))
-				}
+				announceErr = m.announceTarget(stream, incomingConn)
 			}
 			claimed := incomingConn.pairing.claim()
 			if timer != nil {
@@ -488,6 +481,41 @@ func (m muxSession) run(session *smux.Session) {
 			}()
 		}
 	}
+}
+
+func (m muxSession) announceTarget(stream *smux.Stream, local LocalTCPConn) error {
+	proxy := m.proxyProtocol && !isUDPFlow(local.conn)
+	frame := local.targetFrame
+	if frame != nil && proxy && frame.Len()+handlers.MaxProxyProtocolV2HeaderSize <= m.relayFrame {
+		// The peer reads the target length before relaying the remaining
+		// bytes. One smux data frame can carry both without a wire change.
+		targetSize := frame.Len()
+		var scratch [handlers.MaxProxyProtocolV2HeaderSize]byte
+		header, err := handlers.AppendProxyProtocolV2(scratch[:0], local.conn)
+		if err != nil {
+			return err
+		}
+		wire := frame.AppendTo(make([]byte, 0, targetSize+len(header)))
+		wire = append(wire, header...)
+		n, err := stream.Write(wire)
+		if n > targetSize {
+			metrics.AddBytes(0, uint64(n-targetSize))
+		}
+		if err == nil && n != len(wire) {
+			return io.ErrShortWrite
+		}
+		return err
+	}
+	var err error
+	if frame == nil {
+		err = utils.SendBinaryString(stream, local.remoteAddr)
+	} else {
+		err = frame.Send(stream)
+	}
+	if err == nil && proxy {
+		err = handlers.WriteProxyProtocol(local.conn, metrics.CountedConn(stream))
+	}
+	return err
 }
 
 // failed retires a session that can no longer open streams and requests a

@@ -14,6 +14,12 @@ import (
 )
 
 func TestWSMuxHandsOffAStalledProxyHeader(t *testing.T) {
+	t.Run("separate writes", func(t *testing.T) { testMuxStalledProxyHandoff(t, false) })
+	t.Run("combined write", func(t *testing.T) { testMuxStalledProxyHandoff(t, true) })
+}
+
+func testMuxStalledProxyHandoff(t *testing.T, combined bool) {
+	t.Helper()
 	cfg := smux.DefaultConfig()
 	cfg.Version = 2
 	cfg.KeepAliveDisabled = true
@@ -65,7 +71,16 @@ func TestWSMuxHandsOffAStalledProxyHeader(t *testing.T) {
 		log: quietLogger(), streams: &streams, sessions: &sessions}
 	forward := portForwarder{muxQueue: queue, expireQueued: loop.dropLocal}
 	const target = "127.0.0.1:8080"
-	if !forward.offer(LocalTCPConn{conn: tcp, remoteAddr: target, timeCreated: nowMillis()}) {
+	queuedUser := LocalTCPConn{conn: tcp, remoteAddr: target, timeCreated: nowMillis()}
+	if combined {
+		frame, err := utils.EncodeBinaryString(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queuedUser.targetFrame = &frame
+		loop.relayFrame = cfg.MaxFrameSize
+	}
+	if !forward.offer(queuedUser) {
 		t.Fatal("could not queue the user")
 	}
 	var workers sync.WaitGroup
@@ -82,8 +97,10 @@ func TestWSMuxHandsOffAStalledProxyHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = abandoned.SetReadDeadline(time.Now().Add(time.Second))
-	if got, err := utils.ReceiveBinaryString(abandoned); err != nil || got != target {
-		t.Fatalf("first carrier destination = %q, err = %v", got, err)
+	if !combined {
+		if got, err := utils.ReceiveBinaryString(abandoned); err != nil || got != target {
+			t.Fatalf("first carrier destination = %q, err = %v", got, err)
+		}
 	}
 
 	workers.Go(func() { loop.run(backup) })
@@ -105,7 +122,11 @@ func TestWSMuxHandsOffAStalledProxyHeader(t *testing.T) {
 	release()
 	_ = abandoned.SetReadDeadline(time.Now().Add(time.Second))
 	n, err := io.Copy(io.Discard, abandoned)
-	if err != nil || n > int64(len(header)) {
+	maxBytes := len(header)
+	if combined {
+		maxBytes += queuedUser.targetFrame.Len()
+	}
+	if err != nil || n > int64(maxBytes) {
 		t.Fatalf("first carrier kept the abandoned stream or relayed data: %d bytes, %v", n, err)
 	}
 	if first.IsClosed() || limits.active.Load() != 1 {

@@ -14,6 +14,12 @@ type BinaryStringFrame struct {
 	data []byte
 }
 
+// Len returns the number of encoded bytes including the length prefix.
+func (f BinaryStringFrame) Len() int { return len(f.data) }
+
+// AppendTo appends the encoded frame to dst.
+func (f BinaryStringFrame) AppendTo(dst []byte) []byte { return append(dst, f.data...) }
+
 // EncodeBinaryString builds a frame for the standard 16-bit string protocol.
 func EncodeBinaryString(message string) (BinaryStringFrame, error) {
 	if len(message) > 65535 {
