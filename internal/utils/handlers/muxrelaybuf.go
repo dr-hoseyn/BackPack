@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"net"
-	"os"
 	"runtime/metrics"
 	"sync/atomic"
 	"time"
@@ -23,6 +22,13 @@ const (
 // The zero value is ready to use.
 type MuxRelayBufferBudget struct {
 	grown atomic.Int64
+
+	probeMuxReads bool
+}
+
+// NewMuxRelayBufferBudget also enables idle read probes on v1 mux streams.
+func NewMuxRelayBufferBudget(version int) *MuxRelayBufferBudget {
+	return &MuxRelayBufferBudget{probeMuxReads: version == 1}
 }
 
 var muxRelayProcessGrowth atomic.Int64
@@ -92,20 +98,20 @@ func muxRelayMemoryPressure(now time.Time) bool {
 
 type muxRelayCopyState struct {
 	budget     *MuxRelayBufferBudget
-	tcp        *net.TCPConn
+	idleSource net.Conn
+	idleErr    error
 	probe      time.Time
 	lastWrite  time.Time
 	retryAfter time.Time
 	quietReads int
 }
 
-// A raw TCP Read can be interrupted without consuming any application bytes.
-// In smux v2 a Read may also send a window update under its read deadline, so
-// keep the mux stream's deadlines out of the buffer policy.
+// Idle probes interrupt a read that is waiting for data. Callers enable them
+// only on raw TCP and smux v1, where a read does not send flow-control updates.
 func (m *muxRelayCopyState) armIdleRead(now time.Time) {
-	if m.tcp != nil && (m.probe.IsZero() || m.probe.Sub(now) <= muxRelayIdle/2) {
+	if m.idleSource != nil && (m.probe.IsZero() || m.probe.Sub(now) <= muxRelayIdle/2) {
 		deadline := now.Add(muxRelayIdle)
-		if m.tcp.SetReadDeadline(deadline) == nil {
+		if m.idleSource.SetReadDeadline(deadline) == nil {
 			m.probe = deadline
 		}
 	}
@@ -113,13 +119,13 @@ func (m *muxRelayCopyState) armIdleRead(now time.Time) {
 
 func (m *muxRelayCopyState) disarmIdleRead() {
 	if !m.probe.IsZero() {
-		_ = m.tcp.SetReadDeadline(time.Time{})
+		_ = m.idleSource.SetReadDeadline(time.Time{})
 		m.probe = time.Time{}
 	}
 }
 
 func (m *muxRelayCopyState) idleRead(n int, err error) bool {
-	return n == 0 && !m.probe.IsZero() && errors.Is(err, os.ErrDeadlineExceeded)
+	return n == 0 && !m.probe.IsZero() && errors.Is(err, m.idleErr)
 }
 
 // Resize only after a complete write, or after an idle probe read no bytes.

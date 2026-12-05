@@ -24,6 +24,7 @@ import (
 // after dequeue can bind a previous client's session to its replacement.
 type pooledMuxSession struct {
 	confirmation <-chan bool // nil for carriers without an admission acknowledgement
+	muxVersion   int         // negotiated WSSMux version
 
 	*smux.Session
 	muxProgress  *network.MuxWriteProgress
@@ -152,6 +153,7 @@ type muxSession struct {
 	halfClose     time.Duration // opt-in half-closed relay stall timeout; 0 = off
 	muxProgress   *network.MuxWriteProgress
 	tracePort     int // optional loopback WSSMux admission trace
+	muxVersion    int // negotiated WSSMux version
 
 	udpWriteTimeout time.Duration // bounds writes to a WSSMux datagram stream
 
@@ -195,7 +197,7 @@ func (m muxSession) run(session *smux.Session) {
 	m.ctx = ctx
 	var relayBudget *handlers.MuxRelayBufferBudget
 	if m.relayFrame > 0 {
-		relayBudget = new(handlers.MuxRelayBufferBudget)
+		relayBudget = handlers.NewMuxRelayBufferBudget(m.muxVersion)
 	}
 	// The mux slot counter. Its capacity is the ceiling on streams in flight on
 	// this session: the loop blocks at the top when it is full, and every path

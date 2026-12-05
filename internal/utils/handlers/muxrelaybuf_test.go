@@ -2,12 +2,15 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/backpack/backpack/internal/metrics"
 )
 
 func TestWSMuxRelayBudgetIsSharedAndBounded(t *testing.T) {
@@ -187,6 +190,73 @@ func TestWSMuxRelayReclaimsIdleTCPBufferAndResumesSameStream(t *testing.T) {
 			case <-done:
 			case <-time.After(time.Second):
 				t.Fatal("relay remained active after TCP half-close")
+			}
+		})
+	}
+}
+
+func TestWSMuxRelayReclaimsIdleV1ReceiveBuffer(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			sender, source := muxRelaySource(t, version)
+			destination, peer := muxTCPDestination(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			budget := NewMuxRelayBufferBudget(version)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				TCPConnectionHandler(ctx, false, metrics.CountedConn(source), destination, quietLogger(), nil, 0, false,
+					RelayReadFrames{To: 32752, Budget: budget})
+			}()
+			deadline := time.Now().Add(8 * time.Second)
+			_ = sender.SetWriteDeadline(deadline)
+			_ = peer.SetReadDeadline(deadline)
+			payload := bytes.Repeat([]byte{1, 2, 3, 4}, 128<<10)
+			if _, err := sender.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(payload))
+			if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("bulk receive changed: %v", err)
+			}
+			before := budget.grown.Load()
+			if before < smallRelayBufferSize {
+				t.Fatalf("relay retained %d buffer bytes after a bulk transfer", before)
+			}
+			if version == 1 {
+				for limit := time.Now().Add(3 * muxRelayIdle); budget.grown.Load() != 0; {
+					if time.Now().After(limit) {
+						t.Fatalf("idle receive buffer retained %d bytes", budget.grown.Load())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Logf("idle receive buffer returned %d bytes of budget", before)
+			} else {
+				time.Sleep(muxRelayIdle + 100*time.Millisecond)
+				if got := budget.grown.Load(); got != before {
+					t.Fatalf("smux v2 kept %d buffer bytes while idle, want %d", got, before)
+				}
+			}
+
+			tail := []byte("same TCP stream after idle")
+			if _, err := sender.Write(tail); err != nil {
+				t.Fatal(err)
+			}
+			if err := sender.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(peer)
+			if err != nil || !bytes.Equal(got, tail) {
+				t.Fatalf("resumed receive = %q, error %v", got, err)
+			}
+			if err := peer.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("relay remained active after both halves closed")
 			}
 		})
 	}

@@ -851,7 +851,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	backend := c.backend()
 	backend.muxProgress = muxProgress
 	if backend.relayFrame > 0 {
-		backend.relayBudget = new(handlers.MuxRelayBufferBudget)
+		backend.relayBudget = handlers.NewMuxRelayBufferBudget(cfg.Version)
 	}
 	if c.tracePort != 0 {
 		backend.tracePort = c.tracePort

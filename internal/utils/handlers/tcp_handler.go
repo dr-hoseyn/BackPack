@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
@@ -139,10 +140,18 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 	var buf relayCopyBuffer
 	if budget != nil {
 		buf = newMuxRelayCopyBuffer(budget)
-		// Interrupt only the socket read. A pacing wrapper can still be
-		// waiting for tokens after it has consumed bytes from the socket.
-		// Application I/O continues through the original relay endpoints.
-		buf.mux.tcp, _ = relayConn(from).(*net.TCPConn)
+		// Application I/O stays on the original endpoints. Set the
+		// deadline below any pacing or accounting wrapper.
+		switch source := relayConn(from).(type) {
+		case *net.TCPConn:
+			buf.mux.idleSource, buf.mux.idleErr = source, os.ErrDeadlineExceeded
+		case *smux.Stream:
+			if budget.probeMuxReads {
+				if _, tcp := relayConn(to).(*net.TCPConn); tcp {
+					buf.mux.idleSource, buf.mux.idleErr = source, smux.ErrTimeout
+				}
+			}
+		}
 	} else {
 		buf = newRelayCopyBuffer()
 	}
@@ -190,7 +199,7 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		if buffer.frameSize > 0 && len(buf) >= buffer.frameSize {
 			buf = buf[:len(buf)/buffer.frameSize*buffer.frameSize]
 		}
-		if mux && buffer.mux.tcp != nil && len(*buffer.p) > quietMuxRelayBufferSize {
+		if mux && buffer.mux.idleSource != nil && len(*buffer.p) > quietMuxRelayBufferSize {
 			buffer.mux.armIdleRead(buffer.mux.lastWrite)
 		}
 		r, err := from.Read(buf)
