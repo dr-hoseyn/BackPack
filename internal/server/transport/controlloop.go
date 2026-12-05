@@ -33,7 +33,7 @@ type controlLoop struct {
 	// readTimeout bounds replies without changing the heartbeat warm-up.
 	readTimeout   time.Duration
 	requests      <-chan struct{}
-	timedRequests *wssMuxCapacityQueue // current user pairing deadlines in Unix milliseconds
+	timedRequests *wssMuxControlCapacity
 	log           *logrus.Logger
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.
@@ -168,7 +168,14 @@ func (c controlLoop) requestConnection() bool {
 }
 
 func (c controlLoop) requestConnectionBefore(deadline int64) bool {
+	var abortedBeforeSend uint64
+	if c.timedRequests != nil {
+		abortedBeforeSend = c.timedRequests.queue.abortedUpgrades.Load()
+	}
 	err := controlwire.SendBefore(c.link, utils.SG_Chan, time.UnixMilli(deadline))
+	if err == nil && c.timedRequests != nil {
+		c.timedRequests.markSent(deadline, abortedBeforeSend)
+	}
 	if errors.Is(err, controlwire.ErrSignalExpired) {
 		return true
 	}

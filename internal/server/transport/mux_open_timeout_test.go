@@ -37,6 +37,51 @@ func TestWSMuxSlowOpenWithoutASiblingKeepsTheOriginalDeadline(t *testing.T) {
 	testMuxPairingExpiresWhileSenderIsBlocked(t, queue)
 }
 
+func TestWSSMuxUDPAnnouncementKeepsTheOriginalPairingDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		finished := make(chan bool, 1)
+		pairing := &queuedMuxPairing{
+			checkSlowOpen:               true,
+			retryOnlyBeforeAnnouncement: true,
+			remove:                      func() {},
+			finish: func(_ *queuedMuxPairing, retry bool) bool {
+				finished <- retry
+				return true
+			},
+		}
+		created := nowMillis()
+		pairing.mu.Lock()
+		pairing.arm(created)
+		pairing.mu.Unlock()
+		if !pairing.startOpen(created) {
+			t.Fatal("the flow expired before opening")
+		}
+		time.Sleep(slowMuxOpenDelay / 2)
+		if !pairing.beginAnnouncement(created) {
+			t.Fatal("the flow expired before announcing its destination")
+		}
+
+		deadline := time.UnixMilli(created).Add(pairingTimeout)
+		time.Sleep(time.Until(deadline) - time.Millisecond)
+		synctest.Wait()
+		select {
+		case retry := <-finished:
+			t.Fatalf("the announcement ended before the original deadline, retry = %t", retry)
+		default:
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		select {
+		case retry := <-finished:
+			if retry {
+				t.Fatal("the destination could be announced again after its first write began")
+			}
+		default:
+			t.Fatal("the UDP flow outlived its original deadline")
+		}
+	})
+}
+
 type muxProxyHeaderGate struct {
 	net.Conn
 	started func()

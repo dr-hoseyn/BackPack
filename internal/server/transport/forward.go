@@ -50,6 +50,9 @@ type portForwarder struct {
 	// the data pool is down.
 	expireQueued   func(LocalTCPConn)
 	onPairingRetry func()
+	// requestSlowCapacity tracks a retained hint so a stalled opener can retry
+	// if the control queue displaces it before taking it.
+	requestSlowCapacity func(int64) *muxCapacityHint
 }
 
 // run binds every mapping and returns; the listeners live until ctx ends.
@@ -216,7 +219,11 @@ func (f portForwarder) admitUDP(conn net.Conn, target string) bool {
 
 func (f portForwarder) offer(local LocalTCPConn) bool {
 	if f.muxQueue != nil {
-		p := &queuedMuxPairing{checkSlowOpen: f.muxQueue.retrySlowOpen && !isUDPFlow(local.conn)}
+		p := &queuedMuxPairing{
+			checkSlowOpen:               f.muxQueue.retrySlowOpen,
+			retryReplacement:            f.muxQueue.retrySlowOpen,
+			retryOnlyBeforeAnnouncement: f.muxQueue.retrySlowOpen && isUDPFlow(local.conn),
+		}
 		local.pairing = p
 		if f.muxQueue.tracePort != 0 {
 			p.trace = startMuxAdmissionTrace(local, f.muxQueue.tracePort, time.Now())
@@ -224,28 +231,40 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 				p.trace.stage("accepted", p.trace.accepted, f.muxQueue.traceCounts())
 			}
 		}
-		p.finish = func(retry bool) bool {
+		p.finish = func(attempt *queuedMuxPairing, retry bool) bool {
 			if !retry {
-				if p.trace != nil && f.muxQueue.traceStages {
-					p.trace.stage("expired", time.Now(), f.muxQueue.traceCounts())
+				if attempt.trace != nil && f.muxQueue.traceStages {
+					attempt.trace.stage("expired", time.Now(), f.muxQueue.traceCounts())
 				}
-				f.expireQueued(local)
+				expired := local
+				expired.pairing = attempt
+				f.expireQueued(expired)
 				return true
 			}
 			next := local
 			// Use another ownership record so the original opener
 			// cannot claim this socket when its SYN eventually returns.
-			next.pairing = &queuedMuxPairing{finish: p.finish, trace: p.trace}
+			next.pairing = &queuedMuxPairing{
+				checkSlowOpen:               attempt.retryReplacement,
+				retryOnlyBeforeAnnouncement: attempt.retryOnlyBeforeAnnouncement,
+				capacityHint:                attempt.capacityHint,
+				finish:                      attempt.finish,
+				trace:                       attempt.trace,
+			}
 			var retryAt time.Time
-			if p.trace != nil && f.muxQueue.traceStages {
+			if attempt.trace != nil && f.muxQueue.traceStages {
 				retryAt = time.Now()
 			}
 			queued := f.muxQueue.pushLocal(next, nil, true)
-			if queued && p.trace != nil && f.muxQueue.traceStages {
-				p.trace.stage("requeued", retryAt, f.muxQueue.traceCounts())
+			if queued && attempt.trace != nil && f.muxQueue.traceStages {
+				attempt.trace.stage("requeued", retryAt, f.muxQueue.traceCounts())
 			}
 			if queued && f.onPairingRetry != nil {
 				f.onPairingRetry()
+			}
+			if !queued && f.requestSlowCapacity != nil && attempt.capacityHint.retryable() {
+				attempt.capacityHint.cancel()
+				attempt.capacityHint = f.requestSlowCapacity(local.timeCreated)
 			}
 			return queued
 		}

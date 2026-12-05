@@ -155,6 +155,7 @@ func expired(local LocalTCPConn) bool {
 // old: close it and give the slot back. Named so the three call sites cannot
 // disagree about whether the release belongs there.
 func drop(local LocalTCPConn, limits *limiter, log *logrus.Logger) {
+	local.pairing.cancelCapacityHint()
 	log.Debugf("timeouted local connection: %d ms", nowMillis()-local.timeCreated)
 	if local.conn != nil {
 		local.conn.Close()

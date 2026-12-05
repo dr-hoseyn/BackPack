@@ -93,6 +93,79 @@ func TestWSSMuxReplacementControlRetriesUnsentCapacity(t *testing.T) {
 	}
 }
 
+func TestWSSMuxReplacementPreservesTrackedCapacity(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		queueFull bool
+		displace  bool
+	}{
+		{name: "accepted by replacement control"},
+		{name: "restored request displaced later", displace: true},
+		{name: "full queue rejects the replay", queueFull: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+				g := s.newGen(ctx)
+				startControl := func(owner context.Context) (net.Conn, <-chan struct{}) {
+					peer, wire := net.Pipe()
+					t.Cleanup(func() { peer.Close() })
+					loop := s.control(g, owner, func() {})
+					loop.link = controlwire.Net(wire)
+					done := make(chan struct{})
+					go func() { defer close(done); loop.run() }()
+					return peer, done
+				}
+
+				deadline := nowMillis() + pairingTimeout.Milliseconds()
+				hint := g.capacityRequests.offerTracked(deadline)
+				if hint == nil {
+					t.Fatal("the empty queue refused the first request")
+				}
+				owner, cancelOwner := context.WithCancel(ctx)
+				defer cancelOwner()
+				peer, oldDone := startControl(owner)
+				synctest.Wait()
+				if _, ok := g.capacityRequests.take(); ok {
+					t.Fatal("the old control did not start its blocked capacity write")
+				}
+				if tt.queueFull {
+					g.capacityRequests.offer(deadline + 1)
+				}
+				cancelOwner()
+				peer.Close()
+				<-oldDone
+
+				if tt.displace {
+					if hint.inactive.Load() {
+						t.Fatal("the request was marked lost despite being restored")
+					}
+					g.capacityRequests.offer(deadline + 1)
+				}
+				if tt.queueFull || tt.displace {
+					if !hint.inactive.Load() {
+						t.Fatal("the stalled opener was not notified that its tracked request was lost")
+					}
+					if got, ok := g.capacityRequests.take(); !ok || got != deadline+1 {
+						t.Fatalf("queued deadline = %d, present = %t, want the newer request", got, ok)
+					}
+					return
+				}
+
+				replacement, _ := startControl(ctx)
+				if got := readSignal(t, replacement, time.Second); got != utils.SG_Chan {
+					t.Fatalf("replacement received signal %d, want SG_Chan", got)
+				}
+				if hint.inactive.Load() {
+					t.Fatal("a request sent by the replacement was marked lost")
+				}
+			})
+		})
+	}
+}
+
 func TestWSSMuxBlockedCapacityWriteEndsAtTheUsersDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

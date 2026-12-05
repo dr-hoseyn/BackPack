@@ -1,6 +1,7 @@
 package network
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"sync"
@@ -21,6 +22,8 @@ func WebSocketStream(conn *websocket.Conn) net.Conn {
 const WSMuxBinaryProtocol = "binary"
 
 const (
+	smuxOpenCommand          = 0
+	smuxFinishCommand        = 1
 	wsMuxWindowUpdateCommand = 4
 	wsMuxWindowUpdateSize    = 8
 	wsMuxSmallMessageSize    = 256
@@ -198,13 +201,23 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	if c.closed.Load() {
 		return 0, net.ErrClosed
 	}
+	headerOnly := len(v) == 2 && len(v[0]) == smuxHeaderSize && len(v[1]) == 0 &&
+		v[0][2] == 0 && v[0][3] == 0
 	var prefix []byte
 	if c.openPending {
 		prefix = c.openFrame[:]
 		c.openPending = false
-	} else if c.announceOpen && len(v) == 2 && len(v[0]) == smuxHeaderSize && len(v[1]) == 0 {
+		if headerOnly {
+			header := v[0]
+			if header[0] == prefix[0] && header[1] == smuxFinishCommand && bytes.Equal(header[4:], prefix[4:]) {
+				// Pairing ended before the target arrived. The peer has
+				// never seen this stream, so there is nothing to close.
+				return len(header), nil
+			}
+		}
+	} else if c.announceOpen && headerOnly {
 		header := v[0]
-		if (header[0] == 1 || header[0] == 2) && header[1] == 0 && header[2] == 0 && header[3] == 0 {
+		if (header[0] == 1 || header[0] == 2) && header[1] == smuxOpenCommand {
 			// smux reuses its header as soon as this method returns. Never
 			// retain the caller's slice, including on cancellation/failure.
 			copy(c.openFrame[:], header)

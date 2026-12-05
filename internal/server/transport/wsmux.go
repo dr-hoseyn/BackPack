@@ -235,17 +235,23 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 // control is this generation's control loop, bound to the control channel
 // the generation was started with. See controlLoop.
 func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) controlLoop {
+	var capacity *wssMuxControlCapacity
+	if g.capacityRequests != nil {
+		capacity = &wssMuxControlCapacity{queue: g.capacityRequests}
+	}
 	return controlLoop{
 		ctx:           ctx,
 		link:          controlwire.WS(s.controlChannel.Get()),
 		beat:          s.config.Heartbeat,
 		readTimeout:   3 * maxLivenessBeat,
 		requests:      g.reqNewConnChan,
-		timedRequests: g.capacityRequests,
+		timedRequests: capacity,
 		log:           s.logger,
 		restart:       lost,
 		retryTimedRequest: func(deadline int64) {
-			s.retryCapacityRequest(g, deadline)
+			if capacity != nil && g.ctx.Err() == nil && nowMillis() < deadline {
+				capacity.restore(deadline)
+			}
 		},
 	}
 }
@@ -433,6 +439,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					defer func() {
 						if !handedOff {
 							release()
+							if g.capacityRequests != nil {
+								g.capacityRequests.abortedUpgrades.Add(1)
+							}
 						}
 					}()
 				default:
@@ -793,6 +802,15 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 			drop(local)
 		}
 		f.onPairingRetry = func() { g.openRetries.Add(1) }
+		f.requestSlowCapacity = func(created int64) *muxCapacityHint {
+			deadline := created + pairingTimeout.Milliseconds()
+			if g.ctx.Err() != nil || nowMillis() >= deadline ||
+				(g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {
+				return nil
+			}
+			// Separate stalled users can share the same millisecond deadline.
+			return g.capacityRequests.offerTracked(deadline)
+		}
 	}
 	return f
 }

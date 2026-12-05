@@ -48,17 +48,20 @@ func nowMillis() int64 { return time.Now().UnixMilli() }
 // queuedMuxPairing owns a socket's deadline from queue admission through
 // the stream announcement. Only one of expiry, pairing or drain takes it.
 type queuedMuxPairing struct {
-	trace         *muxAdmissionTrace
-	mu            sync.Mutex
-	timer         *time.Timer
-	released      bool // the deadline or another carrier owns the local socket
-	opening       bool
-	checkSlowOpen bool
-	finish        func(retry bool) bool
-	remove        func()
+	trace                       *muxAdmissionTrace
+	mu                          sync.Mutex
+	timer                       *time.Timer
+	released                    bool // the deadline or another carrier owns the local socket
+	opening                     bool
+	checkSlowOpen               bool
+	retryReplacement            bool // allow one more handoff if the replacement stalls
+	retryOnlyBeforeAnnouncement bool
+	capacityHint                *muxCapacityHint
+	finish                      func(attempt *queuedMuxPairing, retry bool) bool
+	remove                      func()
 }
 
-// Leave time for a second carrier to open a stream under the original
+// Leave time for a replacement to open a stream under the original
 // admission deadline. The typical path still has just one timer.
 const slowMuxOpenDelay = 250 * time.Millisecond
 
@@ -81,7 +84,7 @@ func (p *queuedMuxPairing) arm(created int64) {
 		p.timer = nil
 		if p.opening {
 			p.checkSlowOpen = false
-			if pairingWait(created) >= slowMuxOpenDelay && p.finish(true) {
+			if pairingWait(created) >= slowMuxOpenDelay && p.finish(p, true) {
 				p.opening = false
 				p.released = true
 				p.remove = nil
@@ -95,7 +98,7 @@ func (p *queuedMuxPairing) arm(created int64) {
 		p.released = true
 		p.remove()
 		p.remove = nil
-		p.finish(false)
+		p.finish(p, false)
 	})
 	p.timer = timer
 }
@@ -120,13 +123,23 @@ func (p *queuedMuxPairing) startOpen(created int64) bool {
 	return true
 }
 
-func (p *queuedMuxPairing) active() bool {
+// beginAnnouncement gives up UDP failover before naming the destination.
+// After that point the peer may already open a backend socket for the flow.
+func (p *queuedMuxPairing) beginAnnouncement(created int64) bool {
 	if p == nil {
 		return true
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.released
+	if p.released {
+		return false
+	}
+	if p.opening && p.retryOnlyBeforeAnnouncement {
+		p.timer.Stop()
+		p.opening = false
+		p.arm(created)
+	}
+	return true
 }
 
 // claim stops expiry and gives the caller responsibility for the socket.
@@ -146,6 +159,13 @@ func (p *queuedMuxPairing) claim() bool {
 	}
 	p.remove = nil
 	return true
+}
+
+// Pairing has ended. The caller owns the connection or is its expiry callback.
+func (p *queuedMuxPairing) cancelCapacityHint() {
+	if p != nil {
+		p.capacityHint.cancel()
+	}
 }
 
 // requeueLocal puts a connection back on the local queue for another attempt,
@@ -189,6 +209,7 @@ func requeueLocal(queue *muxLocalQueue, conn LocalTCPConn, lim *limiter, logger 
 	if trace != nil && queue.traceStages {
 		trace.stage("rejected", time.Now(), queue.traceCounts())
 	}
+	conn.pairing.cancelCapacityHint()
 	if conn.conn != nil {
 		logger.Debugf("the local queue cannot accept a retry from %s", conn.conn.RemoteAddr())
 		conn.conn.Close()
