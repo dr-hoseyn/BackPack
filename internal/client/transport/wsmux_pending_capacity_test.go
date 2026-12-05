@@ -2,7 +2,9 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -167,10 +169,16 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 		name    string
 		backup  bool
 		expires bool
+		failure string
 	}{
 		{name: "one route recovers"},
 		{name: "another route returns a different error", backup: true},
 		{name: "original deadline expires", expires: true},
+		{name: "socket closes before HTTP response", failure: "eof"},
+		{name: "socket resets before HTTP response", failure: "reset"},
+		{name: "truncated HTTP response followed by a backup failure", failure: "truncated", backup: true},
+		{name: "interrupted upgrade with an expiring request", failure: "eof", expires: true},
+		{name: "forbidden upgrade", failure: "forbidden"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -182,7 +190,35 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 			primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				attempts <- time.Now()
 				if count.Add(1) == 1 {
-					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					switch tt.failure {
+					case "eof", "reset", "truncated":
+						conn, rw, err := http.NewResponseController(w).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						defer conn.Close()
+						if tt.failure == "reset" {
+							wire := conn.(*tls.Conn).NetConn().(*net.TCPConn)
+							if err := wire.SetLinger(0); err != nil {
+								t.Error(err)
+							}
+							wire.Close()
+						}
+						if tt.failure == "truncated" {
+							if _, err := rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"); err != nil {
+								t.Error(err)
+								return
+							}
+							if err := rw.Flush(); err != nil {
+								t.Error(err)
+							}
+						}
+					case "forbidden":
+						http.Error(w, "forbidden", http.StatusForbidden)
+					default:
+						http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					}
 					return
 				}
 				proof, err := network.WSSServerAnswer(r.TLS, token)
@@ -242,10 +278,10 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 				return len(stats) == 1 && !stats[0].RetryAt.IsZero()
 			})
 			retryAt := client.dataRoutes.snapshot([]string{primaryAddr})[0].RetryAt
-			if tt.expires {
+			if tt.expires || tt.failure == "forbidden" {
 				client.state.Wait()
 				if count.Load() != 1 {
-					t.Fatal("the expired request started a second upgrade")
+					t.Fatal("the request started a second upgrade after expiry or rejection")
 				}
 				return
 			}
@@ -255,7 +291,7 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 					t.Fatalf("recovery attempt at %v fell outside %v to %v", second, retryAt, deadline)
 				}
 			case <-ctx.Done():
-				t.Fatal("one HTTP 503 lost the still-live capacity request")
+				t.Fatal("the temporary failure lost the still-live capacity request")
 			}
 			eventuallyTrue(t, "the recovered carrier joined the pool", func() bool {
 				return atomic.LoadInt32(&client.poolConnections) == 2

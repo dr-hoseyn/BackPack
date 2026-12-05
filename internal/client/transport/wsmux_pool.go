@@ -3,10 +3,12 @@ package transport
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/backpack/backpack/internal/controlwire"
@@ -29,7 +31,7 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 		}
 		atomic.AddInt32(&c.loadConnections, 1)
 		c.state.Go(func() {
-			retriedUnavailable := false
+			retriedTemporaryFailure := false
 			for ctx.Err() == nil && time.Now().Before(expires) {
 				var finish func()
 				if c.dataRoutes.anyAvailable(endpoints, time.Now()) {
@@ -49,14 +51,21 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 				if errors.Is(err, errWSMuxUpgradeDeferred) || errors.Is(err, network.ErrWSMuxCapacity) {
 					continue
 				}
-				if retriedUnavailable || !errors.Is(err, network.ErrWSMuxUnavailable) {
+				if retriedTemporaryFailure || !retryableWSMuxUpgrade(err) {
 					return
 				}
 				// The next iteration observes route cooldown and the original deadline.
-				retriedUnavailable = true
+				retriedTemporaryFailure = true
 			}
 		})
 	}
+}
+
+func retryableWSMuxUpgrade(err error) bool {
+	const wsaConnectionReset = syscall.Errno(10054)
+	return errors.Is(err, network.ErrWSMuxUnavailable) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		(runtime.GOOS == "windows" && errors.Is(err, wsaConnectionReset))
 }
 
 type wssMuxCapacityWaiter struct {

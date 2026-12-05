@@ -405,16 +405,16 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 	}
 	options := *mux
 	var attempted atomic.Bool
-	var capacityErr, unavailableErr error
+	var capacityErr, temporaryErr error
 	if cfg.Mode == config.WSSMUX {
 		defer func() {
 			// A later route failure can explain the same unsuccessful
-			// round without erasing an earlier admission rejection or HTTP 503.
+			// round without erasing an earlier admission rejection or interruption.
 			if capacityErr != nil && resultErr != nil && !errors.Is(resultErr, network.ErrWSMuxCapacity) {
 				resultErr = errors.Join(resultErr, capacityErr)
 			}
-			if unavailableErr != nil && resultErr != nil && !errors.Is(resultErr, network.ErrWSMuxUnavailable) {
-				resultErr = errors.Join(resultErr, unavailableErr)
+			if temporaryErr != nil && resultErr != nil && !retryableWSMuxUpgrade(resultErr) {
+				resultErr = errors.Join(resultErr, temporaryErr)
 			}
 			if !attempted.Load() && (errors.Is(resultErr, errWSMuxCooldown) || errors.Is(resultErr, network.ErrWSMuxCapacity)) {
 				resultErr = fmt.Errorf("%w: %w", errWSMuxUpgradeDeferred, resultErr)
@@ -532,8 +532,8 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 		if errors.Is(dialErr, network.ErrWSMuxCapacity) {
 			capacityErr = dialErr
 		}
-		if errors.Is(dialErr, network.ErrWSMuxUnavailable) {
-			unavailableErr = dialErr
+		if retryableWSMuxUpgrade(dialErr) {
+			temporaryErr = dialErr
 		}
 		if cfg.Mode != config.WSSMUX && ctx.Err() == nil && !start.IsZero() {
 			c.dataRoutes.recordResult(addr, start, dialErr, false)
