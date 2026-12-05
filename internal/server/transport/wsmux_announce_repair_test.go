@@ -328,10 +328,12 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 		name               string
 		full               bool
 		interactiveReserve bool
+		udp                bool
 	}{
 		{name: "free physical slot"},
 		{name: "slot opens after the first check", full: true},
 		{name: "only the interactive reserve is ready", interactiveReserve: true},
+		{name: "a UDP flow waiting for SYN", udp: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, g := newDrainTestGeneration(t)
@@ -385,7 +387,15 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 				}, "ordinary carrier did not become ready")
 			}
 			created := nowMillis()
-			user := offerDrainTestUser(t, s, g, created)
+			var checkRelay func(*smux.Session)
+			if tt.udp {
+				checkRelay = offerStalledWSSMuxTestDatagram(t, s, g, created)
+			} else {
+				user := offerDrainTestUser(t, s, g, created)
+				checkRelay = func(peer *smux.Session) {
+					checkDrainTestRelay(t, user, acceptDrainTestUser(t, peer))
+				}
+			}
 			if _, ok := g.capacityRequests.take(); ok {
 				t.Fatal("fixture requested capacity before the stream open stalled")
 			}
@@ -405,7 +415,7 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 
 			waitDrainCapacity(t, g, created)
 			_, peer := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), nil)
-			checkDrainTestRelay(t, user, acceptDrainTestUser(t, peer))
+			checkRelay(peer)
 			if stalled.IsClosed() {
 				t.Fatal("the stalled open closed the original shared carrier")
 			}
@@ -413,6 +423,53 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 				t.Fatal("the stalled open requested more than one replacement")
 			}
 		})
+	}
+}
+
+func offerStalledWSSMuxTestDatagram(t *testing.T, s *WsMuxTransport, g *wsMuxGen, created int64) func(*smux.Session) {
+	t.Helper()
+	fw := testForwarder(t, drainTestTarget)
+	user, err := net.Dial("udp4", fw.conn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { user.Close() })
+	const request = "first datagram"
+	forward := s.forwarder(g)
+	if !fw.deliver(user.LocalAddr().(*net.UDPAddr).AddrPort(), []byte(request), func(flow net.Conn, target string) bool {
+		if !s.limits.acquire() {
+			t.Fatal("could not reserve the UDP flow quota")
+		}
+		if !forward.offer(LocalTCPConn{conn: s.limits.wrap(g.ctx, flow), remoteAddr: target, timeCreated: created}) {
+			t.Fatal("could not queue the UDP flow")
+		}
+		return true
+	}) {
+		t.Fatal("could not deliver the first datagram")
+	}
+	return func(peer *smux.Session) {
+		peer.SetDeadline(time.Now().Add(time.Second))
+		stream, err := peer.AcceptStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stream.Close() })
+		stream.SetDeadline(time.Now().Add(time.Second))
+		if target, err := utils.ReceiveBinaryString(stream); err != nil || target != network.MarkUDP(drainTestTarget) {
+			t.Fatalf("UDP target = %q, err = %v", target, err)
+		}
+		buf := make([]byte, 64)
+		if n, err := network.ReadDatagram(stream, buf); err != nil || string(buf[:n]) != request {
+			t.Fatalf("UDP request = %q, err = %v", buf[:n], err)
+		}
+		const response = "datagram reply"
+		if err := network.WriteDatagram(stream, []byte(response)); err != nil {
+			t.Fatal(err)
+		}
+		user.SetReadDeadline(time.Now().Add(time.Second))
+		if n, err := user.Read(buf); err != nil || string(buf[:n]) != response {
+			t.Fatalf("UDP reply = %q, err = %v", buf[:n], err)
+		}
 	}
 }
 

@@ -48,14 +48,15 @@ func nowMillis() int64 { return time.Now().UnixMilli() }
 // queuedMuxPairing owns a socket's deadline from queue admission through
 // the stream announcement. Only one of expiry, pairing or drain takes it.
 type queuedMuxPairing struct {
-	trace         *muxAdmissionTrace
-	mu            sync.Mutex
-	timer         *time.Timer
-	released      bool // the deadline or another carrier owns the local socket
-	opening       bool
-	checkSlowOpen bool
-	finish        func(retry bool) bool
-	remove        func()
+	trace                       *muxAdmissionTrace
+	mu                          sync.Mutex
+	timer                       *time.Timer
+	released                    bool // the deadline or another carrier owns the local socket
+	opening                     bool
+	checkSlowOpen               bool
+	retryOnlyBeforeAnnouncement bool
+	finish                      func(retry bool) bool
+	remove                      func()
 }
 
 // Leave time for a second carrier to open a stream under the original
@@ -120,13 +121,23 @@ func (p *queuedMuxPairing) startOpen(created int64) bool {
 	return true
 }
 
-func (p *queuedMuxPairing) active() bool {
+// beginAnnouncement gives up UDP failover before naming the destination.
+// After that point the peer may already open a backend socket for the flow.
+func (p *queuedMuxPairing) beginAnnouncement(created int64) bool {
 	if p == nil {
 		return true
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.released
+	if p.released {
+		return false
+	}
+	if p.opening && p.retryOnlyBeforeAnnouncement {
+		p.timer.Stop()
+		p.opening = false
+		p.arm(created)
+	}
+	return true
 }
 
 // claim stops expiry and gives the caller responsibility for the socket.

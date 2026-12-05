@@ -368,8 +368,8 @@ func (m muxSession) run(session *smux.Session) {
 			// The target and optional PROXY header are both part of pairing.
 			// A stalled write can hand the user to a waiting sibling, just
 			// like a stalled SYN. Application data waits for claim below.
-			canAnnounce := err == nil && incomingConn.pairing.active() &&
-				m.ctx.Err() == nil && !session.IsClosed() && !expired(incomingConn)
+			canAnnounce := err == nil && m.ctx.Err() == nil && !session.IsClosed() &&
+				!expired(incomingConn) && incomingConn.pairing.beginAnnouncement(incomingConn.timeCreated)
 			var announceErr error
 			if canAnnounce {
 				_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))

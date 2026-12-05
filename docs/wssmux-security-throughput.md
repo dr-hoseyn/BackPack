@@ -402,10 +402,11 @@ The authenticated /probe measures the upgrade route. Use a verified forwarded
 backend reply to verify that the data path can actually serve traffic. When
 a stream open stalls and a handoff has no ready carrier, the server can ask
 for a spare within the user's original pairing deadline and the physical
-session limit. On multi-endpoint clients, the initial dial budget can grow
-for an endpoint with observed slow handshakes. The round reserves time for
-alternative endpoints. Each cooling route allows one recovery probe at a time
-after its retry window expires.
+session limit. UDP flows can also move before the destination is announced,
+with the first datagram still queued. On multi-endpoint clients, the initial
+dial budget can grow for an endpoint with observed slow handshakes. The round
+reserves time for alternative endpoints. Each cooling route allows one
+recovery probe at a time after its retry window expires.
 
 For a dedicated interactive listener, optionally set the server process
 environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.

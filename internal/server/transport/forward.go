@@ -219,7 +219,10 @@ func (f portForwarder) admitUDP(conn net.Conn, target string) bool {
 
 func (f portForwarder) offer(local LocalTCPConn) bool {
 	if f.muxQueue != nil {
-		p := &queuedMuxPairing{checkSlowOpen: f.muxQueue.retrySlowOpen && !isUDPFlow(local.conn)}
+		p := &queuedMuxPairing{
+			checkSlowOpen:               f.muxQueue.retrySlowOpen,
+			retryOnlyBeforeAnnouncement: f.muxQueue.retrySlowOpen && isUDPFlow(local.conn),
+		}
 		local.pairing = p
 		if f.muxQueue.tracePort != 0 {
 			p.trace = startMuxAdmissionTrace(local, f.muxQueue.tracePort, time.Now())
