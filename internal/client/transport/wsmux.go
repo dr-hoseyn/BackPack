@@ -509,6 +509,8 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 	// move the control preference.
 	var err error
 	attempts := 0
+	var attemptedRoutes [maxAttempts]string
+	quickRoutes := attemptedRoutes[:0]
 	var slowRoutes [maxAttempts]string
 	var slowStarted [maxAttempts]time.Time
 	slowCount := 0
@@ -532,11 +534,13 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 		if cfg.Mode != config.WSSMUX && ctx.Err() == nil && !start.IsZero() {
 			c.dataRoutes.recordResult(addr, start, dialErr, false)
 		}
-		var timeoutErr net.Error
-		if collectTimeouts && slowCount < len(slowRoutes) && !start.IsZero() &&
-			errors.As(dialErr, &timeoutErr) && timeoutErr.Timeout() {
-			slowRoutes[slowCount], slowStarted[slowCount] = addr, start
-			slowCount++
+		if collectTimeouts && !start.IsZero() {
+			quickRoutes = append(quickRoutes, addr)
+			var timeoutErr net.Error
+			if slowCount < len(slowRoutes) && errors.As(dialErr, &timeoutErr) && timeoutErr.Timeout() {
+				slowRoutes[slowCount], slowStarted[slowCount] = addr, start
+				slowCount++
+			}
 		}
 		if dialErr != nil {
 			c.logger.Debugf("tunnel endpoint %s failed: %v", addr, dialErr)
@@ -633,13 +637,37 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 			}
 		}
 	}
-	for i := startBackup; i < len(candidates) && attempts < maxAttempts; i++ {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	tryCandidates := func(candidates []string) (*websocket.Conn, error) {
+		for i, addr := range candidates {
+			if attempts >= maxAttempts {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			remaining := min(len(candidates)-i, maxAttempts-attempts)
+			if conn := try(addr, func() time.Duration { return quickAttempt(addr, remaining) }, time.Time{}); conn != nil {
+				return conn, nil
+			}
 		}
-		remaining := min(len(candidates)-i, maxAttempts-attempts)
-		if conn := try(candidates[i], func() time.Duration { return quickAttempt(candidates[i], remaining) }, time.Time{}); conn != nil {
-			return conn, nil
+		return nil, nil
+	}
+	if conn, err := tryCandidates(candidates[startBackup:]); conn != nil || err != nil {
+		return conn, err
+	}
+	if cfg.Mode == config.WSSMUX && attempts < maxAttempts && ctx.Err() == nil {
+		// A route omitted at selection or blocked at admission can recover
+		// during another upgrade. Revisit ready routes once before spending
+		// the remaining round on an earlier timeout.
+		candidates = candidates[:0]
+		now := time.Now()
+		for _, addr := range cfg.Endpoints.InPreferenceOrder() {
+			if !slices.Contains(quickRoutes, addr) && c.dataRoutes.available(addr, now) {
+				candidates = append(candidates, addr)
+			}
+		}
+		if conn, err := tryCandidates(candidates); conn != nil || err != nil {
+			return conn, err
 		}
 	}
 	if slowCount > 0 && ctx.Err() == nil {

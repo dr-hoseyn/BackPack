@@ -1273,3 +1273,92 @@ func TestWSSMuxContinuationBudgetSkipsASupersededRoute(t *testing.T) {
 		t.Fatalf("connected to %s, want the slow backup %s", got, backupAddr)
 	}
 }
+
+func TestWSSMuxUsesRouteThatRecoversDuringFallback(t *testing.T) {
+	const token = "wssmux-recovered-route-test"
+	for _, first := range []bool{true, false} {
+		name := "recovered backup"
+		if first {
+			name = "recovered preferred route"
+		}
+		t.Run(name, func(t *testing.T) {
+			fallbackStarted := make(chan struct{})
+			failFallback := make(chan struct{})
+			finishFallback := sync.OnceFunc(func() { close(failFallback) })
+			var fallbackAttempts atomic.Int32
+			fallback := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if fallbackAttempts.Add(1) == 1 {
+					close(fallbackStarted)
+				}
+				select {
+				case <-failFallback:
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				case <-r.Context().Done():
+				}
+			}))
+			defer fallback.Close()
+			defer finishFallback()
+
+			upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+			recovered := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proof, err := network.WSSServerAnswer(r.TLS, token)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				response := http.Header{network.WSSServerProofHeader: []string{proof}}
+				if conn, err := upgrader.Upgrade(w, r, response); err == nil {
+					conn.Close()
+				}
+			}))
+			defer recovered.Close()
+
+			recoveredAddr := recovered.Listener.Addr().String()
+			fallbackAddr := fallback.Listener.Addr().String()
+			var endpoints *network.Endpoints
+			if first {
+				endpoints = network.NewEndpoints(recoveredAddr, fallbackAddr)
+			} else {
+				// With spread enabled, the initially unavailable third
+				// endpoint is filtered before the usable fallback is dialed.
+				endpoints = network.NewEndpoints("primary-without-port", fallbackAddr, recoveredAddr)
+				endpoints.SetSpread(true)
+			}
+			client := &WsMuxTransport{config: &WsMuxConfig{
+				Endpoints: endpoints, Token: token, Mode: config.WSSMUX, DialTimeOut: 4 * time.Second,
+			}}
+			client.logger = silentLogger()
+			client.dataRoutes.record(recoveredAddr, time.Now(), false)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			type dialResult struct {
+				conn *websocket.Conn
+				err  error
+			}
+			finished := make(chan dialResult, 1)
+			go func() {
+				conn, err := client.dialTunnel(ctx, &network.WSMuxOptions{})
+				finished <- dialResult{conn, err}
+			}()
+			select {
+			case <-fallbackStarted:
+			case <-ctx.Done():
+				t.Fatal("fallback did not start")
+			}
+			expireWSMuxRetry(&client.dataRoutes, recoveredAddr)
+			finishFallback()
+			result := <-finished
+			if result.err != nil || result.conn == nil {
+				t.Fatalf("pending dial missed the recovered route: %v", result.err)
+			}
+			defer result.conn.Close()
+			if got := result.conn.RemoteAddr().String(); got != recoveredAddr {
+				t.Fatalf("connected to %s, want recovered route %s", got, recoveredAddr)
+			}
+			if got := fallbackAttempts.Load(); got != 1 {
+				t.Fatalf("failed fallback retried %d times within the round", got)
+			}
+		})
+	}
+}
