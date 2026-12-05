@@ -970,6 +970,178 @@ func TestWSMuxPoolChangesDuringRanking(t *testing.T) {
 	}
 }
 
+func TestWSSMuxChecksNewCarriersWhenTheRankedChoiceIsBusy(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		pressure    int
+		bulk        bool
+		arriveAgain bool
+		rankRTT     bool
+	}{
+		{name: "healthy choice keeps its turn"},
+		{name: "send pressure", pressure: 8},
+		{name: "active bulk stream", bulk: true},
+		{name: "RTT preference chose a bulk carrier", rankRTT: true},
+		{name: "another arrival during the second pass", pressure: 8, arriveAgain: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				q := newBalancedMuxLocalQueue(2)
+				q.nextRank = make(chan struct{}, 1)
+				q.rankRTT = tt.rankRTT
+				go q.rankReadyCarriers(ctx)
+
+				started, resume := make(chan struct{}), make(chan struct{})
+				startedAgain, resumeAgain := make(chan struct{}), make(chan struct{})
+				finish := sync.OnceFunc(func() { close(resume) })
+				finishAgain := sync.OnceFunc(func() { close(resumeAgain) })
+				defer finish()
+				defer finishAgain()
+				var samples atomic.Int32
+				first := wsMuxWaiter(0, func() int {
+					switch samples.Add(1) {
+					case 1:
+						close(started)
+						<-resume
+					case 2:
+						if tt.arriveAgain {
+							close(startedAgain)
+							<-resumeAgain
+						}
+					}
+					return tt.pressure
+				})
+				if tt.bulk {
+					first.bulkStreams.Store(1)
+				}
+				if tt.rankRTT {
+					first.rtt = func(time.Time) time.Duration { return 120 * time.Millisecond }
+				}
+				q.wait(first)
+				if tt.rankRTT {
+					fast := wsMuxWaiter(1, nil)
+					fast.bulkStreams.Store(1)
+					fast.rtt = func(time.Time) time.Duration { return 40 * time.Millisecond }
+					q.wait(fast)
+				}
+				if !q.push(LocalTCPConn{timeCreated: 1}, nil) {
+					t.Fatal("could not queue the first user")
+				}
+				<-started
+				arrival := wsMuxWaiter(0, nil)
+				if tt.rankRTT {
+					arrival.rtt = func(time.Time) time.Duration { return 20 * time.Millisecond }
+				}
+				if tt.arriveAgain {
+					arrival.pressure = func() int { return 1 }
+				}
+				q.wait(arrival)
+				finish()
+				synctest.Wait()
+
+				if tt.arriveAgain {
+					select {
+					case <-startedAgain:
+					default:
+						t.Fatal("the congested winner was committed without checking the new carrier")
+					}
+					q.wait(wsMuxWaiter(0, nil))
+					finishAgain()
+					synctest.Wait()
+				}
+
+				want, wantSamples := first, int32(1)
+				if tt.pressure > 0 || tt.bulk || tt.rankRTT {
+					want, wantSamples = arrival, 2
+				}
+				takeScheduledWSMux(t, q, want, 1)
+				if got := samples.Load(); got != wantSamples {
+					t.Fatalf("pressure samples = %d, want %d", got, wantSamples)
+				}
+			})
+		})
+	}
+}
+
+func TestWSSMuxRechecksAChoiceThatGainsBulkDuringRanking(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		hasSpare   bool
+		recentBulk bool
+	}{
+		{name: "active bulk stream with a ready spare", hasSpare: true},
+		{name: "active bulk stream on a sole carrier"},
+		{name: "recent bulk on the wire with a ready spare", hasSpare: true, recentBulk: true},
+		{name: "recent bulk on the wire on a sole carrier", recentBulk: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				q := newBalancedMuxLocalQueue(2)
+				q.nextRank = make(chan struct{}, 1)
+				q.rankRTT = !tt.recentBulk
+				go q.rankReadyCarriers(ctx)
+
+				started, resume := make(chan struct{}), make(chan struct{})
+				finish := sync.OnceFunc(func() { close(resume) })
+				defer finish()
+				var samples atomic.Int32
+				var recentBulk atomic.Bool
+				first, spare := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+				pauseFirstSample := func() {
+					if samples.Add(1) == 1 {
+						close(started)
+						<-resume
+					}
+				}
+				if tt.recentBulk {
+					first.bulk = func() bool {
+						measured := recentBulk.Load()
+						pauseFirstSample()
+						return measured
+					}
+				} else {
+					first.rtt = func(time.Time) time.Duration {
+						pauseFirstSample()
+						return 10 * time.Millisecond
+					}
+				}
+				q.wait(first)
+				if tt.hasSpare {
+					q.wait(spare)
+				}
+				if !q.push(LocalTCPConn{timeCreated: 1}, nil) {
+					t.Fatal("could not queue user")
+				}
+				<-started
+				if tt.recentBulk {
+					recentBulk.Store(true)
+				} else {
+					first.bulkStreams.Store(1)
+				}
+				finish()
+				synctest.Wait()
+
+				want := first
+				if tt.hasSpare {
+					want = spare
+				}
+				takeScheduledWSMux(t, q, want, 1)
+				wantSamples := int32(1)
+				if tt.hasSpare && tt.recentBulk {
+					wantSamples = 3 // original observation, revalidation, and one fresh rank
+				}
+				if got := samples.Load(); got != wantSamples {
+					t.Fatalf("the newly busy carrier was sampled %d times, want %d", got, wantSamples)
+				}
+			})
+		})
+	}
+}
+
 func TestWSMuxOneAssignmentPerNotification(t *testing.T) {
 	q := newBalancedMuxLocalQueue(2)
 	waiter := wsMuxWaiter(0, nil)
