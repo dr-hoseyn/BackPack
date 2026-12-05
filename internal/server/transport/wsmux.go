@@ -793,15 +793,14 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 			drop(local)
 		}
 		f.onPairingRetry = func() { g.openRetries.Add(1) }
-		f.requestSlowCapacity = func(created int64) bool {
+		f.requestSlowCapacity = func(created int64) *atomic.Bool {
 			deadline := created + pairingTimeout.Milliseconds()
 			if g.ctx.Err() != nil || nowMillis() >= deadline ||
 				(g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {
-				return false
+				return nil
 			}
-			// The pairing timer sends this hint once per stalled user.
-			// Separate users can share the same millisecond deadline.
-			return g.capacityRequests.offer(deadline)
+			// Separate stalled users can share the same millisecond deadline.
+			return g.capacityRequests.offerTracked(deadline)
 		}
 	}
 	return f

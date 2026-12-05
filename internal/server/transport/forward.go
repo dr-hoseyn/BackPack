@@ -50,9 +50,9 @@ type portForwarder struct {
 	// the data pool is down.
 	expireQueued   func(LocalTCPConn)
 	onPairingRetry func()
-	// requestSlowCapacity returns true once capacity is requested for a
-	// stalled mux open that could not hand the user to a ready carrier.
-	requestSlowCapacity func(int64) bool
+	// requestSlowCapacity tracks a retained hint so a stalled opener can retry
+	// if the control queue displaces it before taking it.
+	requestSlowCapacity func(int64) *atomic.Bool
 }
 
 // run binds every mapping and returns; the listeners live until ctx ends.
@@ -230,7 +230,7 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 				p.trace.stage("accepted", p.trace.accepted, f.muxQueue.traceCounts())
 			}
 		}
-		requestSlowCapacity := f.requestSlowCapacity
+		var capacityDisplaced *atomic.Bool
 		p.finish = func(retry bool) bool {
 			if !retry {
 				if p.trace != nil && f.muxQueue.traceStages {
@@ -254,8 +254,8 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			if queued && f.onPairingRetry != nil {
 				f.onPairingRetry()
 			}
-			if !queued && requestSlowCapacity != nil && requestSlowCapacity(local.timeCreated) {
-				requestSlowCapacity = nil
+			if !queued && f.requestSlowCapacity != nil && (capacityDisplaced == nil || capacityDisplaced.Load()) {
+				capacityDisplaced = f.requestSlowCapacity(local.timeCreated)
 			}
 			return queued
 		}

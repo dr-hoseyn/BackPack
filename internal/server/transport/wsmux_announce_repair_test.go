@@ -329,11 +329,13 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 		full               bool
 		interactiveReserve bool
 		fullRequestQueue   bool
+		requestDisplaced   bool
 		udp                bool
 	}{
 		{name: "free physical slot"},
 		{name: "slot opens after the first check", full: true},
 		{name: "capacity queue frees its slot", fullRequestQueue: true},
+		{name: "a newer deadline displaces the request", requestDisplaced: true},
 		{name: "only the interactive reserve is ready", interactiveReserve: true},
 		{name: "a UDP flow waiting for SYN", udp: true},
 	} {
@@ -403,6 +405,19 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 				time.Sleep(slowMuxOpenDelay + 50*time.Millisecond)
 				waitDrainCapacity(t, g, newer)
 			}
+			if tt.requestDisplaced {
+				for _, newer := range []int64{created + 1, created + 2} {
+					// Observe the hint without removing it, then replace it
+					// while the sole control-queue slot is still occupied.
+					select {
+					case <-g.capacityRequests.wakeups():
+					case <-time.After(time.Second):
+						t.Fatal("the stalled open did not request capacity")
+					}
+					g.capacityRequests.offer(newer + pairingTimeout.Milliseconds())
+					waitDrainCapacity(t, g, newer)
+				}
+			}
 
 			waitDrainCapacity(t, g, created)
 			_, peer := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), nil)
@@ -440,12 +455,12 @@ func TestWSSMuxStalledUsersWithTheSameDeadlineRequestIndependentCapacity(t *test
 	forward := s.forwarder(g)
 	hinted := make(chan struct{}, 2)
 	requestSlowCapacity := forward.requestSlowCapacity
-	forward.requestSlowCapacity = func(created int64) bool {
-		requested := requestSlowCapacity(created)
-		if requested {
+	forward.requestSlowCapacity = func(created int64) *atomic.Bool {
+		displaced := requestSlowCapacity(created)
+		if displaced != nil {
 			hinted <- struct{}{}
 		}
-		return requested
+		return displaced
 	}
 	created := nowMillis()
 	var users [2]net.Conn

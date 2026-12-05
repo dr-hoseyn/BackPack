@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // wssMuxCapacityQueue retains the latest user deadlines when full and
@@ -28,34 +29,46 @@ func (q *wssMuxCapacityQueue) wakeups() <-chan struct{} {
 	return q.ready
 }
 
-// offer reports whether the queue retained this deadline.
-func (q *wssMuxCapacityQueue) offer(deadline int64) bool {
+func (q *wssMuxCapacityQueue) offer(deadline int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.push(deadline)
+	q.push(capacityRequest{deadline: deadline})
+}
+
+// offerTracked lets a stalled opener retry if its retained request is later
+// displaced while it waits for the control loop to take it.
+func (q *wssMuxCapacityQueue) offerTracked(deadline int64) *atomic.Bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// A refused request can retry without allocating tracking state.
+	if len(q.deadlines) == cap(q.deadlines) && deadline <= q.deadlines[0].deadline {
+		return nil
+	}
+	displaced := new(atomic.Bool)
+	q.push(capacityRequest{deadline: deadline, displaced: displaced})
+	return displaced
 }
 
 // Drain updates and physical slot releases can wake the same waiting user.
 func (q *wssMuxCapacityQueue) offerOnce(deadline int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !slices.Contains(q.deadlines, deadline) {
-		q.push(deadline)
+	if !slices.ContainsFunc(q.deadlines, func(request capacityRequest) bool { return request.deadline == deadline }) {
+		q.push(capacityRequest{deadline: deadline})
 	}
 }
 
-func (q *wssMuxCapacityQueue) push(deadline int64) bool {
-	retained := true
+func (q *wssMuxCapacityQueue) push(request capacityRequest) {
 	if len(q.deadlines) < cap(q.deadlines) {
-		heap.Push(&q.deadlines, deadline)
-	} else if deadline > q.deadlines[0] {
-		q.deadlines[0] = deadline
+		heap.Push(&q.deadlines, request)
+	} else if request.deadline > q.deadlines[0].deadline {
+		if displaced := q.deadlines[0].displaced; displaced != nil {
+			displaced.Store(true)
+		}
+		q.deadlines[0] = request
 		heap.Fix(&q.deadlines, 0)
-	} else {
-		retained = false
 	}
 	q.notify()
-	return retained
 }
 
 func (q *wssMuxCapacityQueue) take() (int64, bool) {
@@ -64,11 +77,11 @@ func (q *wssMuxCapacityQueue) take() (int64, bool) {
 	if len(q.deadlines) == 0 {
 		return 0, false
 	}
-	deadline := heap.Pop(&q.deadlines).(int64)
+	request := heap.Pop(&q.deadlines).(capacityRequest)
 	if len(q.deadlines) != 0 {
 		q.notify()
 	}
-	return deadline, true
+	return request.deadline, true
 }
 
 func (q *wssMuxCapacityQueue) notify() {
@@ -78,15 +91,21 @@ func (q *wssMuxCapacityQueue) notify() {
 	}
 }
 
-type capacityDeadlines []int64
+type capacityRequest struct {
+	deadline  int64
+	displaced *atomic.Bool
+}
+
+type capacityDeadlines []capacityRequest
 
 func (d capacityDeadlines) Len() int           { return len(d) }
-func (d capacityDeadlines) Less(i, j int) bool { return d[i] < d[j] }
+func (d capacityDeadlines) Less(i, j int) bool { return d[i].deadline < d[j].deadline }
 func (d capacityDeadlines) Swap(i, j int)      { d[i], d[j] = d[j], d[i] }
-func (d *capacityDeadlines) Push(x any)        { *d = append(*d, x.(int64)) }
+func (d *capacityDeadlines) Push(x any)        { *d = append(*d, x.(capacityRequest)) }
 func (d *capacityDeadlines) Pop() any {
 	last := len(*d) - 1
-	deadline := (*d)[last]
+	request := (*d)[last]
+	(*d)[last] = capacityRequest{}
 	*d = (*d)[:last]
-	return deadline
+	return request
 }
