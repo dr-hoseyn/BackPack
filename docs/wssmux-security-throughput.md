@@ -414,10 +414,11 @@ Ordinary listeners use ordinary carriers even when they are congested. When
 all ordinary carriers are full or opening streams, ordinary requests wait
 within their pairing deadline and interactive requests can still use the
 reserve. Ordinary listeners can borrow the reserve when it is the only
-eligible carrier. The two request classes share the queue limit. Bulk leaves
-space for one interactive request when the queue has at least two slots and
-gets a turn after at most three interactive admissions when a carrier can
-serve it. Leave the variable unset for the default FIFO scheduler. Compare
+eligible carrier. The two request classes share the local user queue, with
+one slot reserved for interactive requests. A configured queue size of one
+gets one additional interactive slot. Bulk gets a turn after at most three
+interactive admissions when a carrier can serve it. Leave the variable
+unset for the default FIFO scheduler. Compare
 fresh p95/p99 and sustained verified goodput on your path.
 
 If the reserved carrier drains or leaves, the scheduler prefers an idle

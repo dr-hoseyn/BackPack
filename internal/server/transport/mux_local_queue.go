@@ -789,8 +789,9 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	}
 	if i := q.interactive; i != nil {
 		interactive := entries == &i.entries
-		if !interactive && waiter != nil && waiter == i.reserved && len(waiter.slots) == 1 {
-			// The ordinary assignment borrows an idle reserve.
+		if !interactive && waiter != nil && waiter == i.reserved {
+			// Ordinary work borrows the reserve even when it already has
+			// an interactive relay. An idle sibling can take the reserve later.
 			i.shared = true
 		}
 		if interactive {
