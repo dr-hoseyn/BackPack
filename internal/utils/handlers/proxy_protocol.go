@@ -1,9 +1,9 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 )
 
@@ -18,68 +18,42 @@ func WriteProxyProtocol(from, to net.Conn) error {
 	// and every forwarded connection over KCP was dropped before a byte moved.
 	// from.LocalAddr() is the accepted listener socket, always a TCP address.
 	srcAddr, ok := from.RemoteAddr().(*net.TCPAddr)
-	if !ok {
+	if !ok || srcAddr == nil {
 		return fmt.Errorf("source connection address is not a TCP address")
 	}
 	dstAddr, ok := from.LocalAddr().(*net.TCPAddr)
-	if !ok {
+	if !ok || dstAddr == nil {
 		return fmt.Errorf("destination connection address is not a TCP address")
 	}
 
-	header, err := buildProxyProtocolV2Header(srcAddr.IP.String(), dstAddr.IP.String(), srcAddr.Port, dstAddr.Port)
-	if err != nil {
-		return fmt.Errorf("failed to build Proxy Protocol v2 header: %v", err)
-
+	src, dst := srcAddr.IP.To4(), dstAddr.IP.To4()
+	family := byte(0x11) // IPv4 over TCP
+	if src == nil || dst == nil {
+		src, dst = srcAddr.IP.To16(), dstAddr.IP.To16()
+		if src == nil || dst == nil {
+			return fmt.Errorf("failed to build Proxy Protocol v2 header: invalid IP address")
+		}
+		family = 0x21 // IPv6 over TCP, including IPv4-mapped addresses
 	}
 
-	// Send the Proxy Protocol v2 header
-	_, err = to.Write(header)
+	const fixedSize = 16
+	addressSize := len(src) + len(dst) + 4
+	header := make([]byte, fixedSize+addressSize)
+	copy(header, "\r\n\r\n\x00\r\nQUIT\n")
+	header[12] = 0x21 // version 2, PROXY command
+	header[13] = family
+	binary.BigEndian.PutUint16(header[14:], uint16(addressSize))
+	pos := fixedSize + copy(header[fixedSize:], src)
+	pos += copy(header[pos:], dst)
+	binary.BigEndian.PutUint16(header[pos:], uint16(srcAddr.Port))
+	binary.BigEndian.PutUint16(header[pos+2:], uint16(dstAddr.Port))
+
+	n, err := to.Write(header)
+	if err == nil && n != len(header) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
-		return fmt.Errorf("failed to send Proxy Protocol v2 header: %v", err)
+		return fmt.Errorf("failed to send Proxy Protocol v2 header: %w", err)
 	}
 	return nil
-}
-func buildProxyProtocolV2Header(srcIP, dstIP string, srcPort, dstPort int) ([]byte, error) {
-	var buf bytes.Buffer
-
-	// Magic signature for Proxy Protocol v2
-	buf.Write([]byte{0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a})
-
-	// Version and command (v2 with PROXY command)
-	buf.WriteByte(0x21)
-
-	// Determine IP address type
-	src := net.ParseIP(srcIP)
-	dst := net.ParseIP(dstIP)
-	if src == nil || dst == nil {
-		return nil, fmt.Errorf("invalid IP address")
-	}
-
-	var familyAndProtocol byte
-	var addressLength uint16
-	if src.To4() != nil && dst.To4() != nil {
-		// IPv4
-		familyAndProtocol = 0x11 // IPv4 + TCP
-		addressLength = 12
-		buf.WriteByte(familyAndProtocol)
-		binary.Write(&buf, binary.BigEndian, addressLength)
-		buf.Write(src.To4()) // Source IPv4 address
-		buf.Write(dst.To4()) // Destination IPv4 address
-	} else if src.To16() != nil && dst.To16() != nil {
-		// IPv6
-		familyAndProtocol = 0x21 // IPv6 + TCP
-		addressLength = 36
-		buf.WriteByte(familyAndProtocol)
-		binary.Write(&buf, binary.BigEndian, addressLength)
-		buf.Write(src.To16()) // Source IPv6 address
-		buf.Write(dst.To16()) // Destination IPv6 address
-	} else {
-		return nil, fmt.Errorf("mismatched IP versions (src: %s, dst: %s)", srcIP, dstIP)
-	}
-
-	// Write source and destination ports
-	binary.Write(&buf, binary.BigEndian, uint16(srcPort))
-	binary.Write(&buf, binary.BigEndian, uint16(dstPort))
-
-	return buf.Bytes(), nil
 }
