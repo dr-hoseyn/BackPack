@@ -105,6 +105,8 @@ a slow transfer and the unsent queue is already large. Wide or fast
 carriers keep the original setting. The tuner also restores the original
 threshold as receiver pressure clears, loss recovery begins, or its
 measurements become stale. Other platforms use their system TCP settings.
+Admission can reuse a writer's TCP_INFO sample for up to 10 ms. With no fresh
+writer sample, admission reads the socket on its usual schedule.
 
 The queue threshold gives smux more opportunities to interleave ready
 short streams with bulk traffic. An in-progress frame or TCP

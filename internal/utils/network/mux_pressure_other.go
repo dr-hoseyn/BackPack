@@ -9,6 +9,8 @@ import (
 
 func tcpMuxSocketPressure(net.Conn) (int, bool) { return 0, false }
 
+func WSMuxSharedTelemetry(conn net.Conn) net.Conn { return conn }
+
 func newTCPMuxPressureReader(net.Conn, func(time.Duration)) func() (int, bool) { return nil }
 
 func sampleMuxTCP(net.Conn) MuxTCPSnapshot { return MuxTCPSnapshot{} }

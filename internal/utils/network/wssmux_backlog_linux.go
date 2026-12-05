@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -36,12 +35,8 @@ func newWSMuxBacklogTuner(conn net.Conn) func(time.Time) {
 	if conn == nil || (setting != "" && setting != "1") {
 		return nil
 	}
-	socket, ok := tcpMuxPressureConn(conn).(syscall.Conn)
-	if !ok {
-		return nil
-	}
-	raw, err := socket.SyscallConn()
-	if err != nil {
+	raw, cache := wssMuxTelemetrySocket(conn)
+	if raw == nil {
 		return nil
 	}
 	var original int
@@ -62,7 +57,13 @@ func newWSMuxBacklogTuner(conn net.Conn) func(time.Time) {
 	var tuner wssMuxBacklogTuner
 	var now time.Time
 	sample := func(fd uintptr) {
-		info, _ := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		if err != nil {
+			info = nil
+		}
+		if cache != nil {
+			cache.publish(info, now)
+		}
 		next := tuner.update(info, now)
 		if next == tuner.limited {
 			return

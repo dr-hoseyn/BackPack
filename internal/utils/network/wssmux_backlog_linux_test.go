@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -104,6 +105,49 @@ func TestWSMuxBacklogDefersSocketProbesUntilData(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWSMuxBacklogSharesOnlyFreshTCPInfoWithAdmission(t *testing.T) {
+	t.Setenv(wssMuxBacklogEnv, "1")
+	conn, _ := muxTCPPair(t)
+	if setTCPMuxBacklog(conn, 512<<10) == nil {
+		t.Skip("TCP_NOTSENT_LOWAT is unavailable")
+	}
+	sock := &wssMuxProbeSocket{TCPConn: conn}
+	synctest.Test(t, func(t *testing.T) {
+		carrier := WSMuxSharedTelemetry(sock)
+		pressure, rtt := WSMuxPressureWithRTT(carrier)
+		if rtt == nil {
+			t.Fatal("RTT reader was not installed")
+		}
+		pressure()
+		if got := sock.probes.Load(); got != 1 {
+			t.Fatalf("admission without a writer sample made %d probes, want 1", got)
+		}
+		tune := newWSMuxBacklogTuner(carrier)
+		if tune == nil {
+			t.Fatal("writer tuner was not installed")
+		}
+		time.Sleep(wsMuxSampleInterval)
+		tune(time.Now())
+		pressure()
+		if got := sock.probes.Load(); got != 3 {
+			t.Fatalf("admission repeated the writer's TCP_INFO read: %d total probes, want 3", got)
+		}
+		// Read without the scheduler's outer cache to check the writer sample
+		// at the expiry boundary.
+		sample := newTCPMuxPressureReader(carrier, nil)
+		time.Sleep(wsMuxWriterSampleMaxAge)
+		sample()
+		if got := sock.probes.Load(); got != 4 {
+			t.Fatalf("admission reused an expired writer sample: %d total probes, want 4", got)
+		}
+		time.Sleep(wssMuxBacklogSampleInterval - wsMuxWriterSampleMaxAge)
+		tune(time.Now())
+		if got := sock.probes.Load(); got != 5 {
+			t.Fatalf("admission changed the writer's sampling cadence: %d total probes, want 5", got)
+		}
+	})
 }
 
 func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {

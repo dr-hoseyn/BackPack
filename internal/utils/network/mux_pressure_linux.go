@@ -4,6 +4,7 @@ package network
 
 import (
 	"net"
+	"sync"
 	"syscall"
 	"time"
 
@@ -110,15 +111,65 @@ func tcpMuxPressureFromInfo(info *unix.TCPInfo, wssMux bool) (int, bool) {
 	return min(int(tcpMuxQueueDelay(info)/step), 64), info.Notsent_bytes != 0 || tcpMuxRetransmissionStalled(info)
 }
 
-// newTCPMuxPressureReader captures the socket and callback once per carrier.
-// muxPressureSampler serializes calls, including access to the sampled TCP info.
-func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func() (int, bool) {
+const wsMuxWriterSampleMaxAge = 10 * time.Millisecond
+
+// wssMuxTCPInfoCache shares an immutable writer sample with admission.
+// The transmit tuner keeps taking its own samples at its original cadence.
+type wssMuxTCPInfoCache struct {
+	mu      sync.Mutex
+	info    *unix.TCPInfo
+	sampled time.Time
+}
+
+type wssMuxTelemetryConn struct {
+	net.Conn
+	tcpInfo wssMuxTCPInfoCache
+}
+
+// WSMuxSharedTelemetry lets the writer and admission scheduler share recent
+// samples from this carrier. Application I/O still uses the wrapped connection.
+func WSMuxSharedTelemetry(conn net.Conn) net.Conn {
+	return &wssMuxTelemetryConn{Conn: conn}
+}
+
+func wssMuxTelemetrySocket(conn net.Conn) (syscall.RawConn, *wssMuxTCPInfoCache) {
+	conn = tcpMuxPressureConn(conn)
+	var cache *wssMuxTCPInfoCache
+	if carrier, ok := conn.(*wssMuxTelemetryConn); ok {
+		cache = &carrier.tcpInfo
+		conn = tcpMuxPressureConn(carrier.Conn)
+	}
 	socket, ok := conn.(syscall.Conn)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	raw, err := socket.SyscallConn()
 	if err != nil {
+		return nil, nil
+	}
+	return raw, cache
+}
+
+func (c *wssMuxTCPInfoCache) publish(info *unix.TCPInfo, now time.Time) {
+	c.mu.Lock()
+	c.info, c.sampled = info, now
+	c.mu.Unlock()
+}
+
+func (c *wssMuxTCPInfoCache) recent(now time.Time) *unix.TCPInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if age := now.Sub(c.sampled); age >= 0 && age < wsMuxWriterSampleMaxAge {
+		return c.info
+	}
+	return nil
+}
+
+// newTCPMuxPressureReader captures the socket and callback once per carrier.
+// muxPressureSampler serializes calls, including access to the sampled TCP info.
+func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func() (int, bool) {
+	raw, cache := wssMuxTelemetrySocket(conn)
+	if raw == nil {
 		return nil
 	}
 
@@ -132,11 +183,18 @@ func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func
 		}
 	}
 	return func() (int, bool) {
-		err := raw.Control(read)
-		sampled := info
-		info = nil
-		if err != nil {
-			sampled = nil
+		var sampled *unix.TCPInfo
+		var now time.Time
+		if cache != nil {
+			now = time.Now()
+			sampled = cache.recent(now)
+		}
+		if sampled == nil {
+			if err := raw.Control(read); err == nil {
+				sampled = info
+			}
+			info = nil
+			now = time.Now()
 		}
 		if sampled == nil {
 			recovery = wsMuxLossRecovery{}
@@ -145,7 +203,6 @@ func newTCPMuxPressureReader(conn net.Conn, observeRTT func(time.Duration)) func
 			}
 			return 0, false
 		}
-		now := time.Now()
 		if observeRTT != nil {
 			observeRTT(rttSample.observe(sampled, now))
 		}

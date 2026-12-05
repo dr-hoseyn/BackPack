@@ -36,7 +36,7 @@ func WSMuxPressure(conn net.Conn) func() int {
 func WSMuxPressureWithRTT(conn net.Conn) (func() int, func(time.Time) time.Duration) {
 	var estimate muxRTTEstimate
 
-	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), estimate.observe)
+	sample := newTCPMuxPressureReader(conn, estimate.observe)
 	if sample == nil {
 		return func() int { return 0 }, nil
 	}
@@ -106,7 +106,7 @@ func (e *muxRTTEstimate) rtt(now time.Time) time.Duration {
 }
 
 func muxPressure(conn net.Conn, interval time.Duration) func() int {
-	sample := newTCPMuxPressureReader(tcpMuxPressureConn(conn), nil)
+	sample := newTCPMuxPressureReader(conn, nil)
 	if sample == nil {
 		return func() int { return 0 }
 	}

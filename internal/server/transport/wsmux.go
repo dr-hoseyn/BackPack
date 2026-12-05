@@ -477,9 +477,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				default:
 					wire = network.WSMuxStream(conn)
 				}
+				socket := conn.NetConn()
 				var carrier net.Conn
 				if s.config.Mode == config.WSSMUX {
-					carrier = conn.NetConn()
+					socket = network.WSMuxSharedTelemetry(socket)
+					carrier = socket
 				}
 				var muxProgress *network.MuxWriteProgress
 				if s.config.HalfClose > 0 {
@@ -509,9 +511,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				var pressure func() int
 				var rtt func(time.Time) time.Duration
 				if g.localChannel.rankRTT {
-					pressure, rtt = network.WSMuxPressureWithRTT(conn.NetConn())
+					pressure, rtt = network.WSMuxPressureWithRTT(socket)
 				} else {
-					pressure = network.WSMuxPressure(conn.NetConn())
+					pressure = network.WSMuxPressure(socket)
 				}
 				queueFull := false
 				accepted := g.seat.admitFor(g.ctx, owner, func(ctx context.Context) bool {
