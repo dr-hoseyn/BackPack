@@ -301,3 +301,110 @@ func checkDrainTestRelay(t *testing.T, user net.Conn, stream *smux.Stream) {
 		t.Fatalf("relay got %q, err = %v", got, err)
 	}
 }
+
+func TestWSSMuxDrainKeepsUsableCarriersAtTheIdleFloor(t *testing.T) {
+	s, g := newDrainTestGeneration(t)
+	marked := netip.MustParseAddrPort("127.0.0.1:10001")
+	kept := netip.MustParseAddrPort("127.0.0.1:10002")
+	spare := netip.MustParseAddrPort("127.0.0.1:10003")
+	for _, peer := range []netip.AddrPort{marked, kept, spare} {
+		s.countCarrier(g, peer, 1)
+	}
+	s.applyDrain(g, map[netip.AddrPort]struct{}{marked: {}})
+
+	retire := func(peer netip.AddrPort, floor int) bool {
+		return s.retireIdleCarrier(g, pooledMuxSession{
+			owner: g.seat.client(), localIdle: true, idleFloor: floor, drainPeer: peer,
+		})
+	}
+	if !retire(spare, 1) {
+		t.Fatal("surplus usable carrier could not retire")
+	}
+	if retire(kept, 1) {
+		t.Fatal("idle retirement removed the last carrier that can admit users")
+	}
+	checkDrainCounts(t, s, g, 2, 1)
+	if !retire(marked, 1) {
+		t.Fatal("idle draining carrier could not retire")
+	}
+	checkDrainCounts(t, s, g, 1, 0)
+}
+
+func TestWSSMuxDrainReplacesIdleCarrierAtFullPoolFloor(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "already idle when demand arrives"},
+		{name: "last relay finishes while a user waits", active: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, g := newDrainTestGeneration(t)
+			g.admissionSlots = make(chan struct{}, 1)
+			g.admissionSlots <- struct{}{}
+			drained := netip.MustParseAddrPort("127.0.0.1:10001")
+			released := make(chan struct{})
+			releaseAllowed := make(chan struct{})
+			allowRelease := sync.OnceFunc(func() { close(releaseAllowed) })
+			local, remote := net.Pipe()
+			defer remote.Close()
+			cfg := smux.DefaultConfig()
+			cfg.KeepAliveDisabled = true
+			carrier, err := network.NewWatchedWSMuxSession(local, nil, cfg, smux.Client, func() {
+				<-releaseAllowed
+				g.releaseAdmissionSlot(released)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer carrier.Close()
+			defer allowRelease()
+			peer, err := smux.Server(remote, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			s.startCarrier(g, pooledMuxSession{
+				Session: carrier, owner: g.seat.client(), localIdle: true, idleFloor: 1,
+				drainPeer: drained, draining: func() bool { return g.drain.marked(drained) },
+				admissionReleased: released,
+			})
+			eventually(t, time.Second, func() bool {
+				g.localChannel.mu.Lock()
+				defer g.localChannel.mu.Unlock()
+				return len(g.localChannel.readyWaiters) == 1
+			}, "the original carrier did not become ready")
+
+			var active net.Conn
+			var activeStream *smux.Stream
+			if tt.active {
+				active = offerDrainTestUser(t, s, g, nowMillis())
+				activeStream = acceptDrainTestUser(t, peer)
+				_, _ = g.capacityRequests.take()
+			}
+			s.applyDrain(g, map[netip.AddrPort]struct{}{drained: {}})
+			created := nowMillis()
+			user := offerDrainTestUser(t, s, g, created)
+			if tt.active {
+				checkDrainTestRelay(t, active, activeStream)
+				active.Close()
+				activeStream.Close()
+			}
+			select {
+			case <-carrier.CloseChan():
+			case <-time.After(time.Second):
+				t.Fatal("idle draining carrier kept the last slot while the user was queued")
+			}
+			if _, ok := g.capacityRequests.take(); ok {
+				t.Fatal("server requested a replacement before the draining carrier released its slot")
+			}
+			allowRelease()
+			waitDrainCapacity(t, g, created)
+			if len(g.admissionSlots) != 0 || !g.localChannel.hasPending() {
+				t.Fatal("replacement request did not preserve the queued user after closing the carrier")
+			}
+			_, replacement := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10002"), nil)
+			checkDrainTestRelay(t, user, acceptDrainTestUser(t, replacement))
+		})
+	}
+}

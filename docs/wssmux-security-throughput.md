@@ -316,7 +316,8 @@ into one dial when a route becomes eligible within the pairing window.
 
 Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived
-stream. The negotiated pool floor, open streams and queued users are preserved.
+stream. Routine idle retirement preserves the negotiated pool floor, open
+streams and queued users.
 With a peer that does not acknowledge this behavior, retirement follows the
 previous whole-tunnel activity rule.
 
@@ -354,10 +355,15 @@ path of a local operator-controlled file. List the established data-carrier
 peer addresses, including their source ports, one per line, as observed by the
 server. The WSS Mux debug log lists these peers when this setting is enabled.
 Write replacements atomically. The scheduler excludes marked carriers from new
-admissions and preserves existing streams. A draining carrier still occupies
-its physical session slot. When queued users need more capacity and the server
-has room for another session, it asks the peer to open one within the pairing
-deadline. The client's session ceiling and route retry limits still apply.
+admissions and preserves existing streams. A draining carrier occupies its
+physical slot until it closes. With negotiated idle retirement, a marked
+carrier can release its slot after the idle period even at the pool floor or
+while users are queued. If the physical limit is full and queued users need
+capacity, an idle draining carrier can yield one slot before that timer.
+When waiting users need more capacity, the server
+requests a replacement within their original pairing deadline as soon as a
+slot is available. The client's session ceiling and route retry limits still
+apply.
 Clear the file to resume normal scheduling.
 
 The opt-in `TestWSSMuxDedicatedLivePath` fixture supports

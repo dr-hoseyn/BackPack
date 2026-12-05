@@ -20,6 +20,7 @@ type wsMuxDrain struct {
 	// Counts change with sessionCounter under the transport's counterMutex.
 	liveByPeer map[netip.AddrPort]int32
 	draining   int32
+	retiring   <-chan struct{} // counted out but still holds its physical slot
 	wakeup     chan struct{}
 }
 
@@ -111,13 +112,17 @@ func (g *wsMuxGen) notifyDrainCapacity() {
 	}
 }
 
-// Read only while holding counterMutex. Draining carriers still use physical
-// slots, so extra requests based on drain policy require server headroom.
-func (g *wsMuxGen) eligibleCarriers(live int32) int32 {
-	if g.drain == nil || (g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {
-		return live
+func (g *wsMuxGen) hasAdmissionHeadroom() bool {
+	return g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots)
+}
+
+// Read only while holding counterMutex. A premature request while draining
+// at the ceiling can put the client's route into an admission cooldown.
+func (g *wsMuxGen) capacityForNewUser(live int32) (eligible int32, canRequest bool) {
+	if g.drain == nil || g.drain.draining == 0 {
+		return live, true
 	}
-	return live - g.drain.draining
+	return live - g.drain.draining, g.hasAdmissionHeadroom()
 }
 
 func (s *WsMuxTransport) reconcileDrainCapacity(g *wsMuxGen) {
@@ -137,14 +142,19 @@ func (s *WsMuxTransport) recheckDrainCapacity(g *wsMuxGen) {
 		return
 	}
 	s.counterMutex.Lock()
-	hasHeadroom := g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots)
+	hasHeadroom := g.hasAdmissionHeadroom()
 	eligible := atomic.LoadInt32(&s.sessionCounter) - g.drain.draining
+	draining := g.drain.draining
 	streams := atomic.LoadInt32(&s.streamCounter)
 	s.counterMutex.Unlock()
 	deadline := created + pairingTimeout.Milliseconds()
-	if hasHeadroom && g.ctx.Err() == nil && nowMillis() < deadline &&
-		muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+	if g.ctx.Err() != nil || nowMillis() >= deadline || !muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+		return
+	}
+	if hasHeadroom {
 		g.capacityRequests.offerOnce(deadline)
+	} else if draining > 0 {
+		g.localChannel.wakeIdleDrainingCarrier()
 	}
 }
 

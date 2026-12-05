@@ -78,13 +78,16 @@ func (l *lifecycle) countGeneration(ctx context.Context, counter *int32, delta i
 }
 
 func (l *lifecycle) retireIdleSession(generation, owner context.Context, counter *int32, floor int) bool {
+	if floor < 1 {
+		return false
+	}
 	l.counterMutex.Lock()
 	defer l.counterMutex.Unlock()
 	return l.retireIdleSessionLocked(generation, owner, counter, floor)
 }
 
 func (l *lifecycle) retireIdleSessionLocked(generation, owner context.Context, counter *int32, floor int) bool {
-	if generation.Err() != nil || owner.Err() != nil || floor < 1 || atomic.LoadInt32(counter) <= int32(floor) {
+	if generation.Err() != nil || owner.Err() != nil || floor < 0 || atomic.LoadInt32(counter) <= int32(floor) {
 		return false
 	}
 	atomic.AddInt32(counter, -1)
