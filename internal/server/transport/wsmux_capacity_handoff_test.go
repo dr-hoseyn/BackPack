@@ -138,3 +138,76 @@ func TestWSSMuxBlockedCapacityWriteEndsAtTheUsersDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestWSSMuxReplacementPreservesAnInterruptedInitialCapacityReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cancelFirst bool
+		expired     bool
+	}{
+		{name: "lost while sending"},
+		{name: "lost before sending", cancelFirst: true},
+		{name: "user already expired", cancelFirst: true, expired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+				g := s.newGen(ctx)
+				created := nowMillis()
+				if !s.forwarder(g).offer(LocalTCPConn{timeCreated: created}) {
+					t.Fatal("user was not admitted")
+				}
+				// The previous peer received this request without opening a
+				// data carrier. The next seat takes responsibility for it.
+				initial, ok := g.capacityRequests.take()
+				if !ok || initial != created+pairingTimeout.Milliseconds() {
+					t.Fatal("missing initial capacity request")
+				}
+				if tc.expired {
+					time.Sleep(pairingTimeout + time.Millisecond)
+				}
+				owner, cancelOwner := context.WithCancel(ctx)
+				defer cancelOwner()
+				peer, wire := net.Pipe()
+				defer peer.Close()
+				loop := s.control(g, owner, func() {})
+				loop.link = controlwire.Net(wire)
+				loop.initialCapacityDeadline = initial
+				if tc.cancelFirst {
+					cancelOwner()
+					peer.Close()
+				}
+				done := make(chan struct{})
+				go func() { defer close(done); loop.run() }()
+				synctest.Wait()
+				if !tc.cancelFirst {
+					cancelOwner()
+					peer.Close()
+				}
+				<-done
+
+				got, pending := g.capacityRequests.take()
+				if tc.expired {
+					if pending {
+						t.Fatal("expired demand was restored to the queue")
+					}
+					return
+				}
+				if !pending || got != initial {
+					t.Fatalf("restored deadline = %d, present = %t, want %d", got, pending, initial)
+				}
+				g.capacityRequests.offer(got)
+				replacementPeer, replacementWire := net.Pipe()
+				defer replacementPeer.Close()
+				replacement := s.control(g, ctx, func() {})
+				replacement.link = controlwire.Net(replacementWire)
+				go replacement.run()
+				if signal := readSignal(t, replacementPeer, time.Second); signal != utils.SG_Chan {
+					t.Fatalf("replacement received signal %d, want SG_Chan", signal)
+				}
+			})
+		})
+	}
+}

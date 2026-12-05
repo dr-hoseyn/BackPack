@@ -99,6 +99,9 @@ func (g *wsMuxGen) releaseAdmissionSlot(released chan struct{}) {
 	if released != nil {
 		close(released)
 	}
+	if g.capacityRequests != nil {
+		g.capacityRequests.notify()
+	}
 	g.notifyDrainCapacity()
 }
 
