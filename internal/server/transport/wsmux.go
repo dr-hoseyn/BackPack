@@ -799,7 +799,9 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 				(g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {
 				return false
 			}
-			g.capacityRequests.offerOnce(deadline)
+			// The pairing timer sends this hint once per stalled user.
+			// Separate users can share the same millisecond deadline.
+			g.capacityRequests.offer(deadline)
 			return true
 		}
 	}

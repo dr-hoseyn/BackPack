@@ -360,24 +360,7 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 			}
 
 			address := netip.MustParseAddrPort("127.0.0.1:10001")
-			g.admissionSlots <- struct{}{}
-			local, unread := net.Pipe()
-			defer unread.Close()
-			wire := &muxWriteObserved{Conn: local, started: make(chan struct{})}
-			cfg := smux.DefaultConfig()
-			cfg.KeepAliveDisabled = true
-			released := make(chan struct{})
-			stalled, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
-				g.releaseAdmissionSlot(released)
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stalled.Close()
-			s.startCarrier(g, pooledMuxSession{
-				Session: stalled, owner: g.seat.client(), drainPeer: address,
-				admissionReleased: released,
-			})
+			stalled, started := startStalledWSSMuxTestCarrier(t, s, g, address)
 			if tt.interactiveReserve {
 				queue := g.localChannel
 				eventually(t, time.Second, func() bool {
@@ -400,7 +383,7 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 				t.Fatal("fixture requested capacity before the stream open stalled")
 			}
 			select {
-			case <-wire.started:
+			case <-started:
 			case <-time.After(time.Second):
 				t.Fatal("the carrier did not begin opening a stream")
 			}
@@ -424,6 +407,121 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWSSMuxStalledUsersWithTheSameDeadlineRequestIndependentCapacity(t *testing.T) {
+	t.Setenv("BP_WSSMUX_DRAIN_PEERS", "")
+	t.Setenv("BP_WSSMUX_INTERACTIVE_PORT", "")
+	t.Setenv("BP_WSSMUX_TRACE_PORT", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1, MaxSessions: 6}, silentLogger())
+	g := s.newGen(s.run.context())
+	g.drain = &wsMuxDrain{liveByPeer: make(map[netip.AddrPort]int32)}
+	if !g.seat.sit(g.ctx, func() {}, func() {}, func(context.Context, func()) {}) {
+		t.Fatal("could not install the control owner")
+	}
+
+	// Two other occupied carriers contribute to the initial estimate.
+	for range 2 {
+		g.admissionSlots <- struct{}{}
+		s.countCarrier(g, netip.AddrPort{}, 1)
+	}
+	first, firstStarted := startStalledWSSMuxTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10001"))
+	second, secondStarted := startStalledWSSMuxTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10002"))
+	forward := s.forwarder(g)
+	hinted := make(chan struct{}, 2)
+	requestSlowCapacity := forward.requestSlowCapacity
+	forward.requestSlowCapacity = func(created int64) bool {
+		requested := requestSlowCapacity(created)
+		if requested {
+			hinted <- struct{}{}
+		}
+		return requested
+	}
+	created := nowMillis()
+	var users [2]net.Conn
+	for i := range users {
+		local, user := net.Pipe()
+		t.Cleanup(func() { local.Close(); user.Close() })
+		if !s.limits.acquire() || !forward.offer(LocalTCPConn{conn: local, remoteAddr: drainTestTarget, timeCreated: created}) {
+			t.Fatal("could not admit a stalled user")
+		}
+		users[i] = user
+	}
+	for _, started := range []<-chan struct{}{firstStarted, secondStarted} {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("both stream opens must reach their stalled carrier")
+		}
+	}
+
+	// Both hints must be pending before the control queue is drained.
+	for range users {
+		select {
+		case <-hinted:
+		case <-time.After(time.Second):
+			t.Fatal("a stalled open did not request capacity")
+		}
+	}
+	for user := range users {
+		deadline, ok := g.capacityRequests.take()
+		if !ok || deadline != created+pairingTimeout.Milliseconds() {
+			t.Fatalf("capacity request %d = %d, present = %t", user+1, deadline, ok)
+		}
+	}
+	if _, ok := g.capacityRequests.take(); ok {
+		t.Fatal("the fixture generated more than two capacity requests")
+	}
+	select {
+	case <-hinted:
+		t.Fatal("a stalled open requested replacement twice")
+	case <-time.After(slowMuxOpenDelay + 50*time.Millisecond):
+	}
+	if first.IsClosed() || second.IsClosed() {
+		t.Fatal("requesting replacements closed a stalled carrier")
+	}
+
+	_, firstSpare := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), nil)
+	_, secondSpare := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10004"), nil)
+	const reply = "replacement"
+	for _, spare := range []*smux.Session{firstSpare, secondSpare} {
+		stream := acceptDrainTestUser(t, spare)
+		if _, err := stream.Write([]byte(reply)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, user := range users {
+		user.SetReadDeadline(time.Now().Add(time.Second))
+		got := make([]byte, len(reply))
+		if _, err := io.ReadFull(user, got); err != nil || string(got) != reply {
+			t.Fatalf("replacement relay got %q, err = %v", got, err)
+		}
+	}
+}
+
+func startStalledWSSMuxTestCarrier(t *testing.T, s *WsMuxTransport, g *wsMuxGen, addr netip.AddrPort) (*smux.Session, <-chan struct{}) {
+	t.Helper()
+	g.admissionSlots <- struct{}{}
+	local, unread := net.Pipe()
+	t.Cleanup(func() { unread.Close() })
+	wire := &muxWriteObserved{Conn: local, started: make(chan struct{})}
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	released := make(chan struct{})
+	session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+		g.releaseAdmissionSlot(released)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	s.startCarrier(g, pooledMuxSession{
+		Session: session, owner: g.seat.client(), drainPeer: addr,
+		admissionReleased: released,
+	})
+	return session, wire.started
 }
 
 func offerStalledWSSMuxTestDatagram(t *testing.T, s *WsMuxTransport, g *wsMuxGen, created int64) func(*smux.Session) {
