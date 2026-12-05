@@ -101,8 +101,7 @@ func startProxyAwareBackend(t *testing.T) (*echoBackend, <-chan proxyHeader) {
 // transport that supports it and checks that the forwarded connection both
 // survives and delivers a valid header naming the real client.
 func TestProxyProtocolOverEveryTransport(t *testing.T) {
-	// Exactly the transports supportsProxyProtocol() allows.
-	for _, transport := range []string{"tcp", "tcpmux", "kcp", "wsmux", "stealth"} {
+	for _, transport := range []string{"tcp", "tcpmux", "kcp", "wsmux", "wssmux", "stealth"} {
 		t.Run(transport, func(t *testing.T) {
 			backend, headers := startProxyAwareBackend(t)
 			tun := startTunnel(t, transport, backend, tunnelOptions{ProxyProtocol: true})
