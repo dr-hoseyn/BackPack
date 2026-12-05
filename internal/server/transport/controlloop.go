@@ -51,6 +51,9 @@ type controlLoop struct {
 	bye *farewell
 	// carrierRepairs receives requests from this control peer's WSSMux carriers.
 	carrierRepairs <-chan struct{}
+	// deferCapacity reports a full physical pool. A nonzero deadline also
+	// queues a request that has not been taken from the timed queue.
+	deferCapacity func(deadline int64) bool
 	// initialCapacityDeadline carries live demand from a seat that had no carrier.
 	initialCapacityDeadline int64
 }
@@ -83,7 +86,8 @@ func (c controlLoop) run() {
 	signals := make(chan byte, 1)
 	go c.read(signals, done)
 
-	if deadline := c.initialCapacityDeadline; deadline > 0 && !c.sendTimedCapacity(deadline) {
+	deferCapacity := func(deadline int64) bool { return c.deferCapacity != nil && c.deferCapacity(deadline) }
+	if deadline := c.initialCapacityDeadline; deadline > 0 && !deferCapacity(deadline) && !c.sendTimedCapacity(deadline) {
 		return
 	}
 
@@ -103,7 +107,7 @@ func (c controlLoop) run() {
 		case <-c.carrierRepairs:
 			// A stalled repair write holds the writer for ordinary user demand too.
 			deadline := nowMillis() + pairingTimeout.Milliseconds()
-			if c.ctx.Err() == nil && !c.requestConnectionBefore(deadline) {
+			if c.ctx.Err() == nil && !deferCapacity(deadline) && !c.requestConnectionBefore(deadline) {
 				return
 			}
 
@@ -117,6 +121,10 @@ func (c controlLoop) run() {
 			}
 
 		case <-timedReady:
+			// Leave deadlines queued until a physical release notifies us.
+			if deferCapacity(0) {
+				continue
+			}
 			if deadline, ok := c.timedRequests.take(); ok && !c.sendTimedCapacity(deadline) {
 				return
 			}

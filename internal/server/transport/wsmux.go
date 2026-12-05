@@ -244,6 +244,15 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 		timedRequests: g.capacityRequests,
 		log:           s.logger,
 		restart:       lost,
+		deferCapacity: func(deadline int64) bool {
+			if g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots) {
+				return false
+			}
+			if deadline > 0 {
+				s.retryCapacityRequest(g, deadline)
+			}
+			return true
+		},
 		retryTimedRequest: func(deadline int64) {
 			s.retryCapacityRequest(g, deadline)
 		},

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 )
@@ -93,6 +95,76 @@ func TestWSSMuxIdleCarrierReleaseRechecksQueuedDemand(t *testing.T) {
 				}
 				if got := atomic.LoadInt32(&s.sessionCounter); got != 1 || len(g.admissionSlots) != 1 {
 					t.Fatalf("retirement left %d counted carriers and %d reserved slots, want one of each", got, len(g.admissionSlots))
+				}
+			})
+		})
+	}
+}
+
+func TestWSSMuxControlWaitsForPhysicalAdmissionHeadroom(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		initial     bool
+		repair      bool
+		allowExpiry bool
+	}{
+		{name: "queued capacity"},
+		{name: "initial replay", initial: true},
+		{name: "carrier repair", repair: true},
+		{name: "request expires before a slot opens", allowExpiry: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1, MaxSessions: 1}, silentLogger())
+				g := s.newGen(ctx)
+				g.admissionSlots <- struct{}{}
+				server, peer := net.Pipe()
+				defer peer.Close()
+				loop := s.control(g, ctx, func() {})
+				loop.link = controlwire.Net(server)
+				deadline := nowMillis() + pairingTimeout.Milliseconds()
+				switch {
+				case tt.initial:
+					loop.initialCapacityDeadline = deadline
+				case tt.repair:
+					repairs := make(chan struct{}, 1)
+					repairs <- struct{}{}
+					loop.carrierRepairs = repairs
+				default:
+					g.capacityRequests.offer(deadline)
+				}
+				signals := make(chan struct{}, 4)
+				go func() {
+					for {
+						signal, err := utils.ReceiveBinaryByte(peer)
+						if err != nil {
+							return
+						}
+						if signal == utils.SG_Chan {
+							signals <- struct{}{}
+						}
+					}
+				}()
+				done := make(chan struct{})
+				go func() { defer close(done); loop.run() }()
+				defer func() { cancel(); <-done }()
+				synctest.Wait()
+				if len(signals) != 0 {
+					t.Fatal("control requested a new carrier while every physical slot was reserved")
+				}
+				if tt.allowExpiry {
+					time.Sleep(pairingTimeout + time.Millisecond)
+				}
+				g.releaseAdmissionSlot(nil)
+				synctest.Wait()
+				want := 1
+				if tt.allowExpiry {
+					want = 0
+				}
+				if got := len(signals); got != want {
+					t.Fatalf("capacity signals after releasing a physical slot = %d, want %d", got, want)
 				}
 			})
 		})
