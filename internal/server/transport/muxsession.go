@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,7 @@ type pooledMuxSession struct {
 	rtt          func(time.Time) time.Duration
 	bulk         func() bool
 	draining     func() bool
+	drainPeer    netip.AddrPort
 	traceCarrier net.Conn
 
 	admissionReleased <-chan struct{}
@@ -133,7 +135,8 @@ type muxSession struct {
 	usage      *traffic.Usage
 	reqNewConn chan struct{}
 	// Set for bounded WSSMux carriers. The wire close releases admission.
-	admissionReleased <-chan struct{}
+	admissionReleased   <-chan struct{}
+	releaseSessionCount func()
 	// repairPendingOnLoss rechecks waiting users after a WSSMux carrier
 	// fails or a retiring carrier releases a bounded admission slot.
 	repairPendingOnLoss bool
@@ -231,7 +234,7 @@ func (m muxSession) run(session *smux.Session) {
 			if !retired {
 				// New demand can arrive while the disconnected relay workers
 				// are still cleaning up. Count the released carrier out now.
-				m.add(m.sessions, -1)
+				m.countSessionClosed()
 			}
 			if owner.Err() == nil && (repairAfterClose || m.local.hasPending()) {
 				m.requestReplacement()
@@ -242,7 +245,7 @@ func (m muxSession) run(session *smux.Session) {
 		}
 		workers.Wait()
 		if !retired && !checkQueuedDemand {
-			m.add(m.sessions, -1)
+			m.countSessionClosed()
 		}
 	}()
 	var waiter *muxQueueWaiter
@@ -489,7 +492,7 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 	m.log.Tracef("failed to handle session: %v", err)
 
 	// decrease session value
-	m.add(m.sessions, -1)
+	m.countSessionClosed()
 
 	// Back on the queue, without blocking. This runs on the session goroutine
 	// that has just failed and is about to return, so there may be no other
@@ -503,6 +506,14 @@ func (m muxSession) failed(incomingConn *LocalTCPConn, err error) {
 	if m.admissionReleased == nil {
 		m.requestReplacement()
 	}
+}
+
+func (m muxSession) countSessionClosed() {
+	if m.releaseSessionCount != nil {
+		m.releaseSessionCount()
+		return
+	}
+	m.add(m.sessions, -1)
 }
 
 func (m muxSession) waitForAdmissionRelease(owner context.Context) {

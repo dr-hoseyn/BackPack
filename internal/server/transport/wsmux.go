@@ -207,10 +207,14 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		usageMonitor:     s.usageMonitor(ctx),
 	}
 	if drainPath != "" {
-		g.drain = &wsMuxDrain{}
+		g.drain = &wsMuxDrain{
+			liveByPeer: make(map[netip.AddrPort]int32),
+			wakeup:     make(chan struct{}, 1),
+		}
 		if peers, ok := readWSMuxDrain(drainPath, s.logger); ok {
 			g.drain.store(peers)
 		}
+		go s.reconcileDrainCapacity(g)
 		go g.drain.watch(ctx, drainPath, s.logger, func(peers map[netip.AddrPort]struct{}) {
 			s.applyDrain(g, peers)
 		})
@@ -369,7 +373,6 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 						// queue entry or worker to replay demand.
 						if !queued && admissionReleased != nil {
 							onDiscard()
-							s.recheckDrainCapacity(g)
 						}
 					}()
 				}
@@ -426,12 +429,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					if s.config.Mode == config.WSSMUX {
 						admissionReleased = make(chan struct{})
 					}
-					release = func() {
-						<-slots
-						if admissionReleased != nil {
-							close(admissionReleased)
-						}
-					}
+					release = func() { g.releaseAdmissionSlot(admissionReleased) }
 					defer func() {
 						if !handedOff {
 							release()
@@ -501,9 +499,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				if s.tracePort != 0 {
 					traceCarrier = conn.NetConn()
 				}
+				var drainPeer netip.AddrPort
 				var draining func() bool
 				if g.drain != nil {
-					draining = g.drain.forPeer(conn.RemoteAddr().String())
+					drainPeer, _ = netip.ParseAddrPort(conn.RemoteAddr().String())
+					draining = func() bool { return g.drain.marked(drainPeer) }
 					s.logger.Debugf("WSSMux data carrier peer %s", conn.RemoteAddr())
 				}
 				var pressure func() int
@@ -523,6 +523,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 						rtt:          rtt,
 						bulk:         network.WSMuxRecentBulk(wire),
 						draining:     draining,
+						drainPeer:    drainPeer,
 						traceCarrier: traceCarrier,
 
 						admissionReleased: admissionReleased,
@@ -619,7 +620,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 }
 
 func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
-	if session.owner.Err() != nil || !s.countGeneration(g.ctx, &s.sessionCounter, 1) {
+	if session.owner.Err() != nil || !s.countCarrier(g, session.drainPeer, 1) {
 		session.Close()
 		return
 	}
@@ -641,15 +642,26 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 			return s.retireIdleCarrier(g, session)
 		}
 	}
-	if g.drain == nil {
-		go loop.run(session.Session)
-		return
+	if g.drain != nil {
+		loop.releaseSessionCount = func() { s.countCarrier(g, session.drainPeer, -1) }
 	}
-	untrack := g.drain.track(session)
-	go func() {
-		defer untrack()
-		loop.run(session.Session)
-	}()
+	go loop.run(session.Session)
+}
+
+func (s *WsMuxTransport) countCarrier(g *wsMuxGen, peer netip.AddrPort, delta int32) bool {
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if g.ctx.Err() != nil {
+		return false
+	}
+	atomic.AddInt32(&s.sessionCounter, delta)
+	if g.drain != nil {
+		g.drain.countCarrier(peer, delta)
+		if delta < 0 || g.drain.marked(peer) {
+			g.notifyDrainCapacity()
+		}
+	}
+	return true
 }
 
 func awaitWSMuxCarrierConfirmation(gen context.Context, session pooledMuxSession, start func()) {
@@ -685,7 +697,15 @@ func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession
 			return false
 		}
 	}
-	return s.retireIdleSession(g.ctx, session.owner, &s.sessionCounter, session.idleFloor)
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if !s.retireIdleSessionLocked(g.ctx, session.owner, &s.sessionCounter, session.idleFloor) {
+		return false
+	}
+	if g.drain != nil {
+		g.drain.countCarrier(session.drainPeer, -1)
+	}
+	return true
 }
 
 // tlsSettings describes how this listener should obtain its certificate:
@@ -781,16 +801,14 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 // control channel only becomes writable after their connection expires.
 func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	s.counterMutex.Lock()
-	defer s.counterMutex.Unlock()
 	if g.ctx.Err() != nil {
+		s.counterMutex.Unlock()
 		return
 	}
 	streams := atomic.AddInt32(&s.streamCounter, 1)
-	live := atomic.LoadInt32(&s.sessionCounter)
-	if eligible, draining := g.drainCapacity(); draining {
-		live = eligible
-	}
-	if muxNeedsCapacity(streams, live, s.config.MuxCon, s.logger) {
+	eligible := g.eligibleCarriers(atomic.LoadInt32(&s.sessionCounter))
+	s.counterMutex.Unlock()
+	if muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
 		s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
 	}
 }

@@ -7,75 +7,42 @@ import (
 	"net/netip"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
-	"github.com/xtaci/smux"
 )
 
 // wsMuxDrain keeps the scheduler's hot path independent of filesystem IO.
 // When the operator removes the file, all carriers resume normal admission.
 type wsMuxDrain struct {
-	peers    atomic.Pointer[map[netip.AddrPort]struct{}]
-	mu       sync.Mutex
-	carriers map[*smux.Session]wsMuxDrainCarrier
+	peers atomic.Pointer[map[netip.AddrPort]struct{}]
+	// Counts change with sessionCounter under the transport's counterMutex.
+	liveByPeer map[netip.AddrPort]int32
+	draining   int32
+	wakeup     chan struct{}
 }
 
-type wsMuxDrainCarrier struct {
-	owner  context.Context
-	marked func() bool
+func (d *wsMuxDrain) marked(peer netip.AddrPort) bool {
+	peers := d.peers.Load()
+	if peers == nil {
+		return false
+	}
+	_, marked := (*peers)[peer]
+	return marked
 }
 
-// track covers a carrier's worker lifetime, including when it is off the ready
-// list opening a stream or using all of its stream slots.
-func (d *wsMuxDrain) track(carrier pooledMuxSession) func() {
-	d.mu.Lock()
-	if d.carriers == nil {
-		d.carriers = make(map[*smux.Session]wsMuxDrainCarrier)
+func (d *wsMuxDrain) countCarrier(peer netip.AddrPort, delta int32) {
+	if !peer.IsValid() {
+		return
 	}
-	session := carrier.Session
-	d.carriers[session] = wsMuxDrainCarrier{owner: carrier.owner, marked: carrier.draining}
-	d.mu.Unlock()
-	return func() {
-		d.mu.Lock()
-		delete(d.carriers, session)
-		d.mu.Unlock()
+	if live := d.liveByPeer[peer] + delta; live != 0 {
+		d.liveByPeer[peer] = live
+	} else {
+		delete(d.liveByPeer, peer)
 	}
-}
-
-func (d *wsMuxDrain) capacity() (eligible int32, draining bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if peers := d.peers.Load(); peers == nil || len(*peers) == 0 {
-		return 0, false
-	}
-	for session, carrier := range d.carriers {
-		if session.IsClosed() || carrier.owner.Err() != nil {
-			continue
-		}
-		if carrier.marked != nil && carrier.marked() {
-			draining = true
-		} else {
-			eligible++
-		}
-	}
-	return eligible, draining
-}
-
-func (d *wsMuxDrain) forPeer(remote string) func() bool {
-	peer, err := netip.ParseAddrPort(remote)
-	if err != nil {
-		return nil
-	}
-	return func() bool {
-		peers := d.peers.Load()
-		if peers == nil {
-			return false
-		}
-		_, marked := (*peers)[peer]
-		return marked
+	if d.marked(peer) {
+		d.draining += delta
 	}
 }
 
@@ -102,38 +69,82 @@ func (d *wsMuxDrain) watch(ctx context.Context, path string, log *logrus.Logger,
 	}
 }
 
-// A nil map means the marker is absent. Apply the result under the same queue
-// lock as pop so the change has a defined order relative to assignments.
+// A nil map means the marker is absent. The queue lock orders the policy
+// change against assignments, and counterMutex orders it against live counts.
 func (d *wsMuxDrain) store(peers map[netip.AddrPort]struct{}) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.draining = 0
+	for peer := range peers {
+		d.draining += d.liveByPeer[peer]
+	}
 	if peers == nil {
 		d.peers.Store(nil)
-		return
+	} else {
+		d.peers.Store(&peers)
 	}
-	d.peers.Store(&peers)
 }
 
 func (s *WsMuxTransport) applyDrain(g *wsMuxGen, peers map[netip.AddrPort]struct{}) {
-	g.localChannel.applyDrain(func() { g.drain.store(peers) })
-	s.recheckDrainCapacity(g)
+	g.localChannel.applyDrain(func() {
+		s.counterMutex.Lock()
+		defer s.counterMutex.Unlock()
+		g.drain.store(peers)
+	})
+	g.notifyDrainCapacity()
 }
 
-// Keep serving streams on drained carriers within the physical ceiling.
-// Only extra requests caused by the drain policy require a free local slot.
-func (g *wsMuxGen) drainCapacity() (eligible int32, draining bool) {
-	if g.drain == nil || (g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {
-		return 0, false
+// Closing can happen under the seat lock or before a worker even starts.
+// Neither the wire close nor the caller should wait for a queue reconciliation.
+func (g *wsMuxGen) releaseAdmissionSlot(released chan struct{}) {
+	<-g.admissionSlots
+	if released != nil {
+		close(released)
 	}
-	return g.drain.capacity()
+	g.notifyDrainCapacity()
+}
+
+func (g *wsMuxGen) notifyDrainCapacity() {
+	if g.drain != nil {
+		select {
+		case g.drain.wakeup <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Read only while holding counterMutex. Draining carriers still use physical
+// slots, so extra requests based on drain policy require server headroom.
+func (g *wsMuxGen) eligibleCarriers(live int32) int32 {
+	if g.drain == nil || (g.admissionSlots != nil && len(g.admissionSlots) == cap(g.admissionSlots)) {
+		return live
+	}
+	return live - g.drain.draining
+}
+
+func (s *WsMuxTransport) reconcileDrainCapacity(g *wsMuxGen) {
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-g.drain.wakeup:
+			s.recheckDrainCapacity(g)
+		}
+	}
 }
 
 func (s *WsMuxTransport) recheckDrainCapacity(g *wsMuxGen) {
-	if eligible, draining := g.drainCapacity(); draining {
-		created := g.localChannel.latestQueuedAdmission()
-		if created != 0 && muxNeedsCapacity(atomic.LoadInt32(&s.streamCounter), eligible, s.config.MuxCon, s.logger) {
-			s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
-		}
+	created := g.localChannel.latestQueuedAdmission()
+	if created == 0 {
+		return
+	}
+	s.counterMutex.Lock()
+	hasHeadroom := g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots)
+	eligible := atomic.LoadInt32(&s.sessionCounter) - g.drain.draining
+	streams := atomic.LoadInt32(&s.streamCounter)
+	s.counterMutex.Unlock()
+	deadline := created + pairingTimeout.Milliseconds()
+	if hasHeadroom && g.ctx.Err() == nil && nowMillis() < deadline &&
+		muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+		g.capacityRequests.offerOnce(deadline)
 	}
 }
 

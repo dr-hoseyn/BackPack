@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,20 +47,9 @@ func TestWSSMuxDrainRechecksExistingDemand(t *testing.T) {
 	first := netip.MustParseAddrPort("127.0.0.1:10001")
 	second := netip.MustParseAddrPort("127.0.0.1:10002")
 
-	// Track two live carriers between admissions, when neither has a ready
-	// waiter to take the queued user.
+	// Model two live carriers between admissions with no ready waiter.
 	for _, address := range []netip.AddrPort{first, second} {
-		local, peer := net.Pipe()
-		t.Cleanup(func() { peer.Close(); local.Close() })
-		carrier, err := smux.Client(local, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { carrier.Close() })
-		t.Cleanup(g.drain.track(pooledMuxSession{
-			Session: carrier, owner: g.seat.client(), draining: g.drain.forPeer(address.String()),
-		}))
-		s.countGeneration(g.ctx, &s.sessionCounter, 1)
+		s.countCarrier(g, address, 1)
 		g.admissionSlots <- struct{}{}
 	}
 	created := nowMillis()
@@ -67,8 +58,88 @@ func TestWSSMuxDrainRechecksExistingDemand(t *testing.T) {
 		t.Fatal("ordinary capacity accounting requested another carrier")
 	}
 	s.applyDrain(g, map[netip.AddrPort]struct{}{first: {}, second: {}})
-	if got, ok := g.capacityRequests.take(); !ok || got != created+pairingTimeout.Milliseconds() {
-		t.Fatalf("drain update capacity deadline = %d, present = %t, want the original deadline", got, ok)
+	waitDrainCapacity(t, g, created)
+}
+
+func TestWSSMuxDrainRechecksSlotReleasedBeforeCarrierStarts(t *testing.T) {
+	s, g := newDrainTestGeneration(t)
+	first := netip.MustParseAddrPort("127.0.0.1:10001")
+	second := netip.MustParseAddrPort("127.0.0.1:10002")
+	startDrainTestCarrier(t, s, g, first, nil)
+	startDrainTestCarrier(t, s, g, second, nil)
+	// Reserve the last slot for a carrier that fails before its worker starts.
+	g.admissionSlots <- struct{}{}
+	released := make(chan struct{})
+	s.applyDrain(g, map[netip.AddrPort]struct{}{first: {}, second: {}})
+	created := nowMillis()
+	offerDrainTestUser(t, s, g, created)
+	if _, ok := g.capacityRequests.take(); ok {
+		t.Fatal("capacity request preceded physical slot release")
+	}
+
+	g.releaseAdmissionSlot(released)
+	<-released
+	waitDrainCapacity(t, g, created)
+}
+
+func TestWSSMuxDrainCountsFailuresAndRetirementUnderPolicyChanges(t *testing.T) {
+	s, g := newDrainTestGeneration(t)
+	const closing = 256
+	marked := make(map[netip.AddrPort]struct{}, closing)
+	for i := range closing {
+		address := netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(i+10000))
+		marked[address] = struct{}{}
+		s.countCarrier(g, address, 1)
+	}
+	survivor := netip.MustParseAddrPort("127.0.0.1:9000")
+	s.countCarrier(g, survivor, 1)
+	s.applyDrain(g, marked)
+
+	var done sync.WaitGroup
+	for address := range marked {
+		done.Go(func() { s.countCarrier(g, address, -1) })
+	}
+	s.applyDrain(g, nil)
+	s.applyDrain(g, marked)
+	done.Wait()
+	checkDrainCounts(t, s, g, 1, 0)
+
+	retiring := netip.MustParseAddrPort("127.0.0.1:9001")
+	s.countCarrier(g, retiring, 1)
+	s.applyDrain(g, map[netip.AddrPort]struct{}{retiring: {}})
+	checkDrainCounts(t, s, g, 2, 1)
+	if !s.retireIdleCarrier(g, pooledMuxSession{
+		owner: g.seat.client(), localIdle: true, idleFloor: 1, drainPeer: retiring,
+	}) {
+		t.Fatal("could not retire the idle carrier")
+	}
+	checkDrainCounts(t, s, g, 1, 0)
+}
+
+func checkDrainCounts(t *testing.T, s *WsMuxTransport, g *wsMuxGen, live, draining int32) {
+	t.Helper()
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if sessions := atomic.LoadInt32(&s.sessionCounter); sessions != live || g.drain.draining != draining {
+		t.Fatalf("session count = %d, draining = %d, want %d and %d", sessions, g.drain.draining, live, draining)
+	}
+}
+
+func waitDrainCapacity(t *testing.T, g *wsMuxGen, created int64) {
+	t.Helper()
+	timeout := time.After(time.Second)
+	for {
+		select {
+		case <-g.capacityRequests.wakeups():
+			if got, ok := g.capacityRequests.take(); ok {
+				if want := created + pairingTimeout.Milliseconds(); got != want {
+					t.Fatalf("capacity deadline = %d, want %d", got, want)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("no capacity request for the queued user")
+		}
 	}
 }
 
@@ -121,6 +192,15 @@ func TestWSSMuxDrainAndCarrierLossPreserveQueuedDemand(t *testing.T) {
 	stream := acceptDrainTestUser(t, replacement)
 	checkDrainTestRelay(t, user, stream)
 	checkDrainTestRelay(t, existing, existingStream)
+	checkDrainCounts(t, s, g, 3, 2)
+	if streams := atomic.LoadInt32(&s.streamCounter); streams != 2 {
+		t.Fatalf("stream count = %d, want the two relayed users", streams)
+	}
+	user.Close()
+	existing.Close()
+	eventually(t, time.Second, func() bool {
+		return atomic.LoadInt32(&s.streamCounter) == 0
+	}, "relayed users did not release their stream counts")
 }
 
 func newDrainTestGeneration(t *testing.T) (*WsMuxTransport, *wsMuxGen) {
@@ -132,7 +212,11 @@ func newDrainTestGeneration(t *testing.T) (*WsMuxTransport, *wsMuxGen) {
 	t.Cleanup(cancel)
 	s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 8, MaxSessions: 3}, silentLogger())
 	g := s.newGen(s.run.context())
-	g.drain = &wsMuxDrain{}
+	g.drain = &wsMuxDrain{
+		liveByPeer: make(map[netip.AddrPort]int32),
+		wakeup:     make(chan struct{}, 1),
+	}
+	go s.reconcileDrainCapacity(g)
 	if !g.seat.sit(g.ctx, func() {}, func() {
 		g.carrierRepairs = make(chan struct{}, 1)
 	}, func(context.Context, func()) {}) {
@@ -159,8 +243,7 @@ func startDrainTestCarrier(t *testing.T, s *WsMuxTransport, g *wsMuxGen, address
 			case <-g.ctx.Done():
 			}
 		}
-		<-g.admissionSlots
-		close(released)
+		g.releaseAdmissionSlot(released)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +256,7 @@ func startDrainTestCarrier(t *testing.T, s *WsMuxTransport, g *wsMuxGen, address
 	t.Cleanup(func() { peer.Close() })
 	s.startCarrier(g, pooledMuxSession{
 		Session: carrier, owner: g.seat.client(), admissionReleased: released,
-		draining: g.drain.forPeer(address.String()),
+		draining: func() bool { return g.drain.marked(address) }, drainPeer: address,
 	})
 	return carrier, peer
 }

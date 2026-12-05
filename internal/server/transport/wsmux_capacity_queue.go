@@ -2,6 +2,7 @@ package transport
 
 import (
 	"container/heap"
+	"slices"
 	"sync"
 )
 
@@ -30,6 +31,19 @@ func (q *wssMuxCapacityQueue) wakeups() <-chan struct{} {
 func (q *wssMuxCapacityQueue) offer(deadline int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.push(deadline)
+}
+
+// Drain updates and physical slot releases can wake the same waiting user.
+func (q *wssMuxCapacityQueue) offerOnce(deadline int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !slices.Contains(q.deadlines, deadline) {
+		q.push(deadline)
+	}
+}
+
+func (q *wssMuxCapacityQueue) push(deadline int64) {
 	if len(q.deadlines) < cap(q.deadlines) {
 		heap.Push(&q.deadlines, deadline)
 	} else if deadline > q.deadlines[0] {
