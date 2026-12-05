@@ -54,7 +54,7 @@ func WSMuxPressureWithWriter(sample func() int, progress *MuxWriteProgress) func
 		if sample != nil {
 			pressure = sample()
 		}
-		if progress.writeStalled() {
+		if progress.WriteStalled() {
 			// A stalled write is worse than any TCP pressure bucket.
 			return max(pressure, 128)
 		}

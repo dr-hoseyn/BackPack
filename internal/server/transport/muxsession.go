@@ -258,6 +258,9 @@ func (m muxSession) run(session *smux.Session) {
 		if m.relayFrame > 0 {
 			bulkStreams = &waiter.bulkStreams
 		}
+		if m.muxProgress != nil {
+			waiter.writerStalled = m.muxProgress.WriteStalled
+		}
 		defer m.local.leave(waiter)
 	}
 

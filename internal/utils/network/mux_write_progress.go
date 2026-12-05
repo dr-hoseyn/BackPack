@@ -34,7 +34,8 @@ func (m *MuxWriteProgress) finishWrite() {
 	}
 }
 
-func (m *MuxWriteProgress) writeStalled() bool {
+// WriteStalled reports a physical write that has been in flight for at least 100 ms.
+func (m *MuxWriteProgress) WriteStalled() bool {
 	since := m.writeSince.Load()
 	return since != 0 && time.Since(muxWriteEpoch)-time.Duration(since-1) >= muxWriteStallDelay
 }

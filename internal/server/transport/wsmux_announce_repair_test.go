@@ -119,6 +119,69 @@ type wssMuxHeldWriter struct {
 	resume  <-chan struct{}
 }
 
+func TestWSSMuxRechecksWriterBeforeTakingSelectedUser(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		interactive  bool
+		reserveSpare bool
+		stallSpare   bool
+		wantSpare    bool
+	}{
+		{name: "healthy sibling", wantSpare: true},
+		{name: "both writers stalled", stallSpare: true},
+		{name: "ordinary request preserves reserve", reserveSpare: true},
+		{name: "interactive request falls back to ordinary carrier", interactive: true, wantSpare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			selectedStalled := false
+			selected := wsMuxWaiter(0, func() int {
+				if selectedStalled {
+					return 128
+				}
+				return 0
+			})
+			selected.writerStalled = func() bool { return selectedStalled }
+			spare := wsMuxWaiter(0, func() int {
+				if tc.stallSpare {
+					return 128
+				}
+				return 0
+			})
+			spare.writerStalled = func() bool { return tc.stallSpare }
+			const interactivePort = 9001
+			port := 9002
+			if tc.interactive || tc.reserveSpare {
+				q.interactive = &muxInteractiveQueue{port: interactivePort}
+				if tc.reserveSpare {
+					q.interactive.setReserved(spare)
+				} else {
+					port = interactivePort
+					q.interactive.setReserved(selected)
+				}
+			}
+			q.wait(selected)
+			q.wait(spare)
+			local := LocalTCPConn{conn: wsMuxEntryConn{port: port}, timeCreated: nowMillis()}
+			if !q.push(local, nil) || q.selected != selected {
+				t.Fatal("first worker did not win the initial ranking")
+			}
+			<-selected.ready
+			selectedStalled = true
+			got, ok := q.popFor(selected)
+			if tc.wantSpare {
+				if ok || q.selected != spare || selected.readySince == 0 {
+					t.Fatal("expected to move the pending user to the healthy sibling")
+				}
+				got, ok = q.popFor(spare)
+			}
+			if !ok || got.conn != local.conn || got.timeCreated != local.timeCreated || q.depth() != 0 {
+				t.Fatal("queued user was not delivered exactly once with its original timestamp")
+			}
+		})
+	}
+}
+
 func (c *wssMuxHeldWriter) Write(p []byte) (int, error) {
 	if c.stall.CompareAndSwap(true, false) {
 		close(c.blocked)
