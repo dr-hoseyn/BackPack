@@ -1,7 +1,11 @@
 package utils
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -32,4 +36,76 @@ func BenchmarkBinaryTargetAnnouncement(b *testing.B) {
 			}
 		}
 	})
+}
+
+type binaryStringSource struct {
+	net.Conn
+	reader bytes.Reader
+	chunk  int
+}
+
+func (c *binaryStringSource) Read(p []byte) (int, error) {
+	if c.chunk > 0 && len(p) > c.chunk {
+		p = p[:c.chunk]
+	}
+	return c.reader.Read(p)
+}
+
+func BenchmarkReceiveBinaryTarget(b *testing.B) {
+	const target = "127.0.0.1:8081"
+	frame, err := EncodeBinaryString(target)
+	if err != nil {
+		b.Fatal(err)
+	}
+	source := &binaryStringSource{}
+	b.ReportAllocs()
+	for b.Loop() {
+		source.reader.Reset(frame.data)
+		if got, err := ReceiveBinaryString(source); err != nil || got != target {
+			b.Fatalf("target = %q, error %v", got, err)
+		}
+	}
+}
+
+func TestReceiveBinaryStringKeepsFollowingBytesAndEarlierTargets(t *testing.T) {
+	source := &binaryStringSource{chunk: 7}
+	frame, err := EncodeBinaryString("previous-target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.reader.Reset(frame.data)
+	previous, err := ReceiveBinaryString(source)
+	if err != nil || previous != "previous-target" {
+		t.Fatalf("first target = %q, error %v", previous, err)
+	}
+	for _, size := range []int{0, 256, 257, 65535} {
+		target := strings.Repeat("x", size)
+		frame, err := EncodeBinaryString(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const tail = "application data"
+		source.reader.Reset(append(frame.data, tail...))
+		got, err := ReceiveBinaryString(source)
+		if err != nil || got != target {
+			t.Fatalf("received %d/%d target bytes, error %v", len(got), size, err)
+		}
+		following, err := io.ReadAll(source)
+		if err != nil || string(following) != tail {
+			t.Fatalf("following bytes = %q, error %v", following, err)
+		}
+		if previous != "previous-target" {
+			t.Fatalf("an earlier decoded target was overwritten: %q", previous)
+		}
+	}
+}
+
+func TestReceiveBinaryStringReportsATruncatedTarget(t *testing.T) {
+	source := &binaryStringSource{}
+	for _, input := range [][]byte{{0}, {0, 4, 'x'}} {
+		source.reader.Reset(input)
+		if got, err := ReceiveBinaryString(source); got != "" || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("truncated target = %q, error %v", got, err)
+		}
+	}
 }

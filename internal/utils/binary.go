@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -52,42 +53,34 @@ func SendBinaryString(conn interface{}, message string) error {
 	return frame.Send(c)
 }
 
+const binaryStringBufferSize = 256
+
+var binaryStringBuffers = sync.Pool{
+	New: func() any { return new([binaryStringBufferSize]byte) },
+}
+
 func ReceiveBinaryString(conn interface{}) (string, error) {
-	// Header size
-	const headerSize = 2
-
-	// Create a buffer to read the first 2 bytes (the length of the message)
-	lenBuf := make([]byte, headerSize)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		// Read exactly 2 bytes for the message length
-		if _, err := io.ReadFull(c, lenBuf); err != nil {
-			return "", fmt.Errorf("failed to read message length from net.Conn: %w", err)
-		}
-
-	default:
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return "", fmt.Errorf("unsupported connection type: %T", conn)
 	}
 
-	// Decode the length of the message from the 2-byte buffer
-	messageLength := binary.BigEndian.Uint16(lenBuf[:2])
-
-	// Create a buffer of the appropriate size to hold the message
-	messageBuf := make([]byte, messageLength)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		if _, err := io.ReadFull(c, messageBuf); err != nil {
-			return "", fmt.Errorf("failed to read message from net.Conn: %w", err)
-		}
-
-	default:
-		return "", fmt.Errorf("unsupported connection type: %T", conn)
+	scratch := binaryStringBuffers.Get().(*[binaryStringBufferSize]byte)
+	defer binaryStringBuffers.Put(scratch)
+	if _, err := io.ReadFull(c, scratch[:2]); err != nil {
+		return "", fmt.Errorf("failed to read message length from net.Conn: %w", err)
+	}
+	size := int(binary.BigEndian.Uint16(scratch[:2]))
+	buf := scratch[:]
+	if size > len(buf) {
+		buf = make([]byte, size)
 	}
 
-	// Convert the message buffer to a string and return it
-	return string(messageBuf), nil
+	if _, err := io.ReadFull(c, buf[:size]); err != nil {
+		return "", fmt.Errorf("failed to read message from net.Conn: %w", err)
+	}
+	// Copy the result before the next reader can borrow the buffer.
+	return string(buf[:size]), nil
 }
 
 func SendBinaryTransportString(conn interface{}, message string, transport byte) error {
