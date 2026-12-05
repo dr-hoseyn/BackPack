@@ -1067,11 +1067,14 @@ func TestWSSMuxChecksNewCarriersWhenTheRankedChoiceIsBusy(t *testing.T) {
 
 func TestWSSMuxRechecksAChoiceThatGainsBulkDuringRanking(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		hasSpare bool
+		name       string
+		hasSpare   bool
+		recentBulk bool
 	}{
-		{name: "ready spare", hasSpare: true},
-		{name: "sole carrier"},
+		{name: "active bulk stream with a ready spare", hasSpare: true},
+		{name: "active bulk stream on a sole carrier"},
+		{name: "recent bulk on the wire with a ready spare", hasSpare: true, recentBulk: true},
+		{name: "recent bulk on the wire on a sole carrier", recentBulk: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1079,20 +1082,32 @@ func TestWSSMuxRechecksAChoiceThatGainsBulkDuringRanking(t *testing.T) {
 				defer cancel()
 				q := newBalancedMuxLocalQueue(2)
 				q.nextRank = make(chan struct{}, 1)
-				q.rankRTT = true
+				q.rankRTT = !tt.recentBulk
 				go q.rankReadyCarriers(ctx)
 
 				started, resume := make(chan struct{}), make(chan struct{})
 				finish := sync.OnceFunc(func() { close(resume) })
 				defer finish()
 				var samples atomic.Int32
+				var recentBulk atomic.Bool
 				first, spare := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
-				first.rtt = func(time.Time) time.Duration {
+				pauseFirstSample := func() {
 					if samples.Add(1) == 1 {
 						close(started)
 						<-resume
 					}
-					return 10 * time.Millisecond
+				}
+				if tt.recentBulk {
+					first.bulk = func() bool {
+						measured := recentBulk.Load()
+						pauseFirstSample()
+						return measured
+					}
+				} else {
+					first.rtt = func(time.Time) time.Duration {
+						pauseFirstSample()
+						return 10 * time.Millisecond
+					}
 				}
 				q.wait(first)
 				if tt.hasSpare {
@@ -1102,7 +1117,11 @@ func TestWSSMuxRechecksAChoiceThatGainsBulkDuringRanking(t *testing.T) {
 					t.Fatal("could not queue user")
 				}
 				<-started
-				first.bulkStreams.Store(1)
+				if tt.recentBulk {
+					recentBulk.Store(true)
+				} else {
+					first.bulkStreams.Store(1)
+				}
 				finish()
 				synctest.Wait()
 
@@ -1111,8 +1130,12 @@ func TestWSSMuxRechecksAChoiceThatGainsBulkDuringRanking(t *testing.T) {
 					want = spare
 				}
 				takeScheduledWSMux(t, q, want, 1)
-				if got := samples.Load(); got != 1 {
-					t.Fatalf("the newly busy carrier was sampled for RTT %d times, want one", got)
+				wantSamples := int32(1)
+				if tt.hasSpare && tt.recentBulk {
+					wantSamples = 3 // original observation, revalidation, and one fresh rank
+				}
+				if got := samples.Load(); got != wantSamples {
+					t.Fatalf("the newly busy carrier was sampled %d times, want %d", got, wantSamples)
 				}
 			})
 		})

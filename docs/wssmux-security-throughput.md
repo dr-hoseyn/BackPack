@@ -344,7 +344,8 @@ recent bulk activity and fewer active bulk streams. A relay counts as one
 bulk stream after carrying 256 KiB in either direction. The count expires
 one second after the last such block or when the relay ends. The scheduler
 can make one additional ranking pass if another carrier becomes ready
-while the choice is busy, or if the choice gains bulk load during ranking.
+while the choice is busy, or if the choice gains recent bulk activity
+or active bulk streams during ranking.
 A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP
