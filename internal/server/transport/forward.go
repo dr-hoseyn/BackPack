@@ -316,6 +316,10 @@ func muxRequest(streams, sessions *int32, muxCon int, reqNewConn chan struct{}, 
 func recordMuxDemand(streams, sessions *int32, muxCon int, log *logrus.Logger) bool {
 	n := atomic.AddInt32(streams, 1)
 	live := atomic.LoadInt32(sessions)
+	return muxNeedsCapacity(n, live, muxCon, log)
+}
+
+func muxNeedsCapacity(n, live int32, muxCon int, log *logrus.Logger) bool {
 	capacity := int64(live) * int64(max(muxCon, 1))
 	reserve := max(capacity/4, int64(max(muxCon, 1)))
 	if int64(n) < capacity-reserve {

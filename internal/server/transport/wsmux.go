@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -176,7 +177,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		queue.traceCarriers = make(map[*muxQueueWaiter]struct{})
 	}
 	queue.retrySlowOpen = s.config.Mode == config.WSSMUX
-	var drain *wsMuxDrain
+	var drainPath string
 	var capacityRequests *wssMuxCapacityQueue
 	if s.config.Mode == config.WSSMUX {
 		capacityRequests = newWSSMuxCapacityQueue(s.config.ChannelSize)
@@ -190,13 +191,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		}
 		queue.nextRank = make(chan struct{}, 1)
 		go queue.rankReadyCarriers(ctx)
-		if path := os.Getenv("BP_WSSMUX_DRAIN_PEERS"); path != "" {
-			drain = &wsMuxDrain{}
-			if peers, ok := readWSMuxDrain(path, s.logger); ok {
-				drain.store(peers)
-			}
-			go drain.watch(ctx, path, s.logger, queue)
-		}
+		drainPath = os.Getenv("BP_WSSMUX_DRAIN_PEERS")
 	}
 	var slots chan struct{}
 	if s.config.Mode == config.WSSMUX && s.config.MaxSessions > 0 {
@@ -207,10 +202,18 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 		ctx:              ctx,
 		tunnelChannel:    make(chan pooledMuxSession, s.config.ChannelSize),
 		localChannel:     queue,
-		drain:            drain,
 		reqNewConnChan:   make(chan struct{}, s.config.ChannelSize),
 		capacityRequests: capacityRequests,
 		usageMonitor:     s.usageMonitor(ctx),
+	}
+	if drainPath != "" {
+		g.drain = &wsMuxDrain{}
+		if peers, ok := readWSMuxDrain(drainPath, s.logger); ok {
+			g.drain.store(peers)
+		}
+		go g.drain.watch(ctx, drainPath, s.logger, func(peers map[netip.AddrPort]struct{}) {
+			s.applyDrain(g, peers)
+		})
 	}
 	if s.config.Mode == config.WSSMUX {
 		g.confirmSlots = make(chan struct{}, max(s.config.ChannelSize, 1))
@@ -366,6 +369,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 						// queue entry or worker to replay demand.
 						if !queued && admissionReleased != nil {
 							onDiscard()
+							s.recheckDrainCapacity(g)
 						}
 					}()
 				}
@@ -637,7 +641,15 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 			return s.retireIdleCarrier(g, session)
 		}
 	}
-	go loop.run(session.Session)
+	if g.drain == nil {
+		go loop.run(session.Session)
+		return
+	}
+	untrack := g.drain.track(session)
+	go func() {
+		defer untrack()
+		loop.run(session.Session)
+	}()
 }
 
 func awaitWSMuxCarrierConfirmation(gen context.Context, session pooledMuxSession, start func()) {
@@ -768,7 +780,19 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 // Keep the user's original deadline on the capacity request, even if the
 // control channel only becomes writable after their connection expires.
 func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
-	s.offerCapacityForUser(g, created, true)
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if g.ctx.Err() != nil {
+		return
+	}
+	streams := atomic.AddInt32(&s.streamCounter, 1)
+	live := atomic.LoadInt32(&s.sessionCounter)
+	if eligible, draining := g.drainCapacity(); draining {
+		live = eligible
+	}
+	if muxNeedsCapacity(streams, live, s.config.MuxCon, s.logger) {
+		s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
+	}
 }
 
 func (s *WsMuxTransport) retryQueuedDemandAfterOwnerLoss(g *wsMuxGen, released <-chan struct{}) {
@@ -788,21 +812,8 @@ func (s *WsMuxTransport) retryQueuedDemandAfterOwnerLoss(g *wsMuxGen, released <
 	// Recheck after closing the carrier and carry the original user deadline
 	// over to the replacement control.
 	if created := g.localChannel.latestQueuedAdmission(); created != 0 {
-		s.offerCapacityForUser(g, created, false)
+		s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
 	}
-}
-
-func (s *WsMuxTransport) offerCapacityForUser(g *wsMuxGen, created int64, newUser bool) {
-	s.counterMutex.Lock()
-	defer s.counterMutex.Unlock()
-	if g.ctx.Err() != nil || (newUser && !recordMuxDemand(&s.streamCounter, &s.sessionCounter, s.config.MuxCon, s.logger)) {
-		return
-	}
-	deadline := created + pairingTimeout.Milliseconds()
-	if nowMillis() >= deadline {
-		return
-	}
-	g.capacityRequests.offer(deadline)
 }
 
 func (s *WsMuxTransport) retryCapacityRequest(g *wsMuxGen, deadline int64) {

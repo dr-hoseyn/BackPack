@@ -354,9 +354,11 @@ path of a local operator-controlled file. List the established data-carrier
 peer addresses, including their source ports, one per line, as observed by the
 server. The WSS Mux debug log lists these peers when this setting is enabled.
 Write replacements atomically. The scheduler excludes marked carriers from new
-admissions and preserves existing streams. If every ready carrier is marked,
-requests wait for an eligible carrier or until the pairing deadline. Clear the
-file to resume normal scheduling.
+admissions and preserves existing streams. A draining carrier still occupies
+its physical session slot. When queued users need more capacity and the server
+has room for another session, it asks the peer to open one within the pairing
+deadline. The client's session ceiling and route retry limits still apply.
+Clear the file to resume normal scheduling.
 
 The opt-in `TestWSSMuxDedicatedLivePath` fixture supports
 `BP_WSSMUX_LIVE_COMPARE=1`. It verifies 40 fresh TCP echoes while a single
