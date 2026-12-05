@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
@@ -159,4 +160,109 @@ func TestWSSMuxCapacitySurvivesCooldownWithAllPendingSlotsOccupied(t *testing.T)
 		}
 		finish()
 	})
+}
+
+func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		backup  bool
+		expires bool
+	}{
+		{name: "one route recovers"},
+		{name: "another route returns a different error", backup: true},
+		{name: "original deadline expires", expires: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			const token = "temporary-upgrade-test-token"
+			upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+			attempts := make(chan time.Time, 3)
+			var count atomic.Int32
+			primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts <- time.Now()
+				if count.Add(1) == 1 {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				proof, err := network.WSSServerAnswer(r.TLS, token)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				headers := http.Header{network.WSSServerProofHeader: []string{proof}}
+				conn, err := upgrader.Upgrade(w, r, headers)
+				if err == nil {
+					defer conn.Close()
+					_, _ = io.Copy(io.Discard, network.WSMuxStream(conn))
+				}
+			}))
+			defer primary.Close()
+			primaryAddr := primary.Listener.Addr().String()
+			endpoints := network.NewEndpoints(primaryAddr)
+			var backupCount atomic.Int32
+			var backupAddr string
+			if tt.backup {
+				backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					backupCount.Add(1)
+					http.Error(w, "forbidden", http.StatusForbidden)
+				}))
+				defer backup.Close()
+				backupAddr = backup.Listener.Addr().String()
+				endpoints = network.NewEndpoints(primaryAddr, backupAddr)
+			}
+			cfg := smux.DefaultConfig()
+			client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+				Endpoints: endpoints, Token: token, ConnPoolSize: 1, MaxSessions: 4, DialTimeOut: time.Second,
+				MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
+			}, silentLogger())
+			defer func() { cancel(); client.WaitStopped() }()
+			// A satisfied floor cannot supply a separate retry.
+			atomic.StoreInt32(&client.poolConnections, 1)
+			if tt.backup {
+				// The backup's earlier failure gives it the longer cooldown on this round.
+				client.dataRoutes.routes = map[string]wsMuxDataRoute{backupAddr: {
+					retryAt: time.Now().Add(-time.Second), failureStreak: 1,
+				}}
+			}
+
+			received := time.Now()
+			if tt.expires {
+				received = received.Add(-controlwire.ForwardPairingTimeout + 600*time.Millisecond)
+			}
+			deadline := received.Add(controlwire.ForwardPairingTimeout)
+			client.control().asked(received)
+			select {
+			case <-attempts:
+			case <-ctx.Done():
+				t.Fatal("the first requested data upgrade never started")
+			}
+			eventuallyTrue(t, "the route entered cooldown", func() bool {
+				stats := client.dataRoutes.snapshot([]string{primaryAddr})
+				return len(stats) == 1 && !stats[0].RetryAt.IsZero()
+			})
+			retryAt := client.dataRoutes.snapshot([]string{primaryAddr})[0].RetryAt
+			if tt.expires {
+				client.state.Wait()
+				if count.Load() != 1 {
+					t.Fatal("the expired request started a second upgrade")
+				}
+				return
+			}
+			select {
+			case second := <-attempts:
+				if second.Before(retryAt) || !second.Before(deadline) {
+					t.Fatalf("recovery attempt at %v fell outside %v to %v", second, retryAt, deadline)
+				}
+			case <-ctx.Done():
+				t.Fatal("one HTTP 503 lost the still-live capacity request")
+			}
+			eventuallyTrue(t, "the recovered carrier joined the pool", func() bool {
+				return atomic.LoadInt32(&client.poolConnections) == 2
+			})
+			if tt.backup && backupCount.Load() != 1 {
+				t.Fatalf("backup received %d upgrades, want one", backupCount.Load())
+			}
+		})
+	}
 }

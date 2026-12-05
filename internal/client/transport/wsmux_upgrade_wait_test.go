@@ -20,8 +20,10 @@ func TestWSSMuxCapacityRequestSurvivesServerRejection(t *testing.T) {
 		requests <- time.Now()
 		if count.Add(1) == 1 {
 			w.Header().Set(network.WSMuxCapacityHeader, "exhausted")
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
 		}
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "forbidden", http.StatusForbidden)
 	}))
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -99,7 +101,7 @@ func TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate(t *testing.T) {
 			received := make(chan time.Time, 10)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				received <- time.Now()
-				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				http.Error(w, "forbidden", http.StatusForbidden)
 			}))
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

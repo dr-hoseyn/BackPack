@@ -29,6 +29,7 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 		}
 		atomic.AddInt32(&c.loadConnections, 1)
 		c.state.Go(func() {
+			retriedUnavailable := false
 			for ctx.Err() == nil && time.Now().Before(expires) {
 				var finish func()
 				if c.dataRoutes.anyAvailable(endpoints, time.Now()) {
@@ -45,9 +46,14 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 					return
 				}
 				err := c.dialReservedTunnel(expires, finish)
-				if !errors.Is(err, errWSMuxUpgradeDeferred) && !errors.Is(err, network.ErrWSMuxCapacity) {
+				if errors.Is(err, errWSMuxUpgradeDeferred) || errors.Is(err, network.ErrWSMuxCapacity) {
+					continue
+				}
+				if retriedUnavailable || !errors.Is(err, network.ErrWSMuxUnavailable) {
 					return
 				}
+				// The next iteration observes route cooldown and the original deadline.
+				retriedUnavailable = true
 			}
 		})
 	}
