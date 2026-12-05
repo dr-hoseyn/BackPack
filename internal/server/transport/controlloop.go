@@ -33,7 +33,7 @@ type controlLoop struct {
 	// readTimeout bounds replies without changing the heartbeat warm-up.
 	readTimeout   time.Duration
 	requests      <-chan struct{}
-	timedRequests *wssMuxCapacityQueue // current user pairing deadlines in Unix milliseconds
+	timedRequests *wssMuxControlCapacity
 	log           *logrus.Logger
 	// restart ends this generation and starts the next; called in its own
 	// goroutine, since it waits for this one to finish.

@@ -30,9 +30,13 @@ func (q *wssMuxCapacityQueue) wakeups() <-chan struct{} {
 }
 
 func (q *wssMuxCapacityQueue) offer(deadline int64) {
+	q.offerRequest(capacityRequest{deadline: deadline})
+}
+
+func (q *wssMuxCapacityQueue) offerRequest(request capacityRequest) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.push(capacityRequest{deadline: deadline})
+	q.push(request)
 }
 
 // offerTracked lets a stalled opener retry if its retained request is later
@@ -62,26 +66,61 @@ func (q *wssMuxCapacityQueue) push(request capacityRequest) {
 	if len(q.deadlines) < cap(q.deadlines) {
 		heap.Push(&q.deadlines, request)
 	} else if request.deadline > q.deadlines[0].deadline {
-		if displaced := q.deadlines[0].displaced; displaced != nil {
-			displaced.Store(true)
-		}
+		q.deadlines[0].markDisplaced()
 		q.deadlines[0] = request
 		heap.Fix(&q.deadlines, 0)
+	} else {
+		request.markDisplaced()
 	}
 	q.notify()
 }
 
 func (q *wssMuxCapacityQueue) take() (int64, bool) {
+	request, ok := q.takeRequest()
+	return request.deadline, ok
+}
+
+func (q *wssMuxCapacityQueue) takeRequest() (capacityRequest, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.deadlines) == 0 {
-		return 0, false
+		return capacityRequest{}, false
 	}
 	request := heap.Pop(&q.deadlines).(capacityRequest)
 	if len(q.deadlines) != 0 {
 		q.notify()
 	}
-	return request.deadline, true
+	return request, true
+}
+
+// wssMuxControlCapacity keeps the popped request with its control writer while
+// a send is in flight. A failed send can restore the same request to the queue.
+type wssMuxControlCapacity struct {
+	queue   *wssMuxCapacityQueue
+	current capacityRequest
+}
+
+func (c *wssMuxControlCapacity) wakeups() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.queue.wakeups()
+}
+
+func (c *wssMuxControlCapacity) take() (int64, bool) {
+	request, ok := c.queue.takeRequest()
+	c.current = request
+	return request.deadline, ok
+}
+
+func (c *wssMuxControlCapacity) restore(deadline int64) {
+	request := c.current
+	c.current = capacityRequest{}
+	if request.deadline != deadline {
+		// A new control seat can replay waiting demand before taking from the queue.
+		request = capacityRequest{deadline: deadline}
+	}
+	c.queue.offerRequest(request)
 }
 
 func (q *wssMuxCapacityQueue) notify() {
@@ -94,6 +133,12 @@ func (q *wssMuxCapacityQueue) notify() {
 type capacityRequest struct {
 	deadline  int64
 	displaced *atomic.Bool
+}
+
+func (r capacityRequest) markDisplaced() {
+	if r.displaced != nil {
+		r.displaced.Store(true)
+	}
 }
 
 type capacityDeadlines []capacityRequest

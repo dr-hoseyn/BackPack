@@ -235,17 +235,23 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 // control is this generation's control loop, bound to the control channel
 // the generation was started with. See controlLoop.
 func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) controlLoop {
+	var capacity *wssMuxControlCapacity
+	if g.capacityRequests != nil {
+		capacity = &wssMuxControlCapacity{queue: g.capacityRequests}
+	}
 	return controlLoop{
 		ctx:           ctx,
 		link:          controlwire.WS(s.controlChannel.Get()),
 		beat:          s.config.Heartbeat,
 		readTimeout:   3 * maxLivenessBeat,
 		requests:      g.reqNewConnChan,
-		timedRequests: g.capacityRequests,
+		timedRequests: capacity,
 		log:           s.logger,
 		restart:       lost,
 		retryTimedRequest: func(deadline int64) {
-			s.retryCapacityRequest(g, deadline)
+			if capacity != nil && g.ctx.Err() == nil && nowMillis() < deadline {
+				capacity.restore(deadline)
+			}
 		},
 	}
 }
