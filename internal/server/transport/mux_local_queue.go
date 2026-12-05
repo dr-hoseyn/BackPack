@@ -199,7 +199,7 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	reserved := q.interactive != nil && entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1
 	// A WSSMux opener is off the ready list until OpenStream returns.
 	if q.closed || q.depth() >= q.limit || reserved ||
-		(requireWaiter && !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() })) {
+		(requireWaiter && !q.hasReadyCarrier(entries)) {
 		q.mu.Unlock()
 		if p != nil {
 			p.mu.Unlock()
@@ -233,6 +233,18 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	q.notify()
 	q.mu.Unlock()
 	return true
+}
+
+// hasReadyCarrier checks whether a slow open can hand the user off now.
+// The queue lock protects the reservation and ready set.
+func (q *muxLocalQueue) hasReadyCarrier(entries *list.List) bool {
+	var reserve *muxQueueWaiter
+	if i := q.interactive; i != nil && entries == &q.entries && i.hasOrdinaryCarrier() {
+		reserve = i.reserved
+	}
+	return slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool {
+		return w != reserve && !w.unavailable()
+	})
 }
 
 // notify wakes one worker. A pop passes the wake to another worker when

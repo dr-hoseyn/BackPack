@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -320,4 +321,120 @@ type heldWSSMuxRelayClose struct {
 func (c *heldWSSMuxRelayClose) Close() error {
 	c.beforeClose()
 	return c.Conn.Close()
+}
+
+func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
+	for _, tt := range []struct {
+		name               string
+		full               bool
+		interactiveReserve bool
+	}{
+		{name: "free physical slot"},
+		{name: "slot opens after the first check", full: true},
+		{name: "only the interactive reserve is ready", interactiveReserve: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, g := newDrainTestGeneration(t)
+			other := netip.MustParseAddrPort("127.0.0.1:10002")
+			if tt.interactiveReserve {
+				queue := g.localChannel
+				queue.mu.Lock()
+				queue.interactive = &muxInteractiveQueue{port: 9001}
+				queue.mu.Unlock()
+				startDrainTestCarrier(t, s, g, other, nil)
+				eventually(t, time.Second, func() bool {
+					queue.mu.Lock()
+					defer queue.mu.Unlock()
+					return queue.interactive.reserved != nil
+				}, "interactive carrier did not become ready")
+			} else {
+				// Model a worker already opening another user. Its carrier
+				// contributes to the normal estimate without being ready.
+				g.admissionSlots <- struct{}{}
+				s.countCarrier(g, other, 1)
+			}
+			if tt.full {
+				g.admissionSlots <- struct{}{}
+			}
+
+			address := netip.MustParseAddrPort("127.0.0.1:10001")
+			g.admissionSlots <- struct{}{}
+			local, unread := net.Pipe()
+			defer unread.Close()
+			wire := &muxWriteObserved{Conn: local, started: make(chan struct{})}
+			cfg := smux.DefaultConfig()
+			cfg.KeepAliveDisabled = true
+			released := make(chan struct{})
+			stalled, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+				g.releaseAdmissionSlot(released)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stalled.Close()
+			s.startCarrier(g, pooledMuxSession{
+				Session: stalled, owner: g.seat.client(), drainPeer: address,
+				admissionReleased: released,
+			})
+			if tt.interactiveReserve {
+				queue := g.localChannel
+				eventually(t, time.Second, func() bool {
+					queue.mu.Lock()
+					defer queue.mu.Unlock()
+					return len(queue.readyWaiters) == 2 && queue.interactive.hasOrdinaryCarrier()
+				}, "ordinary carrier did not become ready")
+			}
+			created := nowMillis()
+			user := offerDrainTestUser(t, s, g, created)
+			if _, ok := g.capacityRequests.take(); ok {
+				t.Fatal("fixture requested capacity before the stream open stalled")
+			}
+			select {
+			case <-wire.started:
+			case <-time.After(time.Second):
+				t.Fatal("the carrier did not begin opening a stream")
+			}
+			if tt.full {
+				select {
+				case <-g.capacityRequests.wakeups():
+					t.Fatal("the server requested another carrier at the physical ceiling")
+				case <-time.After(slowMuxOpenDelay + 50*time.Millisecond):
+				}
+				g.releaseAdmissionSlot(nil)
+			}
+
+			waitDrainCapacity(t, g, created)
+			_, peer := startDrainTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), nil)
+			checkDrainTestRelay(t, user, acceptDrainTestUser(t, peer))
+			if stalled.IsClosed() {
+				t.Fatal("the stalled open closed the original shared carrier")
+			}
+			if _, ok := g.capacityRequests.take(); ok {
+				t.Fatal("the stalled open requested more than one replacement")
+			}
+		})
+	}
+}
+
+func TestWSSMuxSlowOpenDoesNotRequeueOrdinaryTrafficToTheInteractiveReserve(t *testing.T) {
+	q := newBalancedMuxLocalQueue(4)
+	q.interactive = &muxInteractiveQueue{port: 9001}
+	reserve, ordinary := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+	q.wait(reserve)
+	q.wait(ordinary)
+	q.unwait(ordinary)
+
+	if q.pushLocal(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}}, nil, true) {
+		t.Fatal("the stalled ordinary open was requeued with only the interactive reserve ready")
+	}
+	if !q.pushLocal(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 1}, nil, true) {
+		t.Fatal("the interactive reserve could not take an interactive retry")
+	}
+	takeScheduledWSMux(t, q, reserve, 1)
+	q.wait(reserve)
+	q.leave(ordinary)
+	if !q.pushLocal(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 2}, nil, true) {
+		t.Fatal("the sole carrier could not take an ordinary retry")
+	}
+	takeScheduledWSMux(t, q, reserve, 2)
 }
