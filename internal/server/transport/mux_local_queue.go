@@ -67,6 +67,8 @@ type muxQueueWaiter struct {
 	bulk        func() bool
 	bulkStreams atomic.Int32
 	draining    func() bool
+
+	writerStalled func() bool // reads current write progress without blocking
 }
 
 func (w *muxQueueWaiter) isClosed() bool {
@@ -75,6 +77,10 @@ func (w *muxQueueWaiter) isClosed() bool {
 
 func (w *muxQueueWaiter) unavailable() bool {
 	return w.isClosed() || (w.draining != nil && w.draining())
+}
+
+func (w *muxQueueWaiter) writeStalled() bool {
+	return w.writerStalled != nil && w.writerStalled()
 }
 
 func muxCarrierClosed(done <-chan struct{}) bool {
@@ -736,6 +742,14 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 			entries = &i.entries
 		}
 	}
+	if waiter != nil && q.selected == waiter && waiter.writeStalled() && !waiter.unavailable() &&
+		q.hasProgressingSibling(waiter, q.interactive != nil && entries == &q.entries) {
+		// The writer can stall between ranking and waking the worker.
+		// Leave the entry in FIFO order and rank it against current writers.
+		q.clearSelection(waiter)
+		q.notify()
+		return LocalTCPConn{}, false
+	}
 	var choice muxCarrierChoice
 	if selection != nil && q.traceStages {
 		choice = q.traceChoice
@@ -783,6 +797,18 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		q.clearWarmWait()
 	}
 	return local, true
+}
+
+// hasProgressingSibling requires the queue lock. Only interactive work can
+// switch to the reserve while an ordinary carrier remains eligible.
+func (q *muxLocalQueue) hasProgressingSibling(waiter *muxQueueWaiter, ordinary bool) bool {
+	for _, sibling := range q.readyWaiters {
+		if sibling != waiter && (!ordinary || sibling != q.interactive.reserved) &&
+			!sibling.unavailable() && !sibling.writeStalled() {
+			return true
+		}
+	}
+	return false
 }
 
 func (q *muxLocalQueue) drain(ctx context.Context, limits *limiter) {

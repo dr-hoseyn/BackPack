@@ -43,6 +43,25 @@ func WSMuxPressureWithRTT(conn net.Conn) (func() int, func(time.Time) time.Durat
 	return muxPressureSampler(sample, wsMuxSampleInterval), estimate.rtt
 }
 
+// WSMuxPressureWithWriter accounts for a stalled physical write even when
+// the TCP sample shows no pressure or is unavailable.
+func WSMuxPressureWithWriter(sample func() int, progress *MuxWriteProgress) func() int {
+	if progress == nil {
+		return sample
+	}
+	return func() int {
+		pressure := 0
+		if sample != nil {
+			pressure = sample()
+		}
+		if progress.WriteStalled() {
+			// A stalled write is worse than any TCP pressure bucket.
+			return max(pressure, 128)
+		}
+		return pressure
+	}
+}
+
 type muxRTTEstimate struct {
 	smoothed  time.Duration
 	published atomic.Int64

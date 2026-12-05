@@ -32,6 +32,164 @@ func (c *wssMuxBrokenAnnouncement) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+func TestWSSMuxAvoidsACarrierWhileItsWriterIsStalled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 4}, silentLogger())
+	g := s.newGen(ctx)
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	start := func(wire, peerWire net.Conn, ready int) (*smux.Session, *smux.Session) {
+		t.Helper()
+		progress := new(network.MuxWriteProgress)
+		session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, nil, progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { session.Close() })
+		peer, err := smux.Server(peerWire, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { peer.Close() })
+		s.startCarrier(g, pooledMuxSession{Session: session, owner: ctx, muxProgress: progress})
+		eventually(t, time.Second, func() bool {
+			g.localChannel.mu.Lock()
+			defer g.localChannel.mu.Unlock()
+			return len(g.localChannel.readyWaiters) == ready
+		}, "carrier did not join the ready queue")
+		return session, peer
+	}
+
+	wire, peerWire := net.Pipe()
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	held := &wssMuxHeldWriter{Conn: wire, blocked: make(chan struct{}), resume: resume}
+	first, firstPeer := start(held, peerWire, 1)
+	g.localChannel.mu.Lock()
+	firstWaiter := g.localChannel.readyWaiters[0]
+	g.localChannel.mu.Unlock()
+	healthy, healthyPeer := net.Pipe()
+	_, spare := start(healthy, healthyPeer, 2)
+	active, err := first.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	activePeer, err := firstPeer.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held.stall.Store(true)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := active.Write([]byte("already relaying"))
+		writeDone <- err
+	}()
+	<-held.blocked
+	time.Sleep(slowMuxOpenDelay / 2)
+
+	user := offerDrainTestUser(t, s, g, nowMillis())
+	checkDrainTestRelay(t, user, acceptDrainTestUser(t, spare))
+	g.localChannel.mu.Lock()
+	remainedReady := firstWaiter.readySince != 0
+	g.localChannel.mu.Unlock()
+	if !remainedReady {
+		t.Fatal("fresh user was sent to the stalled writer before reaching the healthy carrier")
+	}
+
+	release()
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	var payload [len("already relaying")]byte
+	if _, err := io.ReadFull(activePeer, payload[:]); err != nil || string(payload[:]) != "already relaying" {
+		t.Fatalf("existing stream received %q, error %v", payload, err)
+	}
+	user = offerDrainTestUser(t, s, g, nowMillis())
+	checkDrainTestRelay(t, user, acceptDrainTestUser(t, firstPeer))
+}
+
+type wssMuxHeldWriter struct {
+	net.Conn
+	stall   atomic.Bool
+	blocked chan struct{}
+	resume  <-chan struct{}
+}
+
+func TestWSSMuxRechecksWriterBeforeTakingSelectedUser(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		interactive  bool
+		reserveSpare bool
+		stallSpare   bool
+		wantSpare    bool
+	}{
+		{name: "healthy sibling", wantSpare: true},
+		{name: "both writers stalled", stallSpare: true},
+		{name: "ordinary request preserves reserve", reserveSpare: true},
+		{name: "interactive request falls back to ordinary carrier", interactive: true, wantSpare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			selectedStalled := false
+			selected := wsMuxWaiter(0, func() int {
+				if selectedStalled {
+					return 128
+				}
+				return 0
+			})
+			selected.writerStalled = func() bool { return selectedStalled }
+			spare := wsMuxWaiter(0, func() int {
+				if tc.stallSpare {
+					return 128
+				}
+				return 0
+			})
+			spare.writerStalled = func() bool { return tc.stallSpare }
+			const interactivePort = 9001
+			port := 9002
+			if tc.interactive || tc.reserveSpare {
+				q.interactive = &muxInteractiveQueue{port: interactivePort}
+				if tc.reserveSpare {
+					q.interactive.setReserved(spare)
+				} else {
+					port = interactivePort
+					q.interactive.setReserved(selected)
+				}
+			}
+			q.wait(selected)
+			q.wait(spare)
+			local := LocalTCPConn{conn: wsMuxEntryConn{port: port}, timeCreated: nowMillis()}
+			if !q.push(local, nil) || q.selected != selected {
+				t.Fatal("first worker did not win the initial ranking")
+			}
+			<-selected.ready
+			selectedStalled = true
+			got, ok := q.popFor(selected)
+			if tc.wantSpare {
+				if ok || q.selected != spare || selected.readySince == 0 {
+					t.Fatal("expected to move the pending user to the healthy sibling")
+				}
+				got, ok = q.popFor(spare)
+			}
+			if !ok || got.conn != local.conn || got.timeCreated != local.timeCreated || q.depth() != 0 {
+				t.Fatal("queued user was not delivered exactly once with its original timestamp")
+			}
+		})
+	}
+}
+
+func (c *wssMuxHeldWriter) Write(p []byte) (int, error) {
+	if c.stall.CompareAndSwap(true, false) {
+		close(c.blocked)
+		<-c.resume
+	}
+	return c.Conn.Write(p)
+}
+
 func TestWSSMuxRepairsCarrierLostWhileAnnouncingQueuedUser(t *testing.T) {
 	server := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", t.Context())
 	g := server.newGen(server.run.context())

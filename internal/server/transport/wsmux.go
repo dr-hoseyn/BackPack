@@ -482,7 +482,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					carrier = conn.NetConn()
 				}
 				var muxProgress *network.MuxWriteProgress
-				if s.config.HalfClose > 0 {
+				if s.config.Mode == config.WSSMUX || s.config.HalfClose > 0 {
 					muxProgress = new(network.MuxWriteProgress)
 				}
 				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release, muxProgress)
@@ -628,6 +628,9 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	loop := s.session(g, session.owner)
 	loop.muxProgress = session.muxProgress
 	loop.pressure = session.pressure
+	if s.config.Mode == config.WSSMUX {
+		loop.pressure = network.WSMuxPressureWithWriter(loop.pressure, loop.muxProgress)
+	}
 	loop.rtt = session.rtt
 	loop.bulk = session.bulk
 	loop.draining = session.draining

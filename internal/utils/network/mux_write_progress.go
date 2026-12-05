@@ -3,16 +3,41 @@ package network
 import (
 	"encoding/binary"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 const smuxDataCommand = 2
 
-// MuxWriteProgress observes successful writes of data frames on one session.
+const muxWriteStallDelay = 100 * time.Millisecond
+
+var muxWriteEpoch = time.Now()
+
+// MuxWriteProgress observes physical writes and data-frame completion on one session.
 // Individual frames can reach the wire while Stream.Write is still waiting
 // for more flow-control credit. Keepalives, FINs, and other streams must not
 // extend a relay's idle window.
 type MuxWriteProgress struct {
-	streams sync.Map // stream ID to progress callback
+	streams    sync.Map     // stream ID to progress callback
+	writeSince atomic.Int64 // monotonic start offset, or zero when no write is in flight
+}
+
+func (m *MuxWriteProgress) startWrite(now time.Time) {
+	if m != nil {
+		m.writeSince.Store(int64(now.Sub(muxWriteEpoch)) + 1)
+	}
+}
+
+func (m *MuxWriteProgress) finishWrite() {
+	if m != nil {
+		m.writeSince.Store(0)
+	}
+}
+
+// WriteStalled reports a physical write that has been in flight for at least 100 ms.
+func (m *MuxWriteProgress) WriteStalled() bool {
+	since := m.writeSince.Load()
+	return since != 0 && time.Since(muxWriteEpoch)-time.Duration(since-1) >= muxWriteStallDelay
 }
 
 // Watch registers the relay for this stream until the returned function runs.
