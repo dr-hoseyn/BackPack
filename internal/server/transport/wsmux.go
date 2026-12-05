@@ -274,7 +274,7 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
 			loop.carrierRepairs = carrierRepairs
-			if replayDemand && ctx.Err() == nil {
+			if replayDemand {
 				if created := g.localChannel.latestQueuedAdmission(); created != 0 {
 					loop.initialCapacityDeadline = created + pairingTimeout.Milliseconds()
 				}

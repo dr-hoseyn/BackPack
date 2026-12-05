@@ -83,7 +83,7 @@ func (c controlLoop) run() {
 	signals := make(chan byte, 1)
 	go c.read(signals, done)
 
-	if deadline := c.initialCapacityDeadline; deadline > 0 && c.ctx.Err() == nil && !c.requestConnectionBefore(deadline) {
+	if deadline := c.initialCapacityDeadline; deadline > 0 && !c.sendTimedCapacity(deadline) {
 		return
 	}
 
@@ -117,21 +117,9 @@ func (c controlLoop) run() {
 			}
 
 		case <-timedReady:
-			deadline, ok := c.timedRequests.take()
-			if !ok || nowMillis() >= deadline {
-				continue
+			if deadline, ok := c.timedRequests.take(); ok && !c.sendTimedCapacity(deadline) {
+				return
 			}
-			// A replacement can cancel this peer on either side of the write.
-			if c.ctx.Err() == nil && c.requestConnectionBefore(deadline) && c.ctx.Err() == nil {
-				continue
-			}
-			if c.retryTimedRequest != nil {
-				c.retryTimedRequest(deadline)
-			}
-			if c.ctx.Err() != nil {
-				c.farewell()
-			}
-			return
 
 		case <-beats:
 			if err := c.link.Send(utils.SG_HB); err != nil {
@@ -161,6 +149,24 @@ func (c controlLoop) run() {
 			}
 		}
 	}
+}
+
+// sendTimedCapacity preserves the original deadline if the control peer
+// leaves before or during a request, including the first replay on a new seat.
+func (c controlLoop) sendTimedCapacity(deadline int64) bool {
+	if nowMillis() >= deadline {
+		return true
+	}
+	if c.ctx.Err() == nil && c.requestConnectionBefore(deadline) && c.ctx.Err() == nil {
+		return true
+	}
+	if c.retryTimedRequest != nil {
+		c.retryTimedRequest(deadline)
+	}
+	if c.ctx.Err() != nil {
+		c.farewell()
+	}
+	return false
 }
 
 func (c controlLoop) requestConnection() bool {
