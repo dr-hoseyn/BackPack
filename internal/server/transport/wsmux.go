@@ -699,6 +699,12 @@ func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession
 	}
 	s.counterMutex.Lock()
 	defer s.counterMutex.Unlock()
+	// Keep the negotiated floor available for new admissions. A draining
+	// carrier still occupies a physical slot, but cannot provide that capacity.
+	if g.drain != nil && !g.drain.marked(session.drainPeer) &&
+		atomic.LoadInt32(&s.sessionCounter)-g.drain.draining <= int32(session.idleFloor) {
+		return false
+	}
 	if !s.retireIdleSessionLocked(g.ctx, session.owner, &s.sessionCounter, session.idleFloor) {
 		return false
 	}

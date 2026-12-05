@@ -301,3 +301,31 @@ func checkDrainTestRelay(t *testing.T, user net.Conn, stream *smux.Stream) {
 		t.Fatalf("relay got %q, err = %v", got, err)
 	}
 }
+
+func TestWSSMuxDrainKeepsUsableCarriersAtTheIdleFloor(t *testing.T) {
+	s, g := newDrainTestGeneration(t)
+	marked := netip.MustParseAddrPort("127.0.0.1:10001")
+	kept := netip.MustParseAddrPort("127.0.0.1:10002")
+	spare := netip.MustParseAddrPort("127.0.0.1:10003")
+	for _, peer := range []netip.AddrPort{marked, kept, spare} {
+		s.countCarrier(g, peer, 1)
+	}
+	s.applyDrain(g, map[netip.AddrPort]struct{}{marked: {}})
+
+	retire := func(peer netip.AddrPort, floor int) bool {
+		return s.retireIdleCarrier(g, pooledMuxSession{
+			owner: g.seat.client(), localIdle: true, idleFloor: floor, drainPeer: peer,
+		})
+	}
+	if !retire(spare, 1) {
+		t.Fatal("surplus usable carrier could not retire")
+	}
+	if retire(kept, 1) {
+		t.Fatal("idle retirement removed the last carrier that can admit users")
+	}
+	checkDrainCounts(t, s, g, 2, 1)
+	if !retire(marked, 1) {
+		t.Fatal("idle draining carrier could not retire")
+	}
+	checkDrainCounts(t, s, g, 1, 0)
+}
