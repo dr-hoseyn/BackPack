@@ -1065,6 +1065,60 @@ func TestWSSMuxChecksNewCarriersWhenTheRankedChoiceIsBusy(t *testing.T) {
 	}
 }
 
+func TestWSSMuxRechecksAChoiceThatGainsBulkDuringRanking(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		hasSpare bool
+	}{
+		{name: "ready spare", hasSpare: true},
+		{name: "sole carrier"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				q := newBalancedMuxLocalQueue(2)
+				q.nextRank = make(chan struct{}, 1)
+				q.rankRTT = true
+				go q.rankReadyCarriers(ctx)
+
+				started, resume := make(chan struct{}), make(chan struct{})
+				finish := sync.OnceFunc(func() { close(resume) })
+				defer finish()
+				var samples atomic.Int32
+				first, spare := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+				first.rtt = func(time.Time) time.Duration {
+					if samples.Add(1) == 1 {
+						close(started)
+						<-resume
+					}
+					return 10 * time.Millisecond
+				}
+				q.wait(first)
+				if tt.hasSpare {
+					q.wait(spare)
+				}
+				if !q.push(LocalTCPConn{timeCreated: 1}, nil) {
+					t.Fatal("could not queue user")
+				}
+				<-started
+				first.bulkStreams.Store(1)
+				finish()
+				synctest.Wait()
+
+				want := first
+				if tt.hasSpare {
+					want = spare
+				}
+				takeScheduledWSMux(t, q, want, 1)
+				if got := samples.Load(); got != 1 {
+					t.Fatalf("the newly busy carrier was sampled for RTT %d times, want one", got)
+				}
+			})
+		})
+	}
+}
+
 func TestWSMuxOneAssignmentPerNotification(t *testing.T) {
 	q := newBalancedMuxLocalQueue(2)
 	waiter := wsMuxWaiter(0, nil)
