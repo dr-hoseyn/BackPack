@@ -24,14 +24,14 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 	if len(writes) != 0 {
 		progress = writes[0]
 	}
-	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier), onClose, progress)
+	return newWatchedMuxSession(conn, cfg, start, carrier, onClose, progress)
 }
 
-func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time), onClose func(), progress *MuxWriteProgress) (*smux.Session, error) {
+func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), carrier net.Conn, onClose func(), progress *MuxWriteProgress) (*smux.Session, error) {
 	if cfg == nil {
 		cfg = smux.DefaultConfig()
 	}
-	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune, onClose: onClose, progress: progress}
+	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, backlogCarrier: carrier, onClose: onClose, progress: progress}
 	var wire net.Conn = socket
 	if writer, ok := conn.(muxVectorWriter); ok {
 		wire = &muxVectorSocket{muxSocket: socket, writer: writer}
@@ -62,6 +62,8 @@ type muxSocket struct {
 	session     *smux.Session
 	failed      bool
 	onClose     func()
+
+	backlogCarrier net.Conn // retained by the smux sender until its first data frame
 }
 
 func (c *muxSocket) result(n int, err error) (int, error) {
@@ -91,6 +93,14 @@ func (c *muxSocket) Read(p []byte) (int, error) {
 	return c.result(c.Conn.Read(p))
 }
 
+func (c *muxSocket) startBacklogTuning(header []byte) {
+	if c.backlogCarrier != nil && len(header) >= smuxHeaderSize &&
+		header[1] == smuxDataCommand && (header[2] != 0 || header[3] != 0) {
+		c.tuneBacklog = newWSMuxBacklogTuner(c.backlogCarrier)
+		c.backlogCarrier = nil
+	}
+}
+
 func (c *muxSocket) prepareWrite() error {
 	if c.timeout <= 0 && c.tuneBacklog == nil {
 		return nil
@@ -109,6 +119,7 @@ func (c *muxSocket) prepareWrite() error {
 }
 
 func (c *muxSocket) Write(p []byte) (int, error) {
+	c.startBacklogTuning(p)
 	if err := c.prepareWrite(); err != nil {
 		return c.result(0, err)
 	}
@@ -147,6 +158,7 @@ func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	c.startBacklogTuning(p[0])
 	if err := c.prepareWrite(); err != nil {
 		return c.result(0, err)
 	}
@@ -168,6 +180,7 @@ func (c *muxTCPSocket) WriteBuffers(p [][]byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	c.startBacklogTuning(p[0])
 	if err := c.prepareWrite(); err != nil {
 		return c.result(0, err)
 	}

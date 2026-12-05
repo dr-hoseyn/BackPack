@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -19,6 +20,91 @@ import (
 	"github.com/xtaci/smux"
 	"golang.org/x/sys/unix"
 )
+
+type wssMuxProbeSocket struct {
+	*net.TCPConn
+	probes atomic.Int32
+}
+
+func (c *wssMuxProbeSocket) SyscallConn() (syscall.RawConn, error) {
+	raw, err := c.TCPConn.SyscallConn()
+	return wssMuxProbeRawConn{RawConn: raw, probes: &c.probes}, err
+}
+
+type wssMuxProbeRawConn struct {
+	syscall.RawConn
+	probes *atomic.Int32
+}
+
+func (c wssMuxProbeRawConn) Control(f func(uintptr)) error {
+	c.probes.Add(1)
+	return c.RawConn.Control(f)
+}
+
+func TestWSMuxBacklogDefersSocketProbesUntilData(t *testing.T) {
+	t.Setenv(wssMuxBacklogEnv, "1")
+	for _, tt := range []struct {
+		name   string
+		framed bool
+	}{
+		{name: "binary WebSocket", framed: true},
+		{name: "legacy raw TLS"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server, peer, raw := announcementPair(t, true, tt.framed)
+			sock := &wssMuxProbeSocket{TCPConn: raw.Conn.(*net.TCPConn)}
+			if setTCPMuxBacklog(sock.TCPConn, 512<<10) == nil {
+				t.Skip("TCP_NOTSENT_LOWAT is unavailable")
+			}
+			cfg := smux.DefaultConfig()
+			cfg.KeepAliveDisabled = true
+			var writer io.Writer
+			sender, err := NewWatchedWSMuxSession(WSMuxStream(server), sock, cfg, func(w io.ReadWriteCloser, cfg *smux.Config) (*smux.Session, error) {
+				writer = w
+				return smux.Client(w, cfg)
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sender.Close()
+			if got := sock.probes.Load(); got != 0 {
+				t.Fatalf("new carrier made %d tuner probes", got)
+			}
+			receiver, err := smux.Server(WSMuxStream(peer), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer receiver.Close()
+			// Write a heartbeat before smux's sender has any pending work.
+			nop := announcementHeader(1, 3, 0, 0)
+			if _, err := writer.Write(nop); err != nil {
+				t.Fatal(err)
+			}
+			out, err := sender.OpenStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sock.probes.Load(); got != 0 {
+				t.Fatalf("heartbeat and stream open made %d tuner probes", got)
+			}
+			in, err := receiver.AcceptStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := out.Write([]byte("ping")); err != nil {
+				t.Fatal(err)
+			}
+			if got := sock.probes.Load(); got != 2 {
+				t.Fatalf("first data made %d tuner probes, want option and telemetry reads", got)
+			}
+			_ = in.SetReadDeadline(time.Now().Add(time.Second))
+			var payload [4]byte
+			if _, err := io.ReadFull(in, payload[:]); err != nil || string(payload[:]) != "ping" {
+				t.Fatalf("received %q, error %v", payload, err)
+			}
+		})
+	}
+}
 
 func TestShortWriteWaitsBehindLessBulkOnOneWSSMuxCarrier(t *testing.T) {
 	const oldQueue = 512 << 10

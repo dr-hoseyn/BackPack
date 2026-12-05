@@ -97,7 +97,9 @@ carriers by default. Each peer tunes its own send direction. Set
 `BP_WSSMUX_LIMIT_TCP_BACKLOG=0` in a peer's process environment before
 starting it to use the system TCP queue setting for that peer.
 
-The tuner observes the socket during writes. It applies a 256 KiB
+The tuner starts at the first smux data frame. Connecting a warm carrier
+and sending only smux control frames requires no probes from this tuner.
+After data begins, it observes the socket during writes. It applies a 256 KiB
 `TCP_NOTSENT_LOWAT` threshold when the receiver window persistently limits
 a slow transfer and the unsent queue is already large. Wide or fast
 carriers keep the original setting. The tuner also restores the original
