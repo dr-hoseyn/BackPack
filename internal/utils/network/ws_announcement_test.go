@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/xtaci/smux"
 )
 
 func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
@@ -149,6 +150,58 @@ func TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata(t *testing.T) {
 	stream.Close()
 	if n, err := stream.WriteBuffers([][]byte{open, nil}); n != 0 || !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("closed carrier acknowledged pending metadata: %d, %v", n, err)
+	}
+}
+
+func TestWSMuxAnnouncementDoesNotOpenAnAbandonedStream(t *testing.T) {
+	server, client, _ := announcementPair(t, true, true)
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	sender, err := smux.Server(WSMuxAnnouncementStream(server), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	receiver, err := smux.Client(WSMuxStream(client), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	receiver.SetDeadline(time.Now().Add(time.Second))
+
+	abandoned, err := sender.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := abandoned.Close(); err != nil {
+		t.Fatal(err)
+	}
+	active, err := sender.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := []byte{0, 4, '8', '4', '4', '3'}
+	if _, err := active.Write(target); err != nil {
+		t.Fatal(err)
+	}
+	received, err := receiver.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if received.ID() != active.ID() {
+		t.Fatalf("peer accepted stream %d, want announced stream %d", received.ID(), active.ID())
+	}
+	received.SetReadDeadline(time.Now().Add(time.Second))
+	got := make([]byte, len(target))
+	if _, err := io.ReadFull(received, got); err != nil || !bytes.Equal(got, target) {
+		t.Fatalf("target announcement: got %x, want %x, error %v", got, target, err)
+	}
+	if err := active.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := received.Read(got); !errors.Is(err, io.EOF) {
+		t.Fatalf("closing the announced stream: %v", err)
 	}
 }
 
