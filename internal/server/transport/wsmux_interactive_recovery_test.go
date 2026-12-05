@@ -127,3 +127,60 @@ func TestWSSMuxInteractiveReserveSkipsAnAssignedOrdinaryCarrier(t *testing.T) {
 	takeScheduledWSMux(t, q, assigned, 1)
 	takeScheduledWSMux(t, q, spare, 2)
 }
+
+func TestWSSMuxInteractiveReserveSurvivesAFullOrdinaryCarrier(t *testing.T) {
+	for _, event := range []string{"slot returns", "drain", "departure"} {
+		t.Run(event, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			q.interactive = &muxInteractiveQueue{port: 9001, run: 3}
+			reserve, ordinary := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			var draining atomic.Bool
+			ordinary.draining = draining.Load
+			q.wait(reserve)
+			q.wait(ordinary)
+			q.unwait(ordinary) // All stream slots are in use.
+
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 1}, nil) {
+				t.Fatal("ordinary request was rejected")
+			}
+			if q.selected != nil {
+				t.Fatal("ordinary request took the reserved carrier while its sibling was full")
+			}
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 2}, nil) {
+				t.Fatal("interactive request was rejected")
+			}
+			takeScheduledWSMux(t, q, reserve, 2)
+			q.wait(reserve)
+
+			switch event {
+			case "slot returns":
+				q.wait(ordinary)
+				takeScheduledWSMux(t, q, ordinary, 1)
+			case "drain":
+				q.applyDrain(func() { draining.Store(true) })
+				takeScheduledWSMux(t, q, reserve, 1)
+			case "departure":
+				q.leave(ordinary)
+				takeScheduledWSMux(t, q, reserve, 1)
+			}
+		})
+	}
+}
+
+func TestWSSMuxInteractiveReserveReassignsOrdinaryUserWhenCarrierArrives(t *testing.T) {
+	q := newBalancedMuxLocalQueue(4)
+	q.interactive = &muxInteractiveQueue{port: 9001}
+	reserve, ordinary := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+	q.wait(reserve)
+	if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 1}, nil) {
+		t.Fatal("ordinary request was rejected")
+	}
+	if q.selected != reserve {
+		t.Fatal("the sole carrier did not initially receive the request")
+	}
+	q.wait(ordinary)
+	if _, ok := q.popFor(reserve); ok {
+		t.Fatal("the reserve took ordinary traffic after another carrier arrived")
+	}
+	takeScheduledWSMux(t, q, ordinary, 1)
+}

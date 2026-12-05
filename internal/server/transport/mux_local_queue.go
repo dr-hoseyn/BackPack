@@ -50,6 +50,7 @@ type muxInteractiveQueue struct {
 	run            int
 	reserved       *muxQueueWaiter
 	reserveVersion uint64
+	carriers       map[*muxQueueWaiter]struct{} // includes carriers that are opening or full
 }
 
 type muxQueueWaiter struct {
@@ -114,6 +115,17 @@ func (q *muxLocalQueue) depth() int {
 func (i *muxInteractiveQueue) next(bulk int) bool {
 	// After three interactive admissions give a waiting bulk user a turn.
 	return i.entries.Len() > 0 && (bulk == 0 || i.run < 3)
+}
+
+// hasOrdinaryCarrier requires the queue lock. A full or opening carrier still
+// counts so ordinary traffic cannot take the reserve while that carrier is busy.
+func (i *muxInteractiveQueue) hasOrdinaryCarrier() bool {
+	for waiter := range i.carriers {
+		if waiter != i.reserved && !waiter.unavailable() {
+			return true
+		}
+	}
+	return false
 }
 
 // setReserved runs with the queue lock held. Ranking can read the carrier's
@@ -312,25 +324,32 @@ func (q *muxLocalQueue) notifyBalanced() {
 		if i != nil {
 			reserveVersion = i.reserveVersion
 		}
-		interactive := i != nil && i.next(q.entries.Len())
+		preferInteractive := i != nil && i.next(q.entries.Len())
+		ordinaryAvailable := i != nil && i.hasOrdinaryCarrier()
+		interactivePending := i != nil && i.entries.Len() != 0
 		// Copy the contiguous ready set in one operation under the lock.
 		q.candidates = append(q.candidates[:0], q.readyWaiters...)
 		candidates := q.candidates
 		q.mu.Unlock()
 
 		var choice muxCarrierChoice
-		if i != nil {
+		interactive := preferInteractive
+		if !interactive && ordinaryAvailable {
+			choice = chooseReadyCarrier(candidates, &interactive)
+			// A full ordinary pool must not hold up the interactive queue,
+			// even when ordinary traffic is next in the burst schedule.
+			interactive = choice.waiter == nil && interactivePending
+		}
+		if interactive {
 			choice = chooseReadyCarrier(candidates, &interactive)
 			// A recently active bulk stream can outlive the frame-level
 			// hint. Let a quieter ordinary carrier serve this user.
-			if interactive && choice.waiter != nil && choice.waiter.bulkStreams.Load() > 0 {
+			if choice.waiter != nil && choice.waiter.bulkStreams.Load() > 0 {
 				choice = muxCarrierChoice{}
 			}
 		}
-		// A quiet interactive reserve already won its class. Ordinary
-		// traffic can still have multiple eligible carriers in its class.
 		usingReserve := interactive && choice.waiter != nil
-		if choice.waiter == nil {
+		if choice.waiter == nil && (interactive || !ordinaryAvailable) {
 			choice = chooseReadyCarrier(candidates, nil)
 		}
 		if q.rankRTT && !usingReserve {
@@ -348,7 +367,8 @@ func (q *muxLocalQueue) notifyBalanced() {
 			// A wire can close during sampling before its worker notifies
 			// the queue. Transfer the reserve before assigning ordinary work.
 			q.reserveInteractiveCarrier(i)
-			if reserveVersion != i.reserveVersion {
+			if reserveVersion != i.reserveVersion || ordinaryAvailable != i.hasOrdinaryCarrier() ||
+				preferInteractive != i.next(q.entries.Len()) || interactivePending != (i.entries.Len() != 0) {
 				continue
 			}
 		}
@@ -356,7 +376,7 @@ func (q *muxLocalQueue) notifyBalanced() {
 		// the candidates still present. A winner that rejoined is at the
 		// tail and must compete again using its new readiness position.
 		if (q.readyInvalidated > version && (next == nil || q.lastDrainVersion > version ||
-			next.readySince == 0 || next.readySince > version)) || (i != nil && interactive != i.next(q.entries.Len())) ||
+			next.readySince == 0 || next.readySince > version)) ||
 			(next == nil && version != q.readyVersion) || (next != nil && next.unavailable()) {
 			continue
 		}
@@ -424,9 +444,8 @@ func (q *muxLocalQueue) rankReadyCarriers(ctx context.Context) {
 // count changed healthy scheduling and regressed fresh-user latency in controls.
 // TCP send pressure only observes one direction. Allow a quiet carrier with a
 // small send queue to beat a carrier carrying bulk in either direction.
-// A configured class gets first choice of its own healthy carriers. Ordinary
-// work can use an ordinary carrier with recent bulk before borrowing the
-// interactive one. Return an empty choice if the class needs an unrestricted search.
+// An interactive request prefers the reserve while it is quiet. For ordinary
+// traffic, rank ordinary carriers even under pressure to keep the reserve free.
 func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrierChoice {
 	const recentBulkPenalty = 3
 	var best muxCarrierChoice
@@ -440,7 +459,7 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		if waiter.pressure != nil {
 			pressure = waiter.pressure()
 		}
-		if preferred != nil && pressure != 0 {
+		if preferred != nil && *preferred && pressure != 0 {
 			continue
 		}
 		recent := 0
@@ -603,6 +622,12 @@ func (q *muxLocalQueue) wait(waiter *muxQueueWaiter) <-chan struct{} {
 	if !q.balanced {
 		q.warmCarrier(waiter)
 	}
+	if i := q.interactive; i != nil {
+		if i.carriers == nil {
+			i.carriers = make(map[*muxQueueWaiter]struct{})
+		}
+		i.carriers[waiter] = struct{}{}
+	}
 	if _, exists := q.waiters[waiter]; !exists {
 		q.waiters[waiter] = struct{}{}
 		if q.balanced {
@@ -644,8 +669,11 @@ func (q *muxLocalQueue) leave(waiter *muxQueueWaiter) {
 	if waiter != nil {
 		q.mu.Lock()
 		q.removeWaiter(waiter)
-		if i := q.interactive; i != nil && i.reserved == waiter {
-			i.setReserved(nil)
+		if i := q.interactive; i != nil {
+			delete(i.carriers, waiter)
+			if i.reserved == waiter {
+				i.setReserved(nil)
+			}
 		}
 		delete(q.traceCarriers, waiter)
 		if waiter.warm {
@@ -696,6 +724,13 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		interactive := i.next(q.entries.Len())
 		if waiter != nil && q.selected == waiter {
 			interactive = i.selected
+			if !interactive && waiter == i.reserved && i.hasOrdinaryCarrier() {
+				// The reserve was the only carrier when ranked. Reassign
+				// this user if an ordinary carrier has since become live.
+				q.clearSelection(waiter)
+				q.notify()
+				return LocalTCPConn{}, false
+			}
 		}
 		if interactive {
 			entries = &i.entries

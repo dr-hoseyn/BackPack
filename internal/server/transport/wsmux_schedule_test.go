@@ -457,7 +457,7 @@ func TestWSMuxInteractiveCarrierPreference(t *testing.T) {
 		{name: "ordinary RTT preference keeps the reserve free", port: 9002, rankOrdinaryRTT: true},
 		{name: "ordinary bulk preserves interactive capacity", port: 9002, ordinaryBulk: true},
 		{name: "ordinary entry borrows idle spare", port: 9002, reservedOnly: true, wantReserved: true},
-		{name: "ordinary congestion borrows spare", port: 9002, ordinaryBusy: true, wantReserved: true},
+		{name: "ordinary congestion keeps the reserve free", port: 9002, ordinaryBusy: true},
 		{name: "interactive entry avoids reserved bulk stream", port: 9001, reservedBulkStreams: 1},
 		{name: "interactive entry can use the only carrier", port: 9001, reservedOnly: true, reservedBulkStreams: 1, wantReserved: true},
 	} {

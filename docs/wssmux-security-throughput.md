@@ -410,12 +410,15 @@ environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
 One physical carrier is preferred for that listener while it has no measured
 TCP send pressure or recent bulk activity, including on established streams.
 When it is busy, the scheduler can use a quieter ordinary carrier.
-Ordinary listeners use a healthy ordinary carrier first, including one
-carrying bulk traffic, and can borrow the reserved one when no healthy
-ordinary carrier is ready. The two request classes share the
-queue limit. Bulk leaves space for one interactive request when the queue has
-at least two slots, and a waiting bulk request gets a turn after at most three
-interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.
+Ordinary listeners use ordinary carriers even when they are congested. When
+all ordinary carriers are full or opening streams, ordinary requests wait
+within their pairing deadline and interactive requests can still use the
+reserve. Ordinary listeners can borrow the reserve when it is the only
+eligible carrier. The two request classes share the queue limit. Bulk leaves
+space for one interactive request when the queue has at least two slots and
+gets a turn after at most three interactive admissions when a carrier can
+serve it. Leave the variable unset for the default FIFO scheduler. Compare
+fresh p95/p99 and sustained verified goodput on your path.
 
 If the reserved carrier drains or leaves, another ready carrier takes over
 the reservation.
