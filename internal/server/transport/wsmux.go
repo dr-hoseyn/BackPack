@@ -439,6 +439,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					defer func() {
 						if !handedOff {
 							release()
+							if g.capacityRequests != nil {
+								g.capacityRequests.abortedUpgrades.Add(1)
+							}
 						}
 					}()
 				default:

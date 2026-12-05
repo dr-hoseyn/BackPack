@@ -5,8 +5,11 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
 )
 
@@ -429,6 +433,102 @@ func TestWSSMuxStalledOpenRequestsCapacityWhenItCanFit(t *testing.T) {
 				t.Fatal("the stalled open requested more than one replacement")
 			}
 		})
+	}
+}
+
+func TestWSSMuxRetriesSpareCapacityAfterAnAbortedUpgrade(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
+	s.config.MaxSessions, s.config.MuxCon = 3, 8
+	g := s.newGen(s.run.context())
+	g.serving.Do(func() {})
+	entered, resume := make(chan struct{}), make(chan struct{})
+	close(resume)
+	handler := s.tunnelHTTPServer(g).Handler
+	listener := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/tunnel/") {
+			w = wssMuxPausedUpgrade{ResponseWriter: w, entered: entered, resume: resume, fail: true}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer listener.Close()
+	dial := func(path string) (*websocket.Conn, error) {
+		return network.WebSocketDialer(ctx, nil, listener.Listener.Addr().String(), "", path,
+			time.Second, time.Second, true, s.config.Token, config.WSSMUX, false, 1, 0, 0, 0)
+	}
+	control, err := dial("/channel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	eventually(t, time.Second, s.Running, "the control owner was not installed")
+	requests := make(chan struct{}, 2)
+	go func() {
+		link := controlwire.WS(control)
+		for {
+			signal, err := link.Receive()
+			if err != nil {
+				return
+			}
+			if signal == utils.SG_Chan {
+				select {
+				case requests <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	readCapacity := func() {
+		t.Helper()
+		select {
+		case <-requests:
+		case <-time.After(time.Second):
+			t.Fatal("no spare capacity request reached the active control peer")
+		}
+	}
+
+	// A second busy carrier makes the initial stream-count estimate sufficient.
+	g.admissionSlots <- struct{}{}
+	s.countCarrier(g, netip.MustParseAddrPort("127.0.0.1:10002"), 1)
+	stalled, started := startStalledWSSMuxTestCarrier(t, s, g, netip.MustParseAddrPort("127.0.0.1:10001"))
+	user := offerDrainTestUser(t, s, g, nowMillis())
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the stalled carrier did not begin opening a stream")
+	}
+	readCapacity()
+	select {
+	case <-requests:
+		t.Fatal("a sent request was repeated before an upgrade failed")
+	case <-time.After(slowMuxOpenDelay + 50*time.Millisecond):
+	}
+	if conn, err := dial("/tunnel"); err == nil {
+		conn.Close()
+		t.Fatal("the intentionally broken upgrade succeeded")
+	}
+	select {
+	case <-entered:
+	default:
+		t.Fatal("the failed dial did not get as far as reserving a physical slot")
+	}
+	readCapacity()
+
+	wire, peer := net.Pipe()
+	defer peer.Close()
+	startWSSMuxTestCarrierOnWire(t, s, g, netip.MustParseAddrPort("127.0.0.1:10003"), wire)
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	replacement, err := smux.Server(peer, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	checkDrainTestRelay(t, user, acceptDrainTestUser(t, replacement))
+	if stalled.IsClosed() {
+		t.Fatal("retrying the spare request closed the original carrier")
 	}
 }
 

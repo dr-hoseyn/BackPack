@@ -10,9 +10,10 @@ import (
 // wssMuxCapacityQueue retains the latest user deadlines when full and
 // sends the most urgent retained request first.
 type wssMuxCapacityQueue struct {
-	mu        sync.Mutex
-	deadlines capacityDeadlines
-	ready     chan struct{}
+	mu              sync.Mutex
+	deadlines       capacityDeadlines
+	ready           chan struct{}
+	abortedUpgrades atomic.Uint64
 }
 
 func newWSSMuxCapacityQueue(size int) *wssMuxCapacityQueue {
@@ -122,8 +123,16 @@ func (c *wssMuxControlCapacity) restore(deadline int64) {
 	if request.deadline != deadline {
 		// A new control seat can replay waiting demand before taking from the queue.
 		request = capacityRequest{deadline: deadline}
+	} else if request.hint != nil {
+		request.hint.retryOnAbort.Store(0)
 	}
 	c.queue.offerRequest(request)
+}
+
+func (c *wssMuxControlCapacity) markSent(deadline int64, abortedBeforeSend uint64) {
+	if c.current.deadline == deadline && c.current.hint != nil {
+		c.current.hint.retryOnAbort.CompareAndSwap(0, abortedBeforeSend+1)
+	}
 }
 
 func (q *wssMuxCapacityQueue) notify() {
@@ -145,8 +154,17 @@ func (r capacityRequest) markDisplaced() {
 }
 
 type muxCapacityHint struct {
-	queue    *wssMuxCapacityQueue
-	inactive atomic.Bool // displaced or withdrawn from the control queue
+	queue        *wssMuxCapacityQueue
+	inactive     atomic.Bool   // displaced or withdrawn from the control queue
+	retryOnAbort atomic.Uint64 // first aborted-upgrade count that can reopen this request
+}
+
+func (h *muxCapacityHint) retryable() bool {
+	if h == nil || h.inactive.Load() {
+		return true
+	}
+	retryOnAbort := h.retryOnAbort.Load()
+	return retryOnAbort != 0 && h.queue.abortedUpgrades.Load() >= retryOnAbort
 }
 
 func (h *muxCapacityHint) cancel() {

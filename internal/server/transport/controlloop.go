@@ -168,7 +168,14 @@ func (c controlLoop) requestConnection() bool {
 }
 
 func (c controlLoop) requestConnectionBefore(deadline int64) bool {
+	var abortedBeforeSend uint64
+	if c.timedRequests != nil {
+		abortedBeforeSend = c.timedRequests.queue.abortedUpgrades.Load()
+	}
 	err := controlwire.SendBefore(c.link, utils.SG_Chan, time.UnixMilli(deadline))
+	if err == nil && c.timedRequests != nil {
+		c.timedRequests.markSent(deadline, abortedBeforeSend)
+	}
 	if errors.Is(err, controlwire.ErrSignalExpired) {
 		return true
 	}

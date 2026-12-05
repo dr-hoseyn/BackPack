@@ -262,7 +262,8 @@ func (f portForwarder) offer(local LocalTCPConn) bool {
 			if queued && f.onPairingRetry != nil {
 				f.onPairingRetry()
 			}
-			if !queued && f.requestSlowCapacity != nil && (attempt.capacityHint == nil || attempt.capacityHint.inactive.Load()) {
+			if !queued && f.requestSlowCapacity != nil && attempt.capacityHint.retryable() {
+				attempt.capacityHint.cancel()
 				attempt.capacityHint = f.requestSlowCapacity(local.timeCreated)
 			}
 			return queued
