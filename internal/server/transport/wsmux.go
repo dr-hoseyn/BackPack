@@ -362,19 +362,13 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				owner = g.seat.client()
 				if s.config.Mode == config.WSSMUX {
 					onDiscard = func() {
-						if g.ctx.Err() == nil && (owner.Err() != nil || (admissionReleased != nil && g.drain == nil)) {
-							// A discard can happen under the seat lock. Drain
-							// reconciliation already handles same-owner releases.
+						// Drain reconciliation already handles bounded,
+						// same-owner releases. A discard can hold the seat
+						// lock, so wait for any release separately.
+						if g.ctx.Err() == nil && (owner.Err() != nil || g.drain == nil || admissionReleased == nil) {
 							go s.retryQueuedDemandAfterRelease(g, owner, admissionReleased)
 						}
 					}
-					defer func() {
-						// Failed and rejected upgrades never reach a
-						// queue entry or worker to replay demand.
-						if !queued && admissionReleased != nil {
-							onDiscard()
-						}
-					}()
 				}
 			}
 			version, floor := s.smuxConfig.Version, 0
@@ -439,6 +433,14 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					g.rejectAdmission(w)
 					return
 				}
+			}
+			if onDiscard != nil {
+				defer func() {
+					// Failed upgrades never reach a queue entry or worker.
+					if !queued {
+						onDiscard()
+					}
+				}()
 			}
 			conn, err := upgrader.Upgrade(network.WSMuxResponse(w), r, response)
 			if err != nil {
@@ -837,7 +839,8 @@ func (s *WsMuxTransport) retryQueuedDemandAfterRelease(g *wsMuxGen, owner contex
 		s.retryCapacityRequest(g, deadline)
 		return
 	}
-	if len(g.admissionSlots) < cap(g.admissionSlots) && g.ctx.Err() == nil && nowMillis() < deadline {
+	hasHeadroom := g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots)
+	if hasHeadroom && g.ctx.Err() == nil && nowMillis() < deadline {
 		g.capacityRequests.offerOnce(deadline)
 	}
 }
