@@ -411,18 +411,26 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 				break
 			}
 			f.want = int(f.hdr[0])<<8 | int(f.hdr[1])
-			if cap(f.body) < f.want {
-				f.body = make([]byte, 0, f.want)
-			} else {
-				f.body = f.body[:0]
+		}
+		if len(f.body) == 0 && len(p) >= f.want {
+			// UDPConn.WriteTo consumes the payload before returning. A
+			// complete frame needs no intermediate reassembly buffer.
+			payload := p[:f.want]
+			p = p[f.want:]
+			if err := f.send(payload); err != nil {
+				// Keep the consumed frame available if the caller retries,
+				// without retaining the caller's write buffer.
+				f.body = append(f.body, payload...)
+				return total - len(p), err
 			}
-			if f.want == 0 {
-				if err := f.send(nil); err != nil {
-					return total - len(p), err
-				}
-				f.hdrN = 0
-			}
+			f.hdrN, f.want = 0, 0
 			continue
+		}
+		if len(p) == 0 {
+			break
+		}
+		if len(f.body) == 0 && cap(f.body) < f.want {
+			f.body = make([]byte, 0, f.want)
 		}
 
 		need := f.want - len(f.body)
