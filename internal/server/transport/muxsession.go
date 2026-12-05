@@ -373,7 +373,11 @@ func (m muxSession) run(session *smux.Session) {
 			var announceErr error
 			if canAnnounce {
 				_ = stream.SetWriteDeadline(time.Now().Add(pairingWait(incomingConn.timeCreated)))
-				announceErr = utils.SendBinaryString(stream, incomingConn.remoteAddr)
+				if frame := incomingConn.targetFrame; frame != nil {
+					announceErr = frame.Send(stream)
+				} else {
+					announceErr = utils.SendBinaryString(stream, incomingConn.remoteAddr)
+				}
 				if announceErr == nil && m.proxyProtocol && !isUDPFlow(incomingConn.conn) {
 					announceErr = handlers.WriteProxyProtocol(incomingConn.conn, metrics.CountedConn(stream))
 				}

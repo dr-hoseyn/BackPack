@@ -11,7 +11,70 @@ import (
 
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/xtaci/smux"
 )
+
+func TestWSSMuxTCPListenerReusesItsTargetFrame(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 4}, silentLogger())
+	g := s.newGen(ctx)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		s.forwarder(g).accept(listener, drainTestTarget)
+	}()
+	defer func() { cancel(); listener.Close(); <-finished }()
+
+	var users [2]net.Conn
+	for i := range users {
+		users[i], err = net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer users[i].Close()
+	}
+	eventually(t, time.Second, func() bool {
+		g.localChannel.mu.Lock()
+		defer g.localChannel.mu.Unlock()
+		return g.localChannel.depth() == len(users)
+	}, "listener did not admit both TCP connections")
+	g.localChannel.mu.Lock()
+	first := g.localChannel.entries.Front()
+	firstFrame := first.Value.(LocalTCPConn).targetFrame
+	secondFrame := first.Next().Value.(LocalTCPConn).targetFrame
+	g.localChannel.mu.Unlock()
+	if firstFrame == nil || firstFrame != secondFrame {
+		t.Fatal("TCP connections did not share the listener's encoded target")
+	}
+
+	local, remote := net.Pipe()
+	defer local.Close()
+	defer remote.Close()
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	carrier, err := smux.Client(local, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer carrier.Close()
+	peer, err := smux.Server(remote, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	s.startCarrier(g, pooledMuxSession{Session: carrier, owner: ctx})
+	for _, user := range users {
+		stream := acceptDrainTestUser(t, peer)
+		checkDrainTestRelay(t, user, stream)
+		user.Close()
+		stream.Close()
+	}
+}
 
 type failedMuxListener struct {
 	net.Listener

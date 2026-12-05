@@ -8,35 +8,42 @@ import (
 	"time"
 )
 
-func SendBinaryString(conn interface{}, message string) error {
+// BinaryStringFrame holds an encoded length-prefixed string that can be sent
+// on multiple connections. The encoded bytes are immutable.
+type BinaryStringFrame struct {
+	data []byte
+}
+
+// EncodeBinaryString builds a frame for the standard 16-bit string protocol.
+func EncodeBinaryString(message string) (BinaryStringFrame, error) {
 	if len(message) > 65535 {
-		return fmt.Errorf("message exceeds the 16-bit frame length")
+		return BinaryStringFrame{}, fmt.Errorf("message exceeds the 16-bit frame length")
 	}
-	// Header size
 	const headerSize = 2
-
-	// Create a buffer with the appropriate size for the message
 	buf := make([]byte, headerSize+len(message))
-
-	// Encode the length of the message as a big-endian 2-byte unsigned integer
-	binary.BigEndian.PutUint16(buf[:headerSize], uint16(len(message)))
-
-	// Copy the message into the buffer after the length
+	binary.BigEndian.PutUint16(buf, uint16(len(message)))
 	copy(buf[headerSize:], message)
+	return BinaryStringFrame{data: buf}, nil
+}
 
-	switch c := conn.(type) {
-	case net.Conn:
-		// Send the buffer over the connection
-		if err := writeFrame(c, buf); err != nil {
-			return fmt.Errorf("failed to send message: %w", err)
-		}
+// Send writes the complete frame without modifying its bytes.
+func (f BinaryStringFrame) Send(conn net.Conn) error {
+	if err := writeFrame(conn, f.data); err != nil {
+		return fmt.Errorf("failed to send message: %w", err)
+	}
+	return nil
+}
 
-	default:
-		// Handle unsupported connection types
+func SendBinaryString(conn interface{}, message string) error {
+	frame, err := EncodeBinaryString(message)
+	if err != nil {
+		return err
+	}
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return fmt.Errorf("unsupported connection type: %T", conn)
 	}
-	// Successful
-	return nil
+	return frame.Send(c)
 }
 
 func ReceiveBinaryString(conn interface{}) (string, error) {

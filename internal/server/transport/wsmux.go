@@ -788,6 +788,7 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 	}
 	if s.config.Mode == config.WSSMUX {
 		drop := f.expireQueued
+		f.preencodeTCPTarget = true
 		f.expireQueued = func(local LocalTCPConn) {
 			g.queueTimeouts.Add(1)
 			drop(local)

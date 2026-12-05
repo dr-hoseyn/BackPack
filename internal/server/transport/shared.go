@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 )
 
@@ -260,6 +261,7 @@ type LocalTCPConn struct {
 	remoteAddr  string
 	timeCreated int64
 	pairing     *queuedMuxPairing
+	targetFrame *utils.BinaryStringFrame // immutable WSSMux TCP target reused by this listener
 }
 
 type LocalUDPConn struct {

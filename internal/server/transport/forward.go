@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/sirupsen/logrus"
 )
 
@@ -33,6 +34,8 @@ type portForwarder struct {
 	limits        *limiter
 	listeners     *listenerSet
 	log           *logrus.Logger
+
+	preencodeTCPTarget bool // WSSMux uses the same binary target on every stream
 
 	// tune applies the transport's socket options to an accepted user
 	// connection. Optional.
@@ -148,6 +151,12 @@ func (f portForwarder) listen(localAddr, remoteAddr string) {
 
 // accept admits the users of one forwarded port into the queue.
 func (f portForwarder) accept(listener net.Listener, remoteAddr string) {
+	var targetFrame *utils.BinaryStringFrame
+	if f.preencodeTCPTarget {
+		if frame, err := utils.EncodeBinaryString(remoteAddr); err == nil {
+			targetFrame = &frame
+		}
+	}
 	var backoff acceptBackoff
 	for {
 		select {
@@ -186,7 +195,7 @@ func (f portForwarder) accept(listener net.Listener, remoteAddr string) {
 		}
 		wrapped := f.limits.wrap(f.ctx, conn)
 
-		if f.offer(LocalTCPConn{conn: wrapped, remoteAddr: remoteAddr, timeCreated: nowMillis()}) {
+		if f.offer(LocalTCPConn{conn: wrapped, remoteAddr: remoteAddr, timeCreated: nowMillis(), targetFrame: targetFrame}) {
 			f.log.Debugf("forwarded port: accepted a client from %s", tcpConn.RemoteAddr().String())
 		} else {
 			// The queue is full: the tunnel is not keeping up, and holding the
