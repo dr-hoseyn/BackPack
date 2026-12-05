@@ -13,8 +13,23 @@ import (
 )
 
 func TestWSSMuxKeepsReceiveCapacityForASecondStream(t *testing.T) {
-	const receiveBudget = 512 << 10
-	const remainder = 64 << 10
+	for _, tt := range []struct {
+		name          string
+		receiveBudget int
+		remainder     int
+	}{
+		{name: "512 KiB buffer", receiveBudget: 512 << 10, remainder: 64 << 10},
+		{name: "256 KiB buffer", receiveBudget: 256 << 10, remainder: 32 << 10},
+		{name: "128 KiB buffer", receiveBudget: 128 << 10, remainder: 16 << 10},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testWSSMuxSiblingReceiveCapacity(t, tt.receiveBudget, tt.remainder)
+		})
+	}
+}
+
+func testWSSMuxSiblingReceiveCapacity(t *testing.T, receiveBudget, remainder int) {
+	t.Helper()
 	cfg := WSMuxSessionConfig(2, MuxSettings{
 		MaxFrameSize: 16 << 10, MaxReceiveBuffer: receiveBudget, MaxStreamBuffer: receiveBudget,
 	}, true)
@@ -90,7 +105,7 @@ func TestWSSMuxKeepsReceiveCapacityForASecondStream(t *testing.T) {
 		t.Fatalf("slow stream got %d additional bytes past its window, error %v", tailBytes, tailErr)
 	}
 	slowConsumer.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := io.CopyN(io.Discard, slowConsumer, receiveBudget-remainder); err != nil {
+	if _, err := io.CopyN(io.Discard, slowConsumer, int64(receiveBudget-remainder)); err != nil {
 		t.Fatal(err)
 	}
 	bulk.SetWriteDeadline(time.Now().Add(time.Second))
@@ -118,8 +133,11 @@ func TestWSSMuxReceiveHeadroomRespectsSessionSettings(t *testing.T) {
 		{name: "v1 has no stream credit", version: 1, secure: true, receive: receive, stream: receive, want: receive},
 		{name: "plain websocket", version: 2, receive: receive, stream: receive, want: receive},
 		{name: "already has room", version: 2, secure: true, receive: receive, stream: receive / 2, want: receive / 2},
-		{name: "reserve limited by initial credit", version: 2, secure: true, receive: 288 << 10, stream: 288 << 10, want: 256 << 10},
-		{name: "small configured window", version: 2, secure: true, receive: 128 << 10, stream: 128 << 10, want: 128 << 10},
+		{name: "advertised window below initial credit", version: 2, secure: true, receive: 288 << 10, stream: 288 << 10, want: 252 << 10},
+		{name: "small configured window", version: 2, secure: true, receive: 128 << 10, stream: 128 << 10, want: 112 << 10},
+		{name: "keep an existing small stream window", version: 2, secure: true, receive: 128 << 10, stream: 32 << 10, want: 32 << 10},
+		{name: "minimum window remains valid", version: 2, secure: true, receive: 1, stream: 1, want: 1},
+		{name: "smallest window with headroom", version: 2, secure: true, receive: 2, stream: 2, want: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := WSMuxSessionConfig(tt.version, MuxSettings{MaxReceiveBuffer: tt.receive, MaxStreamBuffer: tt.stream}, tt.secure)
