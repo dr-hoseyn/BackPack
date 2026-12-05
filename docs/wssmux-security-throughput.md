@@ -354,9 +354,11 @@ path of a local operator-controlled file. List the established data-carrier
 peer addresses, including their source ports, one per line, as observed by the
 server. The WSS Mux debug log lists these peers when this setting is enabled.
 Write replacements atomically. The scheduler excludes marked carriers from new
-admissions and preserves existing streams. If every ready carrier is marked,
-requests wait for an eligible carrier or until the pairing deadline. Clear the
-file to resume normal scheduling.
+admissions and preserves existing streams. A draining carrier still occupies
+its physical session slot. When queued users need more capacity and the server
+has room for another session, it asks the peer to open one within the pairing
+deadline. The client's session ceiling and route retry limits still apply.
+Clear the file to resume normal scheduling.
 
 The opt-in `TestWSSMuxDedicatedLivePath` fixture supports
 `BP_WSSMUX_LIVE_COMPARE=1`. It verifies 40 fresh TCP echoes while a single
@@ -408,12 +410,15 @@ environment variable BP_WSSMUX_INTERACTIVE_PORT to its local listening port.
 One physical carrier is preferred for that listener while it has no measured
 TCP send pressure or recent bulk activity, including on established streams.
 When it is busy, the scheduler can use a quieter ordinary carrier.
-Ordinary listeners use a healthy ordinary carrier first, including one
-carrying bulk traffic, and can borrow the reserved one when no healthy
-ordinary carrier is ready. The two request classes share the
-queue limit. Bulk leaves space for one interactive request when the queue has
-at least two slots, and a waiting bulk request gets a turn after at most three
-interactive admissions. Leave the variable unset for the default FIFO scheduler. Compare fresh p95/p99 and sustained verified goodput on your path.
+Ordinary listeners use ordinary carriers even when they are congested. When
+all ordinary carriers are full or opening streams, ordinary requests wait
+within their pairing deadline and interactive requests can still use the
+reserve. Ordinary listeners can borrow the reserve when it is the only
+eligible carrier. The two request classes share the queue limit. Bulk leaves
+space for one interactive request when the queue has at least two slots and
+gets a turn after at most three interactive admissions when a carrier can
+serve it. Leave the variable unset for the default FIFO scheduler. Compare
+fresh p95/p99 and sustained verified goodput on your path.
 
 If the reserved carrier drains or leaves, another ready carrier takes over
 the reservation.
