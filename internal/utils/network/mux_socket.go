@@ -92,10 +92,11 @@ func (c *muxSocket) Read(p []byte) (int, error) {
 }
 
 func (c *muxSocket) prepareWrite() error {
-	if c.timeout <= 0 && c.tuneBacklog == nil {
+	if c.timeout <= 0 && c.tuneBacklog == nil && c.progress == nil {
 		return nil
 	}
 	now := time.Now()
+	c.progress.startWrite(now)
 	if c.tuneBacklog != nil {
 		c.tuneBacklog(now)
 	}
@@ -103,7 +104,10 @@ func (c *muxSocket) prepareWrite() error {
 	// physical write too, without resetting its timer for every mux frame.
 	if c.timeout > 0 && c.deadline.Sub(now) <= c.timeout/2 {
 		c.deadline = now.Add(c.timeout)
-		return c.Conn.SetWriteDeadline(c.deadline)
+		if err := c.Conn.SetWriteDeadline(c.deadline); err != nil {
+			c.progress.finishWrite()
+			return err
+		}
 	}
 	return nil
 }
@@ -117,6 +121,7 @@ func (c *muxSocket) Write(p []byte) (int, error) {
 }
 
 func (c *muxSocket) writeResult(n, want int, err error, header []byte) (int, error) {
+	c.progress.finishWrite()
 	if err == nil && n != want {
 		err = io.ErrShortWrite
 	}

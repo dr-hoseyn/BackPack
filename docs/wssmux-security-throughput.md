@@ -230,6 +230,10 @@ selection before handing the request to its carrier. Admission retains the
 TCP pressure, bidirectional bulk activity, interactive preference, and
 readiness ordering.
 
+If a carrier's physical writer has been blocked for at least 100 ms,
+admission prefers an eligible sibling whose writer is making progress.
+The carrier can take new streams again when its write returns.
+
 The duplex stress workflow benchmarks concurrent admissions against the PR
 base. It reports queue and mutex wait p99, lock-hold p99, CPU, and TCP_INFO
 calls across 8, 32, 64 and 128 carriers. It measures an idle pool and a pool
