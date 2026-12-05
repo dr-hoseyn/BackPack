@@ -18,8 +18,8 @@ var muxWriteEpoch = time.Now()
 // for more flow-control credit. Keepalives, FINs, and other streams must not
 // extend a relay's idle window.
 type MuxWriteProgress struct {
-	streams    sync.Map     // stream ID to progress callback
-	writeSince atomic.Int64 // monotonic start offset, or zero when no write is in flight
+	streams    atomic.Pointer[sync.Map] // created only when a relay requests frame progress
+	writeSince atomic.Int64             // monotonic start offset, or zero when no write is in flight
 }
 
 func (m *MuxWriteProgress) startWrite(now time.Time) {
@@ -42,15 +42,26 @@ func (m *MuxWriteProgress) WriteStalled() bool {
 
 // Watch registers the relay for this stream until the returned function runs.
 func (m *MuxWriteProgress) Watch(id uint32, progress func()) func() {
-	m.streams.Store(id, progress)
-	return func() { m.streams.Delete(id) }
+	streams := m.streams.Load()
+	if streams == nil {
+		streams = new(sync.Map)
+		if !m.streams.CompareAndSwap(nil, streams) {
+			streams = m.streams.Load()
+		}
+	}
+	streams.Store(id, progress)
+	return func() { streams.Delete(id) }
 }
 
 func (m *MuxWriteProgress) wrote(header []byte, n int) {
 	if m == nil || n <= smuxHeaderSize || len(header) < smuxHeaderSize || header[1] != smuxDataCommand {
 		return
 	}
-	if progress, ok := m.streams.Load(binary.LittleEndian.Uint32(header[4:8])); ok {
+	streams := m.streams.Load()
+	if streams == nil {
+		return
+	}
+	if progress, ok := streams.Load(binary.LittleEndian.Uint32(header[4:8])); ok {
 		progress.(func())()
 	}
 }
