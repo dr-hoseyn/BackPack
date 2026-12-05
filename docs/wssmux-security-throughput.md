@@ -420,10 +420,11 @@ gets a turn after at most three interactive admissions when a carrier can
 serve it. Leave the variable unset for the default FIFO scheduler. Compare
 fresh p95/p99 and sustained verified goodput on your path.
 
-If the reserved carrier drains or leaves, another ready carrier takes over
-the reservation. After ordinary traffic borrows the only usable carrier, an
-idle sibling can take over the reservation when it becomes ready. Open
-ordinary relays stay on their original carrier.
+If the reserved carrier drains or leaves, the scheduler prefers an idle
+carrier for the reservation. When all ready carriers are busy, one holds
+the reservation and can pass it to an idle sibling. An idle sibling can also
+take over after ordinary traffic borrows the only usable carrier. Open
+relays stay on their original carrier.
 
 ## Experimental stream resume sidecar
 

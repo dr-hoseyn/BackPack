@@ -40,6 +40,75 @@ func TestWSSMuxInteractiveReserveMovesToAnExistingCarrier(t *testing.T) {
 	}
 }
 
+func TestWSSMuxMovingTheInteractiveReservePrefersAnIdleCarrier(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		drain     bool
+		idleReady bool
+		idleLater bool
+	}{
+		{name: "reserve departs", idleReady: true},
+		{name: "reserve drains", drain: true, idleReady: true},
+		{name: "all surviving carriers are busy"},
+		{name: "a busy survivor becomes idle", idleLater: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			q.interactive = &muxInteractiveQueue{port: 9001}
+			first := wsMuxWaiter(0, nil)
+			var draining atomic.Bool
+			first.draining = draining.Load
+			busy := wsMuxWaiter(1, nil)
+			busy.bulkStreams.Store(1)
+			laterLoad := 1
+			if tt.idleReady {
+				laterLoad = 0
+			}
+			later := wsMuxWaiter(laterLoad, nil)
+			q.wait(first)
+			q.wait(busy)
+			q.wait(later)
+
+			if tt.drain {
+				q.applyDrain(func() { draining.Store(true) })
+			} else {
+				q.leave(first)
+			}
+
+			reserve, ordinary := busy, later
+			if tt.idleReady {
+				reserve, ordinary = later, busy
+			}
+			if q.interactive.reserved != reserve {
+				t.Fatal("the replacement reserve did not prefer the idle carrier")
+			}
+			if tt.idleLater {
+				q.unwait(later)
+				if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 1}, nil) {
+					t.Fatal("interactive request was rejected on the shared reserve")
+				}
+				takeScheduledWSMux(t, q, busy, 1)
+				busy.slots <- struct{}{} // the two active relays and the next opener
+				q.wait(busy)
+				<-later.slots // the sibling's existing relay finishes
+				q.wait(later)
+				reserve, ordinary = later, busy
+			}
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 2}, nil) {
+				t.Fatal("ordinary request was rejected")
+			}
+			takeScheduledWSMux(t, q, ordinary, 2)
+			if q.interactive.reserved != reserve {
+				t.Fatal("the reserve did not move to the carrier that became idle")
+			}
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 3}, nil) {
+				t.Fatal("interactive request was rejected")
+			}
+			takeScheduledWSMux(t, q, reserve, 3)
+		})
+	}
+}
+
 func TestWSSMuxReranksWhenAnOpeningCarrierGivesUpTheReserve(t *testing.T) {
 	t.Run("worker departure", func(t *testing.T) { testWSSMuxReserveLossDuringRanking(t, false) })
 	t.Run("wire closed before worker departure", func(t *testing.T) { testWSSMuxReserveLossDuringRanking(t, true) })

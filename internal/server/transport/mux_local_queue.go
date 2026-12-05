@@ -49,7 +49,7 @@ type muxInteractiveQueue struct {
 	selected       bool
 	run            int
 	reserved       *muxQueueWaiter
-	borrowed       bool // the reserve is carrying only ordinary assignments
+	shared         bool // the reserve was borrowed or assigned to a busy carrier
 	reserveVersion uint64
 	carriers       map[*muxQueueWaiter]struct{} // includes carriers that are opening or full
 }
@@ -142,7 +142,7 @@ func (i *muxInteractiveQueue) setReserved(waiter *muxQueueWaiter) {
 		waiter.interactive.Store(true)
 	}
 	i.reserved = waiter
-	i.borrowed = false
+	i.shared = false
 	i.reserveVersion++
 }
 
@@ -151,27 +151,31 @@ func (q *muxLocalQueue) reserveInteractiveCarrier(i *muxInteractiveQueue) {
 	keep := reserve != nil && !reserve.unavailable()
 	if keep {
 		if reserve.readySince != 0 && len(reserve.slots) == 1 {
-			i.borrowed = false
+			i.shared = false
 		}
-		// After single-carrier fallback, an idle sibling can take the
-		// reservation while existing ordinary relays stay where they are.
-		if !i.borrowed || (q.selected == reserve && i.selected) {
+		if !i.shared || (q.selected == reserve && i.selected) {
 			return
 		}
 	}
+	// Prefer a carrier with only its speculative slot. A busy fallback
+	// protects interactive admission until an idle carrier can take over.
+	var busy *muxQueueWaiter
 	for _, waiter := range q.readyWaiters {
 		// An assigned ordinary carrier is about to leave the ready set.
 		if waiter == reserve || waiter.unavailable() || (waiter == q.selected && !i.selected) {
 			continue
 		}
-		if keep && len(waiter.slots) != 1 {
-			continue
+		if len(waiter.slots) == 1 {
+			i.setReserved(waiter)
+			return
 		}
-		i.setReserved(waiter)
-		return
+		if busy == nil {
+			busy = waiter
+		}
 	}
 	if !keep {
-		i.setReserved(nil)
+		i.setReserved(busy)
+		i.shared = busy != nil
 	}
 }
 
@@ -785,10 +789,9 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 	}
 	if i := q.interactive; i != nil {
 		interactive := entries == &i.entries
-		if waiter != nil && waiter == i.reserved {
-			// The opener already holds one slot. With only that slot
-			// present, an ordinary assignment starts a borrowed reserve.
-			i.borrowed = !interactive && (i.borrowed || len(waiter.slots) == 1)
+		if !interactive && waiter != nil && waiter == i.reserved && len(waiter.slots) == 1 {
+			// The ordinary assignment borrows an idle reserve.
+			i.shared = true
 		}
 		if interactive {
 			i.run = min(3, i.run+1)
