@@ -358,7 +358,9 @@ Write replacements atomically. The scheduler excludes marked carriers from new
 admissions and preserves existing streams. A draining carrier occupies its
 physical slot until it closes. With negotiated idle retirement, a marked
 carrier can release its slot after the idle period even at the pool floor or
-while users are queued. When waiting users need more capacity, the server
+while users are queued. If the physical limit is full and queued users need
+capacity, an idle draining carrier can yield one slot before that timer.
+When waiting users need more capacity, the server
 requests a replacement within their original pairing deadline as soon as a
 slot is available. The client's session ceiling and route retry limits still
 apply.

@@ -169,6 +169,8 @@ type muxSession struct {
 	// atomically reserves one excess session's removal above the pool floor.
 	idleRetire  func() bool
 	idleTimeout time.Duration
+	// A marked carrier can yield its slot once it is idle and users need it.
+	retireDraining func() bool
 }
 
 func (m muxSession) add(counter *int32, delta int32) {
@@ -250,8 +252,13 @@ func (m muxSession) run(session *smux.Session) {
 	}()
 	var waiter *muxQueueWaiter
 	var bulkStreams *atomic.Int32
+	var drainRetire chan struct{}
 	if m.local.waiters != nil {
 		waiter = &muxQueueWaiter{ready: make(chan struct{}, 1), slots: counter, done: session.CloseChan(), ownerDone: m.ctx.Done(), pressure: m.pressure, rtt: m.rtt, bulk: m.bulk, draining: m.draining}
+		if m.retireDraining != nil {
+			drainRetire = make(chan struct{}, 1)
+			waiter.drainRetire = drainRetire
+		}
 		if m.local.traceStages {
 			m.local.registerTraceCarrier(waiter, m.traceCarrier)
 		}
@@ -261,6 +268,12 @@ func (m muxSession) run(session *smux.Session) {
 		defer m.local.leave(waiter)
 	}
 
+	retireDraining := func() bool {
+		// The opener holds one speculative slot. No active relay or stream
+		// may remain when the worker retires the carrier.
+		return drainRetire != nil && m.draining() && len(counter) == 1 &&
+			session.NumStreams() == 0 && m.retireDraining()
+	}
 	for {
 		// A worker can start after its owner was replaced. Do not take a new
 		// user's connection when cancellation and the queue are both ready.
@@ -277,6 +290,10 @@ func (m muxSession) run(session *smux.Session) {
 		}
 
 		ready := m.local.wait(waiter)
+		if retireDraining() {
+			retired = true
+			return
+		}
 		select {
 		case <-m.ctx.Done():
 			return
@@ -287,6 +304,14 @@ func (m muxSession) run(session *smux.Session) {
 		// so a session has to notice its own end.
 		case <-session.CloseChan():
 			return
+
+		case <-drainRetire:
+			if retireDraining() {
+				retired = true
+				return
+			}
+			<-counter
+			continue
 
 		case <-idleTick:
 			m.local.unwait(waiter)
@@ -481,6 +506,12 @@ func (m muxSession) run(session *smux.Session) {
 				}
 				m.add(m.streams, -1)
 				idleClock.releaseSlot(counter)
+				if drainRetire != nil && len(counter) <= 1 && m.draining() {
+					select {
+					case drainRetire <- struct{}{}:
+					default:
+					}
+				}
 			}()
 		}
 	}

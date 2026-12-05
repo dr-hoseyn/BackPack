@@ -644,6 +644,9 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	}
 	if g.drain != nil {
 		loop.releaseSessionCount = func() { s.countCarrier(g, session.drainPeer, -1) }
+		if session.idleFloor > 0 && session.admissionReleased != nil && session.draining != nil {
+			loop.retireDraining = func() bool { return s.retireDrainingCarrier(g, session) }
+		}
 	}
 	go loop.run(session.Session)
 }
@@ -712,6 +715,30 @@ func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession
 			return false
 		}
 	}
+	return s.retireCarrierLocked(g, session, floor)
+}
+
+func (s *WsMuxTransport) retireDrainingCarrier(g *wsMuxGen, session pooledMuxSession) bool {
+	queue := g.localChannel
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	if queue.depth() == 0 || !g.drain.marked(session.drainPeer) || g.hasAdmissionHeadroom() ||
+		(g.drain.retiring != nil && !muxCarrierClosed(g.drain.retiring)) {
+		return false
+	}
+	eligible := atomic.LoadInt32(&s.sessionCounter) - g.drain.draining
+	if !muxNeedsCapacity(atomic.LoadInt32(&s.streamCounter), eligible, s.config.MuxCon, s.logger) ||
+		!s.retireCarrierLocked(g, session, 0) {
+		return false
+	}
+	g.drain.retiring = session.admissionReleased
+	return true
+}
+
+// The caller holds counterMutex while removing the carrier from capacity counts.
+func (s *WsMuxTransport) retireCarrierLocked(g *wsMuxGen, session pooledMuxSession, floor int) bool {
 	if !s.retireIdleSessionLocked(g.ctx, session.owner, &s.sessionCounter, floor) {
 		return false
 	}
@@ -821,7 +848,11 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	streams := atomic.AddInt32(&s.streamCounter, 1)
 	eligible, canRequest := g.capacityForNewUser(atomic.LoadInt32(&s.sessionCounter))
 	s.counterMutex.Unlock()
-	if canRequest && muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+	if !canRequest {
+		g.notifyDrainCapacity()
+		return
+	}
+	if muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
 		s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
 	}
 }

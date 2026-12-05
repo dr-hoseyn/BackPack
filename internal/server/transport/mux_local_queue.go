@@ -55,6 +55,7 @@ type muxInteractiveQueue struct {
 
 type muxQueueWaiter struct {
 	ready       chan struct{}
+	drainRetire chan struct{}
 	slots       chan struct{}
 	done        <-chan struct{}
 	ownerDone   <-chan struct{}
@@ -162,6 +163,23 @@ func (q *muxLocalQueue) hasPending() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.depth() != 0
+}
+
+// Only the carrier's worker can retire it. Ask one idle draining worker
+// to recheck the waiting demand and physical admission limit.
+func (q *muxLocalQueue) wakeIdleDrainingCarrier() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, waiter := range q.readyWaiters {
+		if waiter.drainRetire == nil || waiter.isClosed() || len(waiter.slots) != 1 || !waiter.draining() {
+			continue
+		}
+		select {
+		case waiter.drainRetire <- struct{}{}:
+		default:
+		}
+		return
+	}
 }
 
 // latestQueuedAdmission keeps a replacement request live for the newest

@@ -20,6 +20,7 @@ type wsMuxDrain struct {
 	// Counts change with sessionCounter under the transport's counterMutex.
 	liveByPeer map[netip.AddrPort]int32
 	draining   int32
+	retiring   <-chan struct{} // counted out but still holds its physical slot
 	wakeup     chan struct{}
 }
 
@@ -143,12 +144,17 @@ func (s *WsMuxTransport) recheckDrainCapacity(g *wsMuxGen) {
 	s.counterMutex.Lock()
 	hasHeadroom := g.hasAdmissionHeadroom()
 	eligible := atomic.LoadInt32(&s.sessionCounter) - g.drain.draining
+	draining := g.drain.draining
 	streams := atomic.LoadInt32(&s.streamCounter)
 	s.counterMutex.Unlock()
 	deadline := created + pairingTimeout.Milliseconds()
-	if hasHeadroom && g.ctx.Err() == nil && nowMillis() < deadline &&
-		muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+	if g.ctx.Err() != nil || nowMillis() >= deadline || !muxNeedsCapacity(streams, eligible, s.config.MuxCon, s.logger) {
+		return
+	}
+	if hasHeadroom {
 		g.capacityRequests.offerOnce(deadline)
+	} else if draining > 0 {
+		g.localChannel.wakeIdleDrainingCarrier()
 	}
 }
 
