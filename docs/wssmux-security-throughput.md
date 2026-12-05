@@ -151,6 +151,10 @@ raise the explicit ceiling/admission settings if measured concurrency needs it.
 include pending dials and must be at least `connection_pool`. Existing edits
 preserve these settings and the client trust settings.
 
+For WSSMux using smux v2, a stream window close to the session receive
+limit is reduced to leave up to 64 KiB for sibling streams. This applies
+when the session window exceeds smux's initial 256 KiB stream credit.
+
 Do not constrain idle users using a theoretical sum of maximum buffer sizes.
 Measure resident memory and live workload. Conversely, a large lazy window
 still costs real RAM if enough peers fill it. Existing safe idle retirement and

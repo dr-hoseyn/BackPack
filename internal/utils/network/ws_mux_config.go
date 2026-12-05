@@ -12,6 +12,9 @@ const (
 	DefaultMuxFrameSize     = 32768
 	DefaultMuxReceiveBuffer = 32 << 20
 	DefaultMuxStreamBuffer  = 16 << 20
+
+	wssMuxReceiveHeadroom   = 64 << 10  // room for one maximum-size inbound frame
+	smuxInitialStreamWindow = 256 << 10 // smux v2 gives every new stream this much credit
 )
 
 // WSMuxSessionConfig sets up the same smux parameters for validation and for
@@ -25,6 +28,13 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 	}
 	if settings.MaxStreamBuffer <= 0 {
 		settings.MaxStreamBuffer = DefaultMuxStreamBuffer
+	}
+	if secure && (version == MuxVersionAuto || version == 2) &&
+		settings.MaxReceiveBuffer > smuxInitialStreamWindow && settings.MaxStreamBuffer <= settings.MaxReceiveBuffer {
+		// Keep a paused consumer from exhausting the carrier's shared
+		// receive buffer. Auto can negotiate v2 after this config is built.
+		limit := max(smuxInitialStreamWindow, settings.MaxReceiveBuffer-wssMuxReceiveHeadroom)
+		settings.MaxStreamBuffer = min(settings.MaxStreamBuffer, limit)
 	}
 	settings.MaxFrameSize = WSMuxFrameSize(settings.MaxFrameSize, secure)
 	return SmuxConfig(ResolveStaticMuxVersion(version), settings)
