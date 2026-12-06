@@ -80,6 +80,73 @@ func TestWSSBearerTokenRequiresVerifiedCertificate(t *testing.T) {
 	}
 }
 
+func TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears(t *testing.T) {
+	var requests atomic.Int32
+	upgrader := websocket.Upgrader{Subprotocols: []string{WSMuxBinaryProtocol}}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer private-test-token" {
+			t.Error("missing bearer token")
+		}
+		if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
+			conn.Close()
+		}
+	}))
+	defer srv.Close()
+
+	options := trustTestWSS(t, srv)
+	bundle, err := os.ReadFile(options.CAFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(options.CAFile); err != nil {
+		t.Fatal(err)
+	}
+	dial := func(path string) error {
+		conn, err := WebSocketDialer(t.Context(), nil, srv.Listener.Addr().String(), "", path,
+			2*time.Second, time.Second, true, "private-test-token", config.WSSMUX, true, 1, 0, 0, 0, options)
+		if conn != nil {
+			conn.Close()
+		}
+		return err
+	}
+	if err := dial("/channel"); err == nil {
+		t.Fatal("missing CA permitted a TLS connection")
+	}
+	if err := os.WriteFile(options.CAFile, []byte("incomplete PEM"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dial("/channel"); err == nil {
+		t.Fatal("incomplete CA permitted a TLS connection")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("credential was sent without verified TLS")
+	}
+	if err := os.WriteFile(options.CAFile, bundle, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := []string{"/channel", "/tunnel", "/tunnel", "/tunnel"}
+	dials := make(chan error, len(paths))
+	for _, path := range paths {
+		go func() { dials <- dial(path) }()
+	}
+	for range paths {
+		if err := <-dials; err != nil {
+			t.Errorf("dial after CA was restored: %v", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	if err := os.Remove(options.CAFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := dial("/tunnel"); err != nil {
+		t.Fatalf("transport did not retain the successfully loaded roots: %v", err)
+	}
+}
+
 func TestWSSLegacyModeRequiresVerifiedTLS(t *testing.T) {
 	var requests atomic.Int32
 	up := websocket.Upgrader{}
