@@ -17,8 +17,8 @@ func TestWSSMuxUDPIdleCloseCancelsBandwidthWait(t *testing.T) {
 	for _, direction := range []string{"read", "write"} {
 		t.Run(direction, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				fw := &udpForwarder{logger: quietLogger(), batchReads: true, flows: make(map[netip.AddrPort]*udpFlow)}
-				flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5000"))
+				fw := &udpForwarder{logger: quietLogger(), batchReads: true, flows: make(map[udpFlowKey]*udpFlow)}
+				flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:5000")})
 				fw.flows[flow.key] = flow
 				bucket := rate.NewLimiter(0.01, 16)
 				bucket.AllowN(time.Now(), bucket.Burst())
@@ -66,9 +66,9 @@ func TestWSSMuxUDPIdleCloseCancelsBandwidthWait(t *testing.T) {
 
 func TestUDPReaperKeepsAFlowThatBecameActiveDuringTheSweep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fw := &udpForwarder{logger: quietLogger(), batchReads: true, flows: make(map[netip.AddrPort]*udpFlow)}
-		first := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5000"))
-		second := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5001"))
+		fw := &udpForwarder{logger: quietLogger(), batchReads: true, flows: make(map[udpFlowKey]*udpFlow)}
+		first := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:5000")})
+		second := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:5001")})
 		time.Sleep(2 * udpIdleTimeout)
 		fw.flows[first.key], fw.flows[second.key] = first, second
 		first.writeMu.Lock()
@@ -120,8 +120,8 @@ func TestUDPReaperKeepsAFlowThatBecameActiveDuringTheSweep(t *testing.T) {
 
 func TestUDPReaperMeasuresIdleTimeFromTheLastDatagram(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fw := &udpForwarder{logger: quietLogger(), flows: make(map[netip.AddrPort]*udpFlow)}
-		flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:5000"))
+		fw := &udpForwarder{logger: quietLogger(), flows: make(map[udpFlowKey]*udpFlow)}
+		flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:5000")})
 		fw.flows[flow.key] = flow
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

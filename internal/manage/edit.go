@@ -3,7 +3,6 @@ package manage
 import (
 	"fmt"
 	"net"
-	"slices"
 	"strings"
 
 	"github.com/backpack/backpack/config"
@@ -142,24 +141,18 @@ func SetFallbackAddrs(name string, addrs []string, apply ...func(TunnelSpec) err
 	return applySpecUsing(s, apply)
 }
 
-// Route overrides belong to an endpoint even when it changes between primary
-// and fallback. Rebuild the map for an address edit so a preview does not
-// modify the loaded settings and only addresses in the new list keep overrides.
+// Route overrides stay with configured endpoints across address edits.
 func retainWSMuxEndpointOverrides(s *TunnelSpec) error {
 	if len(s.WSSMuxRoutes) == 0 {
 		return nil
 	}
-	client := config.ClientConfig{RemoteAddr: s.RemoteAddr, FallbackAddrs: s.FallbackAddrs}
-	if err := client.NormalizeEndpoints(); err != nil {
+	client := config.ClientConfig{
+		RemoteAddr: s.RemoteAddr, FallbackAddrs: s.FallbackAddrs, WSSMuxRoutes: s.WSSMuxRoutes,
+	}
+	if err := client.NormalizeEditedEndpoints(); err != nil {
 		return err
 	}
-	routes := make(map[string]config.WSSMuxRoute)
-	for endpoint, route := range s.WSSMuxRoutes {
-		if endpoint == client.RemoteAddr || slices.Contains(client.FallbackAddrs, endpoint) {
-			routes[endpoint] = route
-		}
-	}
-	s.WSSMuxRoutes = routes
+	s.WSSMuxRoutes = client.WSSMuxRoutes
 	return nil
 }
 

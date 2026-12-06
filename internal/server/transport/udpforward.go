@@ -69,11 +69,12 @@ type udpForwarder struct {
 	// target is the address on the far side, already marked as UDP.
 	target string
 
-	batchReads bool
-	queueBytes int
+	batchReads   bool
+	queueBytes   int
+	replyControl []byte // reusable by the port reader when packet info is enabled
 
 	mu        sync.Mutex
-	flows     map[netip.AddrPort]*udpFlow
+	flows     map[udpFlowKey]*udpFlow
 	retiring  map[*udpFlow]struct{} // replaced flows whose cleanup is still running
 	closed    bool
 	closeOnce sync.Once
@@ -95,12 +96,19 @@ func newUDPForwarder(logger *logrus.Logger, localAddr, remoteAddr string) (*udpF
 	if err != nil {
 		return nil, err
 	}
-	return &udpForwarder{
+	fw := &udpForwarder{
 		conn:   conn,
 		logger: logger,
 		target: network.MarkUDP(remoteAddr),
-		flows:  map[netip.AddrPort]*udpFlow{},
-	}, nil
+		flows:  make(map[udpFlowKey]*udpFlow),
+	}
+	if conn.LocalAddr().(*net.UDPAddr).IP.IsUnspecified() {
+		fw.replyControl, err = enableUDPReplyPaths(conn)
+		if err != nil {
+			logger.Warnf("could not preserve the local reply address on UDP port %s: %v", conn.LocalAddr(), err)
+		}
+	}
+	return fw, nil
 }
 
 // startUDPForward binds the UDP side of a forwarded port and reads from it
@@ -123,7 +131,7 @@ func startUDPForward(ctx context.Context, logger *logrus.Logger, localAddr, remo
 
 	fw, err := newUDPForwarder(logger, localAddr, remoteAddr)
 	if err != nil {
-		logger.Warnf("forwarded port %s carries TCP only — its UDP side could not be opened: %v", localAddr, err)
+		logger.Warnf("could not open forwarded UDP port %s: %v", localAddr, err)
 		return
 	}
 	fw.batchReads = batchReads
@@ -135,11 +143,11 @@ func startUDPForward(ctx context.Context, logger *logrus.Logger, localAddr, remo
 	fw.run(admit)
 }
 
-// run reads datagrams and files each one under its source address.
+// run reads datagrams and routes each one to its flow.
 func (fw *udpForwarder) run(admit func(conn net.Conn, target string) bool) {
 	buf := make([]byte, network.MaxDatagram)
 	for {
-		n, peer, err := fw.conn.ReadFromUDPAddrPort(buf)
+		n, key, err := fw.readDatagram(buf)
 		if err != nil {
 			fw.mu.Lock()
 			closed := fw.closed
@@ -151,15 +159,40 @@ func (fw *udpForwarder) run(admit func(conn net.Conn, target string) bool) {
 			continue
 		}
 
-		if !fw.deliver(peer, buf[:n], admit) {
+		if !fw.deliver(key, buf[:n], admit) {
 			return
 		}
 	}
 }
 
+// Include the local reply address so packets from one peer to two local IPs
+// have independent flows and each reply uses the IP that received the packet.
+type udpFlowKey struct {
+	peer  netip.AddrPort
+	reply udpReplyPath
+}
+
+type udpReplyPath struct {
+	source  netip.Addr
+	ifIndex uint32 // needed for link-local IPv6 addresses
+}
+
+func (fw *udpForwarder) readDatagram(buf []byte) (int, udpFlowKey, error) {
+	if fw.replyControl == nil {
+		n, peer, err := fw.conn.ReadFromUDPAddrPort(buf)
+		return n, udpFlowKey{peer: peer}, err
+	}
+	n, oobn, _, peer, err := fw.conn.ReadMsgUDPAddrPort(buf, fw.replyControl)
+	key := udpFlowKey{peer: peer}
+	if err == nil {
+		key.reply = parseUDPReplyPath(fw.replyControl[:oobn], peer.Addr().Unmap().Is4())
+	}
+	return n, key, err
+}
+
 // deliver passes the datagram to the current flow or admits a replacement.
 // A closed flow can remain in the map while it finishes cleaning up.
-func (fw *udpForwarder) deliver(peer netip.AddrPort, payload []byte, admit func(net.Conn, string) bool) bool {
+func (fw *udpForwarder) deliver(key udpFlowKey, payload []byte, admit func(net.Conn, string) bool) bool {
 	var closed *udpFlow
 	for {
 		fw.mu.Lock()
@@ -168,7 +201,7 @@ func (fw *udpForwarder) deliver(peer netip.AddrPort, payload []byte, admit func(
 			return false
 		}
 		// The value key preserves IPv6 zones without formatting the address.
-		flow, known := fw.flows[peer]
+		flow, known := fw.flows[key]
 		if known && flow == closed {
 			if fw.retiring == nil {
 				fw.retiring = make(map[*udpFlow]struct{})
@@ -177,8 +210,8 @@ func (fw *udpForwarder) deliver(peer netip.AddrPort, payload []byte, admit func(
 			known = false
 		}
 		if !known {
-			flow = newUDPFlow(fw, peer)
-			fw.flows[peer] = flow
+			flow = newUDPFlow(fw, key)
+			fw.flows[key] = flow
 		}
 		fw.mu.Unlock()
 
@@ -188,7 +221,7 @@ func (fw *udpForwarder) deliver(peer netip.AddrPort, payload []byte, admit func(
 			continue
 		}
 		if !known && !admit(flow, fw.target) {
-			fw.logger.Warnf("could not start a UDP flow from %s — dropping it; the next packet will try again", peer)
+			fw.logger.Warnf("could not start a UDP flow from %s — dropping it; the next packet will try again", key.peer)
 			flow.Close()
 		}
 		return true
@@ -247,7 +280,7 @@ func (fw *udpForwarder) Close() error {
 	return nil
 }
 
-func (fw *udpForwarder) forget(key netip.AddrPort, f *udpFlow) {
+func (fw *udpForwarder) forget(key udpFlowKey, f *udpFlow) {
 	fw.mu.Lock()
 	// Only if it is still the same flow: a peer that came back after a reap
 	// has a newer one under this key, and removing that would strand it.
@@ -266,9 +299,10 @@ func (fw *udpForwarder) forget(key netip.AddrPort, f *udpFlow) {
 // tunnel and sends them back to the source. Both are called by the generic
 // relay, which knows nothing about datagrams.
 type udpFlow struct {
-	fwd  *udpForwarder
-	peer *net.UDPAddr
-	key  netip.AddrPort
+	fwd          *udpForwarder
+	peer         *net.UDPAddr
+	key          udpFlowKey
+	replyControl []byte // marshaled once for this flow
 
 	in   chan []byte
 	done chan struct{}
@@ -293,14 +327,15 @@ type udpFlow struct {
 	want int
 }
 
-func newUDPFlow(fw *udpForwarder, peer netip.AddrPort) *udpFlow {
+func newUDPFlow(fw *udpForwarder, key udpFlowKey) *udpFlow {
 	return &udpFlow{
-		fwd:     fw,
-		peer:    net.UDPAddrFromAddrPort(peer),
-		key:     peer,
-		in:      make(chan []byte, udpFlowQueue),
-		done:    make(chan struct{}),
-		started: time.Now(),
+		fwd:          fw,
+		peer:         net.UDPAddrFromAddrPort(key.peer),
+		key:          key,
+		replyControl: key.reply.controlMessage(),
+		in:           make(chan []byte, udpFlowQueue),
+		done:         make(chan struct{}),
+		started:      time.Now(),
 	}
 }
 
@@ -417,6 +452,7 @@ func (f *udpFlow) releaseFrame(frame []byte) {
 // Write reassembles framed datagrams out of whatever the tunnel hands over and
 // sends each completed one back to the source address.
 func (f *udpFlow) Write(p []byte) (int, error) {
+	const retainedReplyBytes = 2 << 10
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	total := len(p)
@@ -454,7 +490,11 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 			break
 		}
 		if len(f.body) == 0 && cap(f.body) < f.want {
-			f.body = make([]byte, 0, f.want)
+			if f.want > retainedReplyBytes {
+				f.body = network.GetDatagramBuffer(f.want)[:0]
+			} else {
+				f.body = make([]byte, 0, f.want)
+			}
 		}
 
 		need := f.want - len(f.body)
@@ -468,10 +508,23 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 				return total - len(p), err
 			}
 			f.hdrN, f.want = 0, 0
-			f.body = f.body[:0]
+			// Keep room for small replies. A large fragmented packet
+			// needs its buffer only until the UDP socket accepts it.
+			if cap(f.body) > retainedReplyBytes {
+				f.releaseReplyBuffer()
+			} else {
+				f.body = f.body[:0]
+			}
 		}
 	}
 	return total, nil
+}
+
+// releaseReplyBuffer requires writeMu. The next borrower can write immediately.
+func (f *udpFlow) releaseReplyBuffer() {
+	body := f.body
+	f.body = nil
+	network.PutDatagramBuffer(body)
 }
 
 // send puts one datagram back on the wire, from the forwarded port itself so
@@ -480,7 +533,11 @@ func (f *udpFlow) send(payload []byte) error {
 	if !f.touch() {
 		return net.ErrClosed
 	}
-	_, err := f.fwd.conn.WriteToUDPAddrPort(payload, f.key)
+	if f.replyControl != nil {
+		_, _, err := f.fwd.conn.WriteMsgUDPAddrPort(payload, f.replyControl, f.key.peer)
+		return err
+	}
+	_, err := f.fwd.conn.WriteToUDPAddrPort(payload, f.key.peer)
 	return err
 }
 
@@ -522,7 +579,7 @@ func (f *udpFlow) Close() error {
 	drained:
 		f.readMu.Unlock()
 		f.writeMu.Lock()
-		f.body = nil
+		f.releaseReplyBuffer()
 		f.writeMu.Unlock()
 		f.fwd.forget(f.key, f)
 	})

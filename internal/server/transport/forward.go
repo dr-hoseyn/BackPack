@@ -110,7 +110,7 @@ func eachForward(ctx context.Context, ports []string, log *logrus.Logger, bind f
 	}
 }
 
-// listen serves one forwarded port until the generation ends.
+// listen serves the available protocols on one forwarded port until shutdown.
 func (f portForwarder) listen(localAddr, remoteAddr string) {
 	// Counted so a restart can wait for the port to be free again.
 	if !f.listeners.hold(f.ctx) {
@@ -121,30 +121,22 @@ func (f portForwarder) listen(localAddr, remoteAddr string) {
 	lc := net.ListenConfig{KeepAlive: max(f.tcpKeepAlive, 0)}
 	listener, err := lc.Listen(f.ctx, "tcp", localAddr)
 	if err != nil {
-		// Not fatal: one port being taken must not stop the others.
-		f.log.Error(bindFailure("forwarded port", localAddr, err))
-		return
+		// The same port number can still be available over UDP.
+		f.log.Error(bindFailure("forwarded TCP port", localAddr, err))
+	} else {
+		defer listener.Close()
+		f.log.Infof("listener started successfully, listening on address: %s", listener.Addr())
+		go f.accept(listener, remoteAddr)
 	}
-	defer listener.Close()
 
-	f.log.Infof("listener started successfully, listening on address: %s", listener.Addr().String())
-
-	go f.accept(listener, remoteAddr)
-
-	// The same port number, over UDP, when the tunnel forwards UDP. Its flows
-	// travel through the tunnel exactly like TCP connections do.
 	if f.acceptUDP {
-		udpStopped := make(chan struct{})
-		go func() {
-			defer close(udpStopped)
-			startUDPForward(f.ctx, f.log, localAddr, remoteAddr, f.batchUDPReads, f.udpQueueBytes, f.admitUDP)
-		}()
-		// This listener's ownership covers its UDP sibling too. A reload
-		// must not return the TCP port while UDP is still closing.
-		defer func() { <-udpStopped }()
+		// Keep listener ownership until the UDP socket and flows have closed.
+		startUDPForward(f.ctx, f.log, localAddr, remoteAddr, f.batchUDPReads, f.udpQueueBytes, f.admitUDP)
 	}
-
-	<-f.ctx.Done()
+	if listener != nil {
+		// TCP continues serving if the UDP side could not start.
+		<-f.ctx.Done()
+	}
 }
 
 // accept admits the users of one forwarded port into the queue.

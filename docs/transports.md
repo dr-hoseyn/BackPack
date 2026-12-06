@@ -555,7 +555,9 @@ Two things make these more than "WS with TLS":
 **Certificate:** at setup you can get a **Let's Encrypt** certificate
 (renewed automatically, needs a domain pointing at the server) or use a
 self-signed one. This is asked during tunnel creation, and can be changed later
-from **Edit → Certificate**.
+from **Edit → Certificate**. For file-backed TLS, the listener loads a valid
+replacement certificate and key for new handshakes. Established carriers
+stay open during renewal, including while the two files are being replaced.
 
 > **CDN note:** to sit behind a CDN, the tunnel must be WSS/WSS Mux on a
 > CDN-proxied port (443, 8443, 2053, …). Setup warns you if you point a raw

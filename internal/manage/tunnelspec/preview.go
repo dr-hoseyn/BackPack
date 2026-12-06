@@ -12,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 var ErrSettingsChanged = errors.New("settings changed since the preview; review the latest settings and try again")
@@ -49,7 +50,11 @@ func PreviewChange(before, after []byte) (EditPreview, error) {
 	_, hasServerLimit := server["wssmux_max_sessions"]
 	_, hasClientHalfClose := client["half_close_timeout"]
 	_, hasServerHalfClose := server["half_close_timeout"]
-	if hasRoutes || hasClientLimit || hasServerLimit || hasClientHalfClose || hasServerHalfClose {
+	hasMuxSizing := func(side map[string]any) bool {
+		return side["mux_framesize"] != nil || side["mux_recievebuffer"] != nil || side["mux_streambuffer"] != nil
+	}
+	if hasRoutes || hasClientLimit || hasServerLimit || hasClientHalfClose || hasServerHalfClose ||
+		hasMuxSizing(client) || hasMuxSizing(server) {
 		var candidate config.Config
 		if _, err := toml.Decode(string(after), &candidate); err != nil {
 			return EditPreview{}, fmt.Errorf("new config does not parse: %w", err)
@@ -58,6 +63,9 @@ func PreviewChange(before, after []byte) (EditPreview, error) {
 			return EditPreview{}, err
 		}
 		if err := config.ValidateWSMuxHalfCloseTimeouts(candidate.Server.HalfCloseTimeout, candidate.Client.HalfCloseTimeout); err != nil {
+			return EditPreview{}, err
+		}
+		if err := network.ValidateWSMuxSessionSettings(&candidate); err != nil {
 			return EditPreview{}, err
 		}
 		if hasRoutes {

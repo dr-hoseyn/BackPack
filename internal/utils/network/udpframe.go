@@ -145,6 +145,25 @@ func ReadDatagram(r io.Reader, buf []byte) (int, error) {
 // is bounded by the 16-bit wire length, and a warmed flow does not allocate.
 // On an incomplete frame it returns an empty slice and the read error.
 func ReadDatagramInto(r io.Reader, buf []byte) ([]byte, error) {
+	return readDatagramInto(r, buf, func(size int) []byte {
+		capacity := MaxDatagram
+		if size <= 2048 {
+			capacity = 2048
+		} else if size <= 16384 {
+			capacity = 16384
+		}
+		return make([]byte, size, capacity)
+	})
+}
+
+// ReadDatagramPooled uses a reusable scratch buffer of at least two bytes.
+// If the returned slice has greater capacity than scratch, return it with
+// PutDatagramBuffer after consuming it, including on an incomplete read.
+func ReadDatagramPooled(r io.Reader, scratch []byte) ([]byte, error) {
+	return readDatagramInto(r, scratch, GetDatagramBuffer)
+}
+
+func readDatagramInto(r io.Reader, buf []byte, grow func(int) []byte) ([]byte, error) {
 	if cap(buf) < 2 {
 		buf = make([]byte, 2048)
 	}
@@ -153,13 +172,7 @@ func ReadDatagramInto(r io.Reader, buf []byte) ([]byte, error) {
 	}
 	size := int(binary.BigEndian.Uint16(buf[:2]))
 	if cap(buf) < size {
-		capacity := MaxDatagram
-		if size <= 2048 {
-			capacity = 2048
-		} else if size <= 16384 {
-			capacity = 16384
-		}
-		buf = make([]byte, size, capacity)
+		buf = grow(size)
 	}
 	buf = buf[:size]
 	if _, err := io.ReadFull(r, buf); err != nil {
