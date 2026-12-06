@@ -364,6 +364,8 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 			ACMEEmail:        s.config.ACMEEmail,
 			ACMECacheDir:     acmeCacheDir,
 			TLSKeyFile:       s.config.TLSKeyFile,
+			SO_RCVBUF:        s.config.SO_RCVBUF,
+			SO_SNDBUF:        s.config.SO_SNDBUF,
 			MSS:              s.config.MSS,
 			ProxyProtocol:    s.config.ProxyProtocol,
 			MaxConnections:   s.config.MaxConnections,
