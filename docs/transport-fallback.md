@@ -38,6 +38,9 @@ no handshake, no shared clock and nothing new on the wire.
 The client's window has a floor of five seconds, so a carrier is never rejected
 for being slower than a dial timeout.
 
+`fallback_dwell` must fit in the engine's duration type. The upper limit on a
+64-bit build is 9,223,372,036 seconds.
+
 The chain checks connection readiness again when the attempt window expires.
 A candidate that connected after the last poll can stay in service.
 WSSMux needs an established data carrier as well as an authenticated control

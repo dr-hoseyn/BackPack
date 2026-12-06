@@ -243,6 +243,7 @@ func validateConfig(cfg *config.Config) error {
 		checkXdi,
 		checkSpoof,
 		checkPck,
+		(*config.Config).ValidateFallbackDwells,
 		checkFallbackChain,
 		// Last: the specific checks above explain a refusal better than the
 		// engine's own validation of the same field would.

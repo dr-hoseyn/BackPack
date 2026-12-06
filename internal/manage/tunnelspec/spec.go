@@ -573,6 +573,9 @@ func (s Spec) validateNaive() error {
 }
 
 func (s Spec) validateHelpers() error {
+	if err := config.ValidateFallbackDwell(s.FallbackDwell); err != nil {
+		return err
+	}
 	var cfg config.Config
 	if _, err := toml.Decode(s.Render(), &cfg); err != nil {
 		return err
