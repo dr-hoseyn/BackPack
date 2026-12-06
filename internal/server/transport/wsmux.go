@@ -245,6 +245,15 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 		timedRequests: g.capacityRequests,
 		log:           s.logger,
 		restart:       lost,
+		deferCapacity: func(deadline int64) bool {
+			if g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots) {
+				return false
+			}
+			if deadline > 0 {
+				s.retryCapacityRequest(g, deadline)
+			}
+			return true
+		},
 		retryTimedRequest: func(deadline int64) {
 			s.retryCapacityRequest(g, deadline)
 		},
@@ -275,7 +284,7 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
 			loop.carrierRepairs = carrierRepairs
-			if replayDemand && ctx.Err() == nil {
+			if replayDemand {
 				if created := g.localChannel.latestQueuedAdmission(); created != 0 {
 					loop.initialCapacityDeadline = created + pairingTimeout.Milliseconds()
 				}

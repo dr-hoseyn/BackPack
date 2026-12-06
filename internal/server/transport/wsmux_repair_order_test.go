@@ -236,9 +236,6 @@ func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testin
 		defer cancel()
 		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 1}, silentLogger())
 		g := server.newGen(server.run.context())
-		g.admissionSlots <- struct{}{}
-		server.countGeneration(g.ctx, &server.sessionCounter, 1)
-
 		raw, peer := net.Pipe()
 		defer peer.Close()
 		resume := make(chan struct{})
@@ -249,8 +246,7 @@ func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testin
 		cfg := smux.DefaultConfig()
 		cfg.KeepAliveDisabled = true
 		session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
-			<-g.admissionSlots
-			close(released)
+			g.releaseAdmissionSlot(released)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -292,6 +288,9 @@ func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testin
 		if oldDemand.Load() != 1 || !g.localChannel.hasPending() {
 			t.Fatal("the old peer did not receive the waiting user's request")
 		}
+		// Its data upgrade reserves the last slot after the capacity signal.
+		g.admissionSlots <- struct{}{}
+		server.countGeneration(g.ctx, &server.sessionCounter, 1)
 		done := make(chan struct{})
 		go func() { defer close(done); worker.run(session) }()
 		synctest.Wait()
