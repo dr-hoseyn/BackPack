@@ -393,6 +393,7 @@ func (f *udpFlow) consumeFrame(p []byte) int {
 // Write reassembles framed datagrams out of whatever the tunnel hands over and
 // sends each completed one back to the source address.
 func (f *udpFlow) Write(p []byte) (int, error) {
+	const retainedReplyBytes = 2 << 10
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	total := len(p)
@@ -430,7 +431,11 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 			break
 		}
 		if len(f.body) == 0 && cap(f.body) < f.want {
-			f.body = make([]byte, 0, f.want)
+			if f.want > retainedReplyBytes {
+				f.body = network.GetDatagramBuffer(f.want)[:0]
+			} else {
+				f.body = make([]byte, 0, f.want)
+			}
 		}
 
 		need := f.want - len(f.body)
@@ -444,10 +449,23 @@ func (f *udpFlow) Write(p []byte) (int, error) {
 				return total - len(p), err
 			}
 			f.hdrN, f.want = 0, 0
-			f.body = f.body[:0]
+			// Keep room for small replies. A large fragmented packet
+			// needs its buffer only until the UDP socket accepts it.
+			if cap(f.body) > retainedReplyBytes {
+				f.releaseReplyBuffer()
+			} else {
+				f.body = f.body[:0]
+			}
 		}
 	}
 	return total, nil
+}
+
+// releaseReplyBuffer requires writeMu. The next borrower can write immediately.
+func (f *udpFlow) releaseReplyBuffer() {
+	body := f.body
+	f.body = nil
+	network.PutDatagramBuffer(body)
 }
 
 // send puts one datagram back on the wire, from the forwarded port itself so
@@ -498,7 +516,7 @@ func (f *udpFlow) Close() error {
 	drained:
 		f.readMu.Unlock()
 		f.writeMu.Lock()
-		f.body = nil
+		f.releaseReplyBuffer()
 		f.writeMu.Unlock()
 		f.fwd.forget(f.key, f)
 	})
