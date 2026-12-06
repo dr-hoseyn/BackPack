@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -21,6 +22,7 @@ var (
 	capacityLockFile = "/run/lock/backpack-kernel-policy.lock"
 	capacityFile     = "/etc/sysctl.d/zzzz-backpack-capacity.conf"
 	capacityBackup   = "/etc/backpack/high-concurrency-backup.json"
+	capacityBootFile = "/proc/sys/kernel/random/boot_id"
 	procNetDir       = "/proc/net"
 	procIPv4Dir      = "/proc/sys/net/ipv4"
 	procCoreDir      = "/proc/sys/net/core"
@@ -34,6 +36,7 @@ var (
 )
 
 const capacityHeader = "# Managed by backpack high-concurrency; restore with backpack tune restore\n"
+const capacityBootPrefix = "# Backpack TCP reservation boot ID: "
 const capacityAutoPrefix = "# Backpack live-only TCP reservations: "
 const capacityReservedPrefix = "net.ipv4.ip_local_reserved_ports = "
 const reservedPortsKey = "net.ipv4.ip_local_reserved_ports"
@@ -192,11 +195,15 @@ type capacityPorts struct {
 	live      string
 }
 
-func capacityReservations(current string, previous []byte, extra []int) (capacityPorts, error) {
+func capacityReservations(current string, previous []byte, extra []int, bootID string) (capacityPorts, error) {
 	var result capacityPorts
+	rows := strings.Split(string(previous), "\n")
+	// Live-only reservations do not get reapplied at boot. An identical
+	// port in the new kernel state may now belong to the operator.
+	sameBoot := bootID != "" && slices.Contains(rows, capacityBootPrefix+bootID)
 	var owned, stable []int
-	for _, row := range strings.Split(string(previous), "\n") {
-		if value, ok := strings.CutPrefix(row, capacityAutoPrefix); ok {
+	for _, row := range rows {
+		if value, ok := strings.CutPrefix(row, capacityAutoPrefix); ok && sameBoot {
 			ports, err := ParseReservedPorts(value)
 			if err != nil {
 				return result, err
@@ -257,9 +264,13 @@ func capacityReservations(current string, previous []byte, extra []int) (capacit
 	}, nil
 }
 
-func capacityConfig(ports capacityPorts, state capacityState) []byte {
+func capacityConfig(ports capacityPorts, state capacityState, bootID string) []byte {
 	// Reservations must precede the wider range both at boot and live.
-	body := capacityHeader + capacityAutoPrefix + ports.automatic + "\n" +
+	body := capacityHeader
+	if bootID != "" {
+		body += capacityBootPrefix + bootID + "\n"
+	}
+	body += capacityAutoPrefix + ports.automatic + "\n" +
 		capacityReservedPrefix + ports.persisted + "\nnet.ipv4.ip_local_port_range = " + HighConcurrencyRange + "\n"
 	for _, row := range busyPollingRows(state, false) {
 		body += row[0] + " = " + row[1] + "\n"
@@ -368,7 +379,14 @@ func enableHighConcurrency(extra []int) (string, error) {
 	if readErr == nil && !strings.HasPrefix(string(previous), capacityHeader) {
 		return "", fmt.Errorf("refusing to overwrite unmanaged %s", capacityFile)
 	}
-	ports, err := capacityReservations(before.Reserved, previous, extra)
+	var bootID string
+	if data, err := os.ReadFile(capacityBootFile); err == nil {
+		bootID = strings.TrimSpace(string(data))
+		if strings.ContainsAny(bootID, "\r\n") {
+			bootID = ""
+		}
+	}
+	ports, err := capacityReservations(before.Reserved, previous, extra, bootID)
 	if err != nil {
 		return "", err
 	}
@@ -434,7 +452,7 @@ func enableHighConcurrency(extra []int) (string, error) {
 	if err := applyBusyPolling(before, false); err != nil {
 		return rollback(err)
 	}
-	if err := atomicCapacityWrite(capacityFile, capacityConfig(ports, before), 0644); err != nil {
+	if err := atomicCapacityWrite(capacityFile, capacityConfig(ports, before, bootID), 0644); err != nil {
 		return rollback(err)
 	}
 	return ports.live, nil
