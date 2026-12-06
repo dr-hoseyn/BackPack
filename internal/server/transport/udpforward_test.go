@@ -185,6 +185,68 @@ func TestFlowFramesBothDirections(t *testing.T) {
 	}
 }
 
+func TestForwardedUDPWholeRepliesSkipTheReassemblyBuffer(t *testing.T) {
+	fw, err := newUDPForwarder(quietLogger(), "127.0.0.1:0", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fw.Close()
+	peer, err := net.DialUDP("udp4", nil, fw.conn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	flow := newUDPFlow(fw, peer.LocalAddr().(*net.UDPAddr).AddrPort())
+	defer flow.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	for _, payload := range [][]byte{nil, bytes.Repeat([]byte{1}, 1200), bytes.Repeat([]byte{2}, 65000)} {
+		if err := network.WriteDatagram(&wire, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := wire.Len() - 3
+	if n, err := flow.Write(wire.Next(want)); err != nil || n != want {
+		t.Fatalf("whole and partial frames consumed %d/%d bytes, error %v", n, want, err)
+	}
+	buf := make([]byte, network.MaxDatagram)
+	checkReply := func(size int, fill byte) {
+		t.Helper()
+		n, err := peer.Read(buf)
+		if err != nil || !bytes.Equal(buf[:n], bytes.Repeat([]byte{fill}, size)) {
+			t.Fatalf("reply received %d/%d bytes, error %v", n, size, err)
+		}
+	}
+	checkReply(0, 0)
+	checkReply(1200, 1)
+	if len(flow.body) != 65000-3 {
+		t.Fatalf("stored %d partial bytes, want %d", len(flow.body), 65000-3)
+	}
+	if n, err := flow.Write(wire.Bytes()); err != nil || n != 3 {
+		t.Fatalf("trailing fragment consumed %d/3 bytes, error %v", n, err)
+	}
+	checkReply(65000, 2)
+
+	fresh := newUDPFlow(fw, flow.key)
+	defer fresh.Close()
+	wire.Reset()
+	if err := network.WriteDatagram(&wire, bytes.Repeat([]byte{3}, 1200)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := fresh.Write(wire.Bytes()[:1]); err != nil || n != 1 {
+		t.Fatalf("first length byte consumed %d/1 bytes, error %v", n, err)
+	}
+	if n, err := fresh.Write(wire.Bytes()[1:]); err != nil || n != wire.Len()-1 {
+		t.Fatalf("rest of frame consumed %d/%d bytes, error %v", n, wire.Len()-1, err)
+	}
+	checkReply(1200, 3)
+	if cap(fresh.body) != 0 {
+		t.Fatalf("whole payload retained a %d-byte reassembly buffer", cap(fresh.body))
+	}
+}
+
 // A forwarded port whose UDP side cannot be bound must leave the tunnel
 // running. It used to be fatal, so one busy datagram port took down the whole
 // server — every other forwarded port with it.

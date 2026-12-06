@@ -146,7 +146,9 @@ func tunnelToBackend(stream net.Conn, backend *net.UDPConn, logger *logrus.Logge
 // backendToTunnel frames the backend's replies and writes them to the tunnel.
 func backendToTunnel(stream, backend net.Conn, logger *logrus.Logger, started time.Time, activity *atomic.Int64) {
 	stream = network.WithDatagramWriteTimeout(stream, udpBackendIdle)
-	buf := make([]byte, network.MaxDatagram)
+	// Reserve the wire length ahead of the UDP payload so the same buffer
+	// can be sent to the tunnel. A failed write ends the flow without reuse.
+	frame := make([]byte, 2+network.MaxDatagram)
 	// A quiet backend's original deadline can fire while tunnel requests
 	// keep the flow active. Rearm to the shared deadline without updating
 	// the socket timer for every datagram.
@@ -165,7 +167,7 @@ func backendToTunnel(stream, backend net.Conn, logger *logrus.Logger, started ti
 		return
 	}
 	for {
-		n, err := backend.Read(buf)
+		n, err := backend.Read(frame[2:])
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() && armReadDeadline() {
 				continue
@@ -173,7 +175,7 @@ func backendToTunnel(stream, backend net.Conn, logger *logrus.Logger, started ti
 			logger.Tracef("UDP backend %s ended: %v", backend.RemoteAddr(), err)
 			return
 		}
-		if err := network.WriteDatagram(stream, buf[:n]); err != nil {
+		if err := network.WriteDatagramFrame(stream, frame[:2+n]); err != nil {
 			logger.Debugf("failed to write a datagram to the tunnel: %v", err)
 			return
 		}

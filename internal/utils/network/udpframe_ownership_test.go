@@ -50,13 +50,15 @@ func (s *datagramVectorSink) Close() error {
 
 func TestTimedOutDatagramKeepsItsQueuedMuxFrameImmutable(t *testing.T) {
 	for _, version := range []int{1, 2} {
-		t.Run(fmt.Sprintf("smux-v%d", version), func(t *testing.T) {
-			timedOutDatagramKeepsItsQueuedMuxFrameImmutable(t, version)
-		})
+		for _, inPlace := range []bool{false, true} {
+			t.Run(fmt.Sprintf("smux-v%d/in-place=%t", version, inPlace), func(t *testing.T) {
+				timedOutDatagramKeepsItsQueuedMuxFrameImmutable(t, version, inPlace)
+			})
+		}
 	}
 }
 
-func timedOutDatagramKeepsItsQueuedMuxFrameImmutable(t *testing.T, version int) {
+func timedOutDatagramKeepsItsQueuedMuxFrameImmutable(t *testing.T, version int, inPlace bool) {
 	t.Helper()
 	sink := &datagramVectorSink{
 		started: make(chan struct{}), release: make(chan struct{}),
@@ -76,7 +78,15 @@ func timedOutDatagramKeepsItsQueuedMuxFrameImmutable(t *testing.T, version int) 
 	}
 	payload := []byte("UDP reply still owned by the mux send loop")
 	done := make(chan error, 1)
-	go func() { done <- WriteDatagram(stream, payload) }()
+	go func() {
+		if inPlace {
+			frame := GetDatagramBuffer(2 + len(payload))
+			copy(frame[2:], payload)
+			done <- WriteDatagramFrame(stream, frame)
+			return
+		}
+		done <- WriteDatagram(stream, payload)
+	}()
 	select {
 	case <-sink.started:
 	case <-time.After(3 * time.Second):
