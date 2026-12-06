@@ -344,8 +344,9 @@ The scheduler also applies a bounded penalty for recent bulk in either
 direction, since the local kernel can only report its own send queue.
 With otherwise equal scores, it prefers lower send pressure, then less
 recent bulk activity and fewer active bulk streams. A relay counts as one
-bulk stream after carrying 256 KiB in either direction. The count expires
-one second after the last such block or when the relay ends.
+bulk stream after carrying 256 KiB within a one-second sample in either
+direction. The count expires one second after the last qualifying sample
+or when the relay ends.
 A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP
