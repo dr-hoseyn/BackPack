@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -13,6 +14,67 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
 )
+
+func TestWSSMuxSingleControlEndpointSharesOneTimeout(t *testing.T) {
+	const token = "single-control-test-token"
+	for _, tt := range []struct {
+		name        string
+		budget      time.Duration
+		firstStalls bool
+	}{
+		{name: "stalled upgrade consumes one round", budget: 600 * time.Millisecond, firstStalls: true},
+		{name: "quick failure leaves time for retry", budget: 3 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			upgrader := websocket.Upgrader{}
+			peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := requests.Add(1)
+				if tt.firstStalls {
+					<-r.Context().Done()
+					return
+				}
+				if attempt == 1 {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				proof, err := network.WSSServerAnswer(r.TLS, token)
+				if err != nil {
+					http.Error(w, "proof unavailable", http.StatusInternalServerError)
+					return
+				}
+				headers := http.Header{network.WSSServerProofHeader: []string{proof}}
+				if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+					conn.Close()
+				}
+			}))
+			defer peer.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+				Endpoints: network.NewEndpoints(peer.Listener.Addr().String()), Token: token,
+				DialTimeOut: tt.budget,
+			}, silentLogger())
+			started := time.Now()
+			conn, err := client.dialControl(ctx)
+			if conn != nil {
+				conn.Close()
+			}
+			if tt.firstStalls {
+				if !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 {
+					t.Fatalf("stalled control round returned %v after %d upgrades, want one timed-out upgrade", err, requests.Load())
+				}
+				if elapsed := time.Since(started); elapsed > tt.budget+time.Second {
+					t.Fatalf("stalled control round took %s with a %s budget", elapsed, tt.budget)
+				}
+			} else if err != nil || conn == nil || requests.Load() != 2 {
+				t.Fatalf("control did not recover from the first failure: conn=%v, err=%v, upgrades=%d",
+					conn != nil, err, requests.Load())
+			}
+		})
+	}
+}
 
 func TestWSSMuxControlCanReconnectThroughASlowBackup(t *testing.T) {
 	const token = "slow-control-test-token"
