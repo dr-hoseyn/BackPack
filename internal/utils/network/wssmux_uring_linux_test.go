@@ -59,6 +59,8 @@ func TestWSSMuxIOUringDial(t *testing.T) {
 		{"control", "/channel", "1", config.WSSMUX, false},
 		{"probe", WSProbePath, "1", config.WSSMUX, false},
 		{"non-mux", "/tunnel", "1", config.WSS, false},
+		{"mixed-ring", "/tunnel", "mixed", config.WSSMUX, true},
+		{"mixed-netpoll", "/tunnel", "mixed", config.WSSMUX, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(wssMuxUringEnv, tc.setting)

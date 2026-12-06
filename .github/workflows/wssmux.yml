@@ -13,8 +13,13 @@ on:
         description: Use the Throughput preset and a 700 Mbit/s gate for the comparison
         default: false
         type: boolean
+
       io_uring:
-        description: Compare client WSSMux socket I/O with io_uring enabled in the candidate
+        description: Race-test io_uring and compare three socket I/O modes with one build
+        default: false
+        type: boolean
+      io_uring_soak:
+        description: Run three hours of sustained mixed Netpoll and io_uring traffic
         default: false
         type: boolean
 
@@ -23,6 +28,7 @@ permissions:
 
 jobs:
   wssmux:
+    if: github.event_name != 'workflow_dispatch' || (!inputs.io_uring && !inputs.io_uring_soak)
     name: Framed WSS authentication and 600 Mbit capacity
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -55,12 +61,6 @@ jobs:
           ./internal/client/transport ./internal/server/transport ./internal/e2e
           -run '^(TestWSS|TestWSMux|TestWebSocket|TestAWSS|TestMuxUpgrade|TestTLSTransports|TestMuxCapacityGrows|TestMuxSessionFailure)'
           -count=1 -timeout 4m
-
-      - name: Verify that the opt-in actually uses io_uring
-        if: github.event_name == 'workflow_dispatch' && inputs.io_uring
-        env:
-          BP_TEST_REQUIRE_IO_URING: '1'
-        run: go test -race ./internal/utils/network -run '^TestWSSMuxIOUring' -v -count=1 -timeout 1m
 
       - name: Forward a real UDP datagram over WSSMux
         run: go test -race ./internal/e2e -run '^TestForwardedUDPWorksOnEveryTransport$/^wssmux$' -count=1 -timeout 2m
@@ -105,11 +105,10 @@ jobs:
           BP_RESOURCE_RETIREMENT: '1'
           BP_WSSMUX_BOUNDED: '1'
         run: go test ./internal/e2e -run '^TestWSMuxPoolRetiresAfterLoadWithoutDisconnectingQuietUser$' -count=1 -v -timeout 3m
-      - name: Compare the identical WSSMux workload on one runner
-        if: github.event_name == 'workflow_dispatch' && (inputs.baseline_ref != '' || inputs.io_uring)
+      - name: Compare the identical WSSMux workload against an explicit baseline
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_ref != ''
         env:
           BASELINE_REF: ${{ inputs.baseline_ref }}
-          IO_URING: ${{ inputs.io_uring }}
           GOMAXPROCS: '4'
           BP_RESOURCE_BENCHMARK: '1'
           BP_WSSMUX_BOUNDED: ${{ !inputs.throughput_profile && '1' || '' }}
@@ -120,23 +119,16 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -n 16384
+          git worktree add --detach -- "$RUNNER_TEMP/wssmux-base" "$BASELINE_REF"
+          git -C "$RUNNER_TEMP/wssmux-base" rev-parse HEAD > wssmux-baseline-sha.log
+          cp internal/e2e/wssmux_resources_test.go "$RUNNER_TEMP/wssmux-base/internal/e2e/"
           go test -c -o "$RUNNER_TEMP/wssmux-candidate" ./internal/e2e
-          if [[ -n "$BASELINE_REF" ]]; then
-            git worktree add --detach -- "$RUNNER_TEMP/wssmux-base" "$BASELINE_REF"
-            git -C "$RUNNER_TEMP/wssmux-base" rev-parse HEAD > wssmux-baseline-sha.log
-            cp internal/e2e/wssmux_resources_test.go "$RUNNER_TEMP/wssmux-base/internal/e2e/"
-            (cd "$RUNNER_TEMP/wssmux-base" && go test -c -o "$RUNNER_TEMP/wssmux-baseline" ./internal/e2e)
-          else
-            git rev-parse HEAD > wssmux-baseline-sha.log
-            ln "$RUNNER_TEMP/wssmux-candidate" "$RUNNER_TEMP/wssmux-baseline"
-          fi
+          (cd "$RUNNER_TEMP/wssmux-base" && go test -c -o "$RUNNER_TEMP/wssmux-baseline" ./internal/e2e)
           for sample in 1 2 3; do
             order="baseline candidate"
             if [ $((sample % 2)) -eq 0 ]; then order="candidate baseline"; fi
             for kind in $order; do
-              use_uring=0
-              if [[ "$kind" == candidate && "$IO_URING" == true ]]; then use_uring=1; fi
-              BP_WSSMUX_IO_URING="$use_uring" "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSMuxResourceProfile$' -test.v -test.timeout 2m \
+              "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSMuxResourceProfile$' -test.v -test.timeout 2m \
                 | tee "wssmux-ab-$kind-$sample.log"
             done
           done
@@ -150,7 +142,7 @@ jobs:
                   if '--- PASS: TestWSMuxResourceProfile' not in text:
                       raise SystemExit(f'Incomplete comparison sample: {name}')
                   values = {}
-                  for tag in ('RESOURCE_IDLE', 'RESOURCE_MIXED', 'RESOURCE_PEAK'):
+                  for tag in ('RESOURCE_IDLE', 'RESOURCE_MIXED'):
                       line = re.search(rf'{tag} (.+)', text)
                       if line is None:
                           raise SystemExit(f'Missing {tag}: {name}')
@@ -162,14 +154,13 @@ jobs:
           base, candidate = reports['baseline'], reports['candidate']
           print(json.dumps({
               'scope': 'same-runner WSSMux with 1000 idle users, eight verified bulk workers and fresh-user probes',
-              'candidate_io_uring': os.environ['IO_URING'] == 'true',
               'profile': 'Throughput' if os.environ['BP_WSSMUX_THROUGHPUT'] else 'bounded',
               'offered_mbps': int(os.environ['BP_RESOURCE_TARGET_MBPS']),
               'baseline_sha': pathlib.Path('wssmux-baseline-sha.log').read_text().strip(),
               'candidate_sha': os.environ['GITHUB_SHA'],
               'medians': reports,
               'change_percent': {key: 100 * (candidate[key] / base[key] - 1) for key in
-                                 ('cpu_seconds_per_gib', 'echo_mbps', 'probe_p99_ms', 'heap_delta_bytes', 'sampled_peak_rss_bytes') if base[key] != 0}
+                                 ('cpu_seconds_per_gib', 'echo_mbps', 'probe_p99_ms', 'heap_delta_bytes') if base[key] != 0}
           }, indent=2))
           PY
           cat wssmux-ab.json >> "$GITHUB_STEP_SUMMARY"
@@ -181,3 +172,95 @@ jobs:
             wssmux-*.log
             wssmux-*.json
           retention-days: 14
+
+  io-uring-compare:
+    name: Compare WSSMux socket I/O modes
+    if: github.event_name == 'workflow_dispatch' && inputs.io_uring
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Stress ring completion, Close and deadlines under the race detector
+        env:
+          BP_TEST_REQUIRE_IO_URING: '1'
+          BP_TEST_URING_PRESSURE: '1'
+        run: |
+          set -euo pipefail
+          ulimit -n 16384
+          go test -race ./internal/utils/network -run '^TestWSSMuxIOUring' -count=1 -v -timeout 4m | tee uring-race.log
+      - name: Build once and alternate three socket I/O modes
+        env:
+          BP_WSSMUX_URING_SOAK_DURATION: '30s'
+        run: |
+          set -euo pipefail
+          ulimit -n 16384
+          go test -c -o "$RUNNER_TEMP/wssmux-uring.test" ./internal/e2e
+          sha256sum "$RUNNER_TEMP/wssmux-uring.test" | tee uring-build.log
+          sample=0
+          status=0
+          for order in '0 1 mixed' '1 mixed 0' 'mixed 0 1'; do
+            sample=$((sample + 1))
+            for mode in $order; do
+              if ! BP_WSSMUX_IO_URING="$mode" "$RUNNER_TEMP/wssmux-uring.test" \
+                -test.run '^TestWSSMuxIOUringSoak$' -test.v -test.timeout 2m | tee "uring-mode-$mode-$sample.log"; then
+                status=1
+              fi
+            done
+          done
+          {
+            printf '### Same-build socket I/O samples\n\n```text\n'
+            grep -hE 'URING_SOAK mode=|URING_DRAIN|^--- (PASS|FAIL)' uring-mode-*.log || true
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-io-uring-comparison
+          path: uring-*.log
+
+  io-uring-soak:
+    name: Sustain mixed WSSMux I/O for three hours
+    if: github.event_name == 'workflow_dispatch' && inputs.io_uring_soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    env:
+      GOMAXPROCS: '4'
+      BP_WSSMUX_IO_URING: mixed
+      BP_WSSMUX_URING_SOAK_DURATION: 3h
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Verify the runner supports io_uring
+        env:
+          BP_TEST_REQUIRE_IO_URING: '1'
+        run: go test ./internal/utils/network -run '^TestWSSMuxIOUringDial$' -count=1 -v -timeout 1m
+      - name: Measure sustained bidirectional echo and fresh connection churn
+        run: |
+          set -euo pipefail
+          ulimit -n 16384
+          go test -c -o "$RUNNER_TEMP/wssmux-uring.test" ./internal/e2e
+          sha256sum "$RUNNER_TEMP/wssmux-uring.test" | tee uring-soak-build.log
+          "$RUNNER_TEMP/wssmux-uring.test" -test.run '^TestWSSMuxIOUringSoak$' -test.v -test.timeout 3h5m | tee uring-soak.log
+      - name: Summarize sustained measurements
+        if: always()
+        run: |
+          if [[ -f uring-soak.log ]]; then
+            {
+              printf '### Three-hour mixed-mode result\n\n```text\n'
+              grep -E 'URING_SOAK mode=|URING_DRAIN|^--- (PASS|FAIL)' uring-soak.log || true
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-io-uring-three-hour-soak
+          path: uring-soak*.log

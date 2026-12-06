@@ -221,19 +221,23 @@ the namespace's loopback MTU, offloads and qdiscs.
 ### Experimental client socket I/O
 
 Set `BP_WSSMUX_IO_URING=1` in the WSSMux client process to try a shared
-io_uring for sends and receives on direct data connections. The experiment is
-off by default. It runs on Linux amd64 and arm64 when the kernel supports the
-required ring features and the process can create and use a ring. On other
-systems or when ring setup fails, WSSMux uses the standard Go socket path.
+io_uring on direct data connections. Set it to `mixed` to alternate between
+io_uring and Go sockets when creating eligible carriers. The experiment is off
+by default. It runs on Linux amd64 and arm64 when the process can create and
+use a ring with the required features. Other environments use Go sockets.
 
-The ring processes nonblocking socket operations under uTLS. Go waits for TCP
-readiness when an operation would block and continues to manage deadlines and
-connection closure. TLS and WebSocket framing still run in user space.
+The client duplicates the TCP descriptor during `RawConn.Control` and submits
+nonblocking socket requests below uTLS after that callback returns. Go handles
+readiness, partial writes and deadlines when a request would block or the ring
+is full. Closing a carrier drains its in-flight completions before releasing
+the duplicate.
 
-Dispatch the **WSS Mux security and capacity** workflow with `io_uring=true`
-and leave `baseline_ref` empty to alternate three samples with io_uring off and
-on using the same build. The workflow verifies the active io_uring path before
-measuring CPU per GiB, verified goodput, first-reply p99, and sampled peak RSS.
+Dispatch **WSS Mux security and capacity** with `io_uring=true` to race-test
+three rounds of 2,048 concurrent TCP connections and compare Netpoll, io_uring,
+and mixed mode in rotated samples using one build on one runner. The
+`io_uring_soak=true` input runs the same workload in mixed mode for three
+hours. The results include CPU seconds per verified GiB, goodput, first-reply
+p99, peak RSS, fresh-connection error rate, and ring completion counts.
 
 ### WSSMux admission under contention
 
