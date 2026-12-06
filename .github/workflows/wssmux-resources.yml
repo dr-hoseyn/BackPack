@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       baseline_ref:
-        description: Baseline git ref for identical resource and lossy-path comparisons
+        description: Baseline git ref (v1.16.0 enforces the release idle-heap improvement)
         required: false
         default: v1.16.0
         type: string
@@ -40,7 +40,10 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach -- "$RUNNER_TEMP/resource-base" "$BP_RESOURCE_BASELINE_REF"
-          echo "BP_RESOURCE_BASELINE_SHA=$(git -C "$RUNNER_TEMP/resource-base" rev-parse HEAD)" >> "$GITHUB_ENV"
+          baseline_sha=$(git -C "$RUNNER_TEMP/resource-base" rev-parse --verify HEAD)
+          release_baseline_sha=$(git rev-parse --verify 'refs/tags/v1.16.0^{commit}')
+          printf 'BP_RESOURCE_BASELINE_SHA=%s\nBP_RESOURCE_RELEASE_BASELINE_SHA=%s\n' \
+            "$baseline_sha" "$release_baseline_sha" >> "$GITHUB_ENV"
           cp internal/e2e/wssmux_resources_test.go "$RUNNER_TEMP/resource-base/internal/e2e/"
           go test -c -o "$RUNNER_TEMP/resource-candidate" ./internal/e2e
           (cd "$RUNNER_TEMP/resource-base" && go test -c -o "$RUNNER_TEMP/resource-baseline" ./internal/e2e)
