@@ -108,6 +108,10 @@ The queue threshold gives smux more opportunities to interleave ready
 short streams with bulk traffic. An in-progress frame or TCP
 retransmission can still delay streams on a shared connection.
 
+The reverse server also uses recent receive traffic to rank data carriers
+for new streams. Smaller WebSocket messages can signal bulk activity when
+messages carrying at least 1 KiB deliver 32 KiB within 100 ms.
+
 ## A bounded 600 Mbit/s starting profile
 
 600 Mbit/s at 200 ms RTT has an aggregate bandwidth-delay product around 15 MB.
@@ -339,8 +343,6 @@ pressure buckets of at most 10 ms so moderate queue delay can steer new
 streams away from busy carriers on a high-RTT path.
 The scheduler also applies a bounded penalty for recent bulk in either
 direction, since the local kernel can only report its own send queue.
-On receive, smaller WebSocket messages can also signal bulk activity:
-messages carrying at least 1 KiB count when they deliver 32 KiB within 100 ms.
 With otherwise equal scores, it prefers lower send pressure, then less
 recent bulk activity and fewer active bulk streams. A relay counts as one
 bulk stream after carrying 256 KiB in either direction. The count expires
