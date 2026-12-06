@@ -342,19 +342,50 @@ func TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The logical hostname and fallback IP deliberately cannot reach the TLS fixture.
+	// The logical endpoint and the global edge IP cannot reach the TLS fixture.
 	endpoint := net.JoinHostPort("unroutable.invalid", port)
-	trust := trustTestWSS(t, server)
-	trust.ServerName = "wrong.example"
-	trust.Routes = map[string]config.WSSMuxRoute{endpoint: {EdgeIP: host, ServerName: "example.com"}}
-	conn, err := WebSocketDialer(t.Context(), nil, endpoint, "127.0.0.2", "/channel",
-		time.Second, time.Second, true, token, config.WSSMUX, true, 1, 0, 0, 0, trust)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	WebSocketHealthProbe(nil, "127.0.0.2", token, config.WSSMUX, true, 0, trust)(t.Context(), endpoint, 1)
-	if observed.Load() != 2 {
-		t.Fatalf("expected dial and probe to reach the same custom edge, saw %d requests", observed.Load())
+	spaced := " " + endpoint + " "
+	ipv6 := net.JoinHostPort("2001:db8::1", port)
+	for _, tt := range []struct {
+		name, primary, route, dial string
+		backups                    []string
+	}{
+		{name: "exact endpoint", primary: endpoint, route: endpoint, dial: endpoint},
+		{name: "spaces on primary and route", primary: spaced, route: spaced, dial: endpoint},
+		{name: "mixed-case primary", primary: strings.ToUpper(endpoint), route: endpoint, dial: strings.ToUpper(endpoint)},
+		{name: "expanded IPv6 backup key", primary: endpoint, backups: []string{"2001:db8::1"},
+			route: net.JoinHostPort("2001:0db8:0:0::1", port), dial: ipv6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.ClientConfig{
+				RemoteAddr: tt.primary, FallbackAddrs: tt.backups,
+				WSSMuxRoutes: map[string]config.WSSMuxRoute{tt.route: {EdgeIP: host, ServerName: "example.com"}},
+			}
+			if err := cfg.NormalizeEndpoints(); err != nil {
+				t.Fatal(err)
+			}
+			endpoints := NewEndpoints(cfg.RemoteAddr, cfg.FallbackAddrs...)
+			endpoints.Prefer(tt.dial)
+			addr := endpoints.Current()
+			if addr != tt.dial {
+				t.Fatalf("dial endpoint = %q, want %q", addr, tt.dial)
+			}
+			trust := trustTestWSS(t, server)
+			trust.ServerName = "wrong.example"
+			trust.Routes = cfg.WSSMuxRoutes
+			before := observed.Load()
+			for _, path := range []string{"/channel", "/tunnel"} {
+				conn, err := WebSocketDialer(t.Context(), nil, addr, "127.0.0.2", path,
+					time.Second, time.Second, true, token, config.WSSMUX, true, 1, 0, 0, 0, trust)
+				if err != nil {
+					t.Fatalf("%s: %v", path, err)
+				}
+				conn.Close()
+			}
+			WebSocketHealthProbe(nil, "127.0.0.2", token, config.WSSMUX, true, 0, trust)(t.Context(), addr, 1)
+			if got := observed.Load() - before; got != 3 {
+				t.Fatalf("expected control, data and probe to reach the same custom edge, saw %d requests", got)
+			}
+		})
 	}
 }

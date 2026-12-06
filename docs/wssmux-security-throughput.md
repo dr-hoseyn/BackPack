@@ -171,10 +171,11 @@ Throughput profile warms 64 sessions, so a server ceiling of 64 leaves no
 headroom. `mux_con` still controls the stream limit on each carrier.
 
 WSSMux can override the TCP edge address and TLS/HTTP name separately for
-each configured endpoint. Use the exact normalized hostname/IP and port
-from `remote_addr` or `fallback_addrs`. An omitted field inherits the client
-setting. The override applies to control, data and authenticated health
-probes.
+each configured endpoint. Use the hostname or IP and port from `remote_addr`
+or `fallback_addrs`. Hostname case, surrounding whitespace and equivalent IP
+spellings are normalized when matching an override. Conflicting entries for
+the same endpoint are rejected. An omitted field inherits the client setting.
+The override applies to control, data and authenticated health probes.
 
 ```toml
 [client.wssmux_routes."backup.example.net:443"]
