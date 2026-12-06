@@ -530,6 +530,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					enqueued := tryEnqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
 						confirmation: confirmation,
+						muxVersion:   version,
 						muxProgress:  muxProgress,
 						pressure:     pressure,
 						rtt:          rtt,
@@ -638,6 +639,7 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	}
 
 	loop := s.session(g, session.owner)
+	loop.muxVersion = session.muxVersion
 	loop.muxProgress = session.muxProgress
 	loop.pressure = session.pressure
 	loop.rtt = session.rtt

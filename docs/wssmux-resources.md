@@ -5,10 +5,10 @@
 WSSMux starts each TCP relay direction with a pooled 4 KiB copy buffer. Full
 reads can grow it to 16 KiB and then 64 KiB. Repeated small reads step it down.
 A write taking 50 ms or more pauses growth for 250 ms. Raw TCP directions
-return to 4 KiB after about a second without data. Mux-stream reads keep their
-flow-control deadlines. After an idle gap, a short mux read sheds its large
-buffer once the bytes have been forwarded. A full read can resume bulk copying
-at the larger size.
+and smux v1 streams relaying to TCP return to 4 KiB after about a second
+without data. A smux v2 read can send a flow-control update under its read
+deadline. On v2, the buffer returns to 4 KiB after the first short read
+following an idle gap. A full read can resume bulk copying at the larger size.
 
 The two directions share budgets with the other relay workers on their
 physical session. Buffers above 4 KiB can occupy up to 2 MiB per physical
