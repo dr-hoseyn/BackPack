@@ -120,10 +120,9 @@ terminates.
 It does **not** fix asymmetric routing on a host with two NICs, and it is worth
 being explicit because this is the usual reason people go looking for it.
 
-A wildcard-bound listener does not reply from the wrong source address. An
-accepted TCP socket takes its local address from the destination of the incoming
-SYN, so a connection arriving on the second IP already replies from the second
-IP, bound or not.
+A wildcard-bound TCP listener replies from the address that received the SYN.
+A connection arriving on the second IP already replies from the second IP.
+See [Forwarded UDP](forwarded-udp.md#how-it-works) for UDP reply addresses.
 
 What actually breaks is the **egress route** lookup: the reply leaves by
 whichever interface holds the lowest-metric default route, carrying a source
