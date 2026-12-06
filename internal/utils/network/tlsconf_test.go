@@ -1,6 +1,7 @@
 package network
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,10 +10,15 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // writeTestPair puts a throwaway self-signed certificate on disk.
@@ -46,6 +52,103 @@ func writeTestPair(t *testing.T, dir string) (certFile, keyFile string) {
 		t.Fatal(err)
 	}
 	return certFile, keyFile
+}
+
+func TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation(t *testing.T) {
+	certFile, keyFile := writeTestPair(t, t.TempDir())
+	newCertFile, newKeyFile := writeTestPair(t, t.TempDir())
+	loadPair := func(cert, key string) tls.Certificate {
+		t.Helper()
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	original, replacement := loadPair(certFile, keyFile), loadPair(newCertFile, newKeyFile)
+
+	// A certificate copied with preserved timestamps can even have the same size.
+	oldPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPEM, err := os.ReadFile(newCertFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := max(len(oldPEM), len(newPEM))
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for path, body := range map[string][]byte{certFile: oldPEM, newCertFile: newPEM} {
+		if err := os.WriteFile(path, append(body, bytes.Repeat([]byte{'\n'}, size-len(body))...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(newKeyFile, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := ServerTLSConfig(TLSSettings{CertFile: certFile, KeyFile: keyFile}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrader := websocket.Upgrader{Subprotocols: []string{WSMuxBinaryProtocol}}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			kind, data, err := conn.ReadMessage()
+			if err != nil || conn.WriteMessage(kind, data) != nil {
+				return
+			}
+		}
+	}))
+	srv.Listener = tls.NewListener(srv.Listener, cfg)
+	srv.Start()
+	defer srv.Close()
+
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(oldPEM)
+	roots.AppendCertsFromPEM(newPEM)
+	dialer := websocket.Dialer{Subprotocols: []string{WSMuxBinaryProtocol}, HandshakeTimeout: time.Second,
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "nothing.invalid", MinVersion: tls.VersionTLS12}}
+	dial := func(want tls.Certificate) *websocket.Conn {
+		t.Helper()
+		conn, _, err := dialer.DialContext(t.Context(), "wss://"+strings.TrimPrefix(srv.URL, "http://")+"/tunnel", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		peer := conn.NetConn().(*tls.Conn).ConnectionState().PeerCertificates[0]
+		if !bytes.Equal(peer.Raw, want.Certificate[0]) {
+			t.Errorf("new TLS handshake received a different certificate")
+		}
+		return conn
+	}
+	active := dial(original)
+	if err := os.Rename(newCertFile, certFile); err != nil {
+		t.Fatal(err)
+	}
+	dial(original).Close() // cert and key are temporarily from different pairs
+	if err := os.Rename(newKeyFile, keyFile); err != nil {
+		t.Fatal(err)
+	}
+	dial(replacement).Close()
+
+	payload := []byte("active carrier")
+	_ = active.SetReadDeadline(time.Now().Add(time.Second))
+	_ = active.SetWriteDeadline(time.Now().Add(time.Second))
+	if err := active.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+		t.Fatal(err)
+	}
+	if kind, got, err := active.ReadMessage(); err != nil || kind != websocket.BinaryMessage || !bytes.Equal(got, payload) {
+		t.Fatalf("established carrier did not survive certificate rotation: %q, %v", got, err)
+	}
 }
 
 // A panel behind Let's Encrypt still answers when Let's Encrypt cannot issue.

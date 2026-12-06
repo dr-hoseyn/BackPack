@@ -193,14 +193,14 @@ func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
 func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
 	var active atomic.Int32
 	stream := wssMuxBulkStream{active: &active}
-	stream.observe(&stream.readBytes, wssMuxBulkStreamBytes-1)
-	stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes-1)
+	stream.observe(&stream.readSample, wssMuxBulkStreamBytes-1)
+	stream.observe(&stream.writeSample, wssMuxBulkStreamBytes-1)
 	if got := active.Load(); got != 0 {
 		t.Fatalf("short transfers counted as bulk: %d", got)
 	}
 	var directions sync.WaitGroup
-	directions.Go(func() { stream.observe(&stream.readBytes, 1) })
-	directions.Go(func() { stream.observe(&stream.writtenBytes, 1) })
+	directions.Go(func() { stream.observe(&stream.readSample, 1) })
+	directions.Go(func() { stream.observe(&stream.writeSample, 1) })
 	directions.Wait()
 	if got := active.Load(); got != 1 {
 		t.Fatalf("duplex bulk stream counted %d times", got)
@@ -211,13 +211,36 @@ func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
 	}
 }
 
+func TestWSSMuxIgnoresBulkSamplesFromBeforeAQuietPeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		quiet := wsMuxWaiter(1, nil)
+		queued := wsMuxWaiter(1, func() int { return 1 })
+		candidates := []*muxQueueWaiter{quiet, queued}
+		stream := wssMuxBulkStream{active: &quiet.bulkStreams}
+		defer stream.release()
+
+		const half = wssMuxBulkStreamBytes / 2
+		stream.observe(&stream.readSample, half)
+		time.Sleep(wssMuxBulkIdleTime + time.Millisecond)
+		stream.observe(&stream.readSample, half)
+		if got := chooseReadyCarrier(candidates, nil).waiter; got != quiet {
+			t.Fatal("stale partial bulk sample displaced the quiet carrier")
+		}
+
+		stream.observe(&stream.readSample, half)
+		if got := chooseReadyCarrier(candidates, nil).waiter; got != queued {
+			t.Fatal("a fresh burst did not steer admission away from the bulk stream")
+		}
+	})
+}
+
 func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var active atomic.Int32
 		stream := wssMuxBulkStream{active: &active}
-		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		stream.observe(&stream.readSample, wssMuxBulkStreamBytes)
 		time.Sleep(wssMuxBulkIdleTime / 2)
-		stream.observe(&stream.writtenBytes, wssMuxBulkStreamBytes)
+		stream.observe(&stream.writeSample, wssMuxBulkStreamBytes)
 		time.Sleep(wssMuxBulkIdleTime/2 + time.Millisecond)
 		synctest.Wait()
 		if got := active.Load(); got != 1 {
@@ -228,7 +251,7 @@ func TestWSSMuxAgesOutBulkStreamsAndCountsTheirNextBurst(t *testing.T) {
 		if got := active.Load(); got != 0 {
 			t.Fatalf("quiet stream retained its bulk count: %d", got)
 		}
-		stream.observe(&stream.readBytes, wssMuxBulkStreamBytes)
+		stream.observe(&stream.readSample, wssMuxBulkStreamBytes)
 		if got := active.Load(); got != 1 {
 			t.Fatalf("resumed transfer did not regain its count: %d", got)
 		}

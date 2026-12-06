@@ -356,11 +356,16 @@ func wssMuxPathChecks(g string, snap metrics.Snapshot) []Check {
 		}
 	}
 	if admission := snap.WSMuxAdmission; admission != nil {
-		out = append(out, Check{Group: g, Name: "WSSMux admission", Level: CheckInfo,
-			Detail: fmt.Sprintf("%d live carriers, %d queue timeouts, %d opens retried, %d rejected", admission.Carriers, admission.QueueTimeouts, admission.OpenRetries, admission.Rejected)})
-		if admission.MaxCarriers > 0 {
-			out[len(out)-1].Detail += fmt.Sprintf(", %d/%d physical slots reserved", admission.Reserved, admission.MaxCarriers)
+		check := Check{Group: g, Name: "WSSMux admission", Level: CheckInfo,
+			Detail: fmt.Sprintf("%d live carriers, %d queue timeouts, %d opens retried, %d rejected", admission.Carriers, admission.QueueTimeouts, admission.OpenRetries, admission.Rejected)}
+		if admission.Carriers == 0 && snap.Connected != nil && *snap.Connected {
+			check.Level = CheckWarn
+			check.Fix = "check the client data upgrade results and the server's admission limits"
 		}
+		if admission.MaxCarriers > 0 {
+			check.Detail += fmt.Sprintf(", %d/%d physical slots reserved", admission.Reserved, admission.MaxCarriers)
+		}
+		out = append(out, check)
 		if queue := admission.Queue; queue != nil {
 			out = append(out, Check{Group: g, Name: "WSSMux admission queue", Level: CheckInfo,
 				Detail: fmt.Sprintf("%d/%d waiting (%d interactive), %d unassigned ready carriers, %d capacity rejections",
@@ -371,14 +376,24 @@ func wssMuxPathChecks(g string, snap metrics.Snapshot) []Check {
 }
 
 // pathChecks measures the ordinary transport's pool and outer path MTU.
-func pathChecks(g string, t core.Tunnel) []Check {
+func pathChecks(g string, t core.Tunnel, snap metrics.Snapshot) []Check {
 	var out []Check
 
 	port := addrPort(t.Addr)
+	// Candidate changes leave the configured transport in the snapshot.
+	// The engine's generation-owned WSSMux counters identify the actual pool.
+	wssMuxPool := time.Since(snap.Taken) <= time.Minute &&
+		(snap.WSMuxAdmission != nil || (snap.WSMuxData != nil && snap.Pool != nil))
+	if wssMuxPool {
+		out = append(out, wssMuxPathChecks(g, snap)...)
+		if peerPort := addrPort(snap.Peer); t.Role == "client" && peerPort != "" {
+			port = peerPort
+		}
+	}
 	if port == "" {
 		return out
 	}
-	if isDatagram(t.Transport) {
+	if !wssMuxPool && isDatagram(t.Transport) {
 		// A datagram tunnel has no entry in the TCP socket table, so the pool
 		// and the traffic cannot be read the way they are below.
 		//
@@ -391,17 +406,13 @@ func pathChecks(g string, t core.Tunnel) []Check {
 		return append(out, datagramPathChecks(g, t)...)
 	}
 
-	if t.Transport == "wssmux" {
-		if snap, err := metrics.Read(app.ConfigDir, t.Name); err == nil && time.Since(snap.Taken) <= time.Minute {
-			out = append(out, wssMuxPathChecks(g, snap)...)
-		}
-	}
-
 	before := tunnelSockets(port)
 	if len(before) == 0 {
-		out = append(out, Check{Group: g, Name: "Pool", Level: CheckFail,
-			Detail: "no established tunnel connections",
-			Fix:    "the peer is not connected — check the other side's log and that both hold the same token"})
+		if !wssMuxPool {
+			out = append(out, Check{Group: g, Name: "Pool", Level: CheckFail,
+				Detail: "no established tunnel connections",
+				Fix:    "the peer is not connected — check the other side's log and that both hold the same token"})
+		}
 		return out
 	}
 
@@ -409,13 +420,15 @@ func pathChecks(g string, t core.Tunnel) []Check {
 	// carries the traffic, and a tunnel with one connection and no pool looks
 	// healthy from every other angle while forwarding nothing.
 	peer := before[0].peer
-	if len(before) == 1 {
-		out = append(out, Check{Group: g, Name: "Pool", Level: CheckWarn,
-			Detail: "control channel only, no pool connections",
-			Fix:    "the client is not maintaining a pool — check its log for dial failures"})
-	} else {
-		out = append(out, Check{Group: g, Name: "Pool", Level: CheckOK,
-			Detail: fmt.Sprintf("%d connections with %s", len(before), peer)})
+	if !wssMuxPool {
+		if len(before) == 1 {
+			out = append(out, Check{Group: g, Name: "Pool", Level: CheckWarn,
+				Detail: "control channel only, no pool connections",
+				Fix:    "the client is not maintaining a pool — check its log for dial failures"})
+		} else {
+			out = append(out, Check{Group: g, Name: "Pool", Level: CheckOK,
+				Detail: fmt.Sprintf("%d connections with %s", len(before), peer)})
+		}
 	}
 
 	// What is actually crossing, right now. Reported rather than judged: an

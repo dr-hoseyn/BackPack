@@ -95,6 +95,8 @@ type WsMuxConfig struct {
 	HalfClose        time.Duration
 	Mode             config.TransportType // ws or wss
 	ProxyProtocol    bool
+	SO_RCVBUF        int
+	SO_SNDBUF        int
 	// MSS caps the largest TCP segment the accepted tunnel connections send.
 	// Zero leaves it to the kernel, which is the default; it is set where the
 	// path silently drops full-sized packets. See manage.SetMSS.
@@ -584,6 +586,13 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 	}
 }
 
+func (s *WsMuxTransport) listenTunnel() (net.Listener, error) {
+	cfg := s.config
+	// Bind before serving so the WebSocket listener applies TCP options
+	// before Accept and accepted HTTP, TLS and upgrade sockets inherit them.
+	return network.ListenWithBuffers("tcp", cfg.BindAddr, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.KeepAlive, !cfg.Nodelay)
+}
+
 func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 	// Counted while this goroutine holds a listener, so Start can wait for the
 	// port rather than sleeping and hoping. See listeners.go.
@@ -593,16 +602,8 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 	defer s.listeners.release()
 
 	server := s.tunnelHTTPServer(g)
-	addr := server.Addr
-	// Built here rather than left to ListenAndServe, for the reason spelled out
-	// in the ws transport: the socket that call opens carries none of the
-	// tunnel's options, which is what made the MSS clamp a setting this
-	// transport accepted and then ignored.
 	// The tunnel's own port: retried rather than fatal. See bindfail.go.
-	ln, ok := bindTunnelPort(g.ctx, s.logger, addr, func() (net.Listener, error) {
-		// The websocket transports have never pinned the socket buffers.
-		return network.ListenWithBuffers("tcp", addr, 0, 0, s.config.MSS, s.config.KeepAlive, !s.config.Nodelay)
-	})
+	ln, ok := bindTunnelPort(g.ctx, s.logger, server.Addr, s.listenTunnel)
 	if !ok {
 		return
 	}
@@ -613,7 +614,7 @@ func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
 		// file would hide the operator action required to repair this setup.
 		tlsCfg, err := network.ServerTLSConfig(s.tlsSettings(), s.logger.Warnf)
 		if err != nil {
-			s.logger.Errorf("%s on %s cannot start: its TLS certificate could not be set up: %v", s.config.Mode, addr, err)
+			s.logger.Errorf("%s on %s cannot start: its TLS certificate could not be set up: %v", s.config.Mode, server.Addr, err)
 			return
 		}
 		server.TLSConfig = tlsCfg
