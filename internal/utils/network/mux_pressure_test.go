@@ -166,3 +166,29 @@ func TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst(t *testing.T
 		}
 	})
 }
+
+func TestWSMuxPressureRefreshesEachExpiredSampleOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads int
+		pressure := muxPressureSampler(func() (int, bool) {
+			reads++
+			return reads * 4, false
+		}, wsMuxSampleInterval)
+		const callers = 16
+		for sample := 1; sample <= 2; sample++ {
+			results := make(chan int, callers)
+			for range callers {
+				go func() { results <- pressure() }()
+			}
+			for range callers {
+				if got := <-results; got != sample*4 {
+					t.Errorf("pressure = %d, want %d", got, sample*4)
+				}
+			}
+			if reads != sample {
+				t.Fatalf("read the socket %d times after %d refreshes", reads, sample)
+			}
+			time.Sleep(wsMuxSampleInterval)
+		}
+	})
+}
