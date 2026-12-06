@@ -34,6 +34,9 @@ func SetFallbackTransports(name string, list []string, dwell int, apply ...func(
 	if dwell < 0 {
 		return fmt.Errorf("dwell cannot be negative")
 	}
+	if err := config.ValidateFallbackDwell(dwell); err != nil {
+		return err
+	}
 	s.FallbackTransports = clean
 	s.FallbackDwell = dwell
 	return applySpecUsing(s, apply)

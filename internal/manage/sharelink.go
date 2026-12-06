@@ -200,6 +200,11 @@ type ShareLink struct {
 // CRC, so half a link is a decode error rather than a tunnel built from half the
 // settings.
 func (l ShareLink) Encode() (string, error) {
+	if l.Kind == "reverse" {
+		if err := config.ValidateFallbackDwell(l.Dwell); err != nil {
+			return "", err
+		}
+	}
 	if l.Carrier != nil {
 		o := *l.Carrier
 		o.SSHPassword = ""
@@ -319,7 +324,9 @@ func checkShareLink(out ShareLink) error {
 		return fmt.Errorf("path resume requires a managed paths setup link")
 	}
 	switch out.Kind {
-	case "reverse", "direct", "awg", "kernel":
+	case "reverse":
+		return config.ValidateFallbackDwell(out.Dwell)
+	case "direct", "awg", "kernel":
 	default:
 		return fmt.Errorf("the setup link does not say what kind of tunnel it is")
 	}

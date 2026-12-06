@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -11,13 +12,34 @@ import (
 // does not give up first.
 const DefaultFallbackDwell = 60 * time.Second
 
+const maxFallbackDwellSeconds = math.MaxInt64 / int64(time.Second)
+
 // Dwell turns the configured seconds into a duration, falling back to the
 // default. Defined once so the two ends cannot disagree by construction.
 func Dwell(seconds int) time.Duration {
-	if seconds <= 0 {
+	if seconds <= 0 || int64(seconds) > maxFallbackDwellSeconds {
 		return DefaultFallbackDwell
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// ValidateFallbackDwell rejects seconds that cannot be represented as a duration.
+func ValidateFallbackDwell(seconds int) error {
+	if int64(seconds) > maxFallbackDwellSeconds {
+		return fmt.Errorf("fallback_dwell must not exceed %d seconds", maxFallbackDwellSeconds)
+	}
+	return nil
+}
+
+// ValidateFallbackDwells checks the configured duration on both tunnel roles.
+func (cfg *Config) ValidateFallbackDwells() error {
+	if err := ValidateFallbackDwell(cfg.Server.FallbackDwell); err != nil {
+		return fmt.Errorf("[server] %w", err)
+	}
+	if err := ValidateFallbackDwell(cfg.Client.FallbackDwell); err != nil {
+		return fmt.Errorf("[client] %w", err)
+	}
+	return nil
 }
 
 // fallbackCapable lists the transports a reverse tunnel can fall back to.
