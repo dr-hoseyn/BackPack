@@ -104,6 +104,20 @@ func TestWSMuxRelayRespondsToTrafficCongestionAndPressure(t *testing.T) {
 	step(127, 0, false, quietMuxRelayBufferSize)
 }
 
+func TestWSMuxRelayReleaseDetachesBufferAndRestoresBudget(t *testing.T) {
+	var budget MuxRelayBufferBudget
+	buffer := newMuxRelayCopyBuffer(&budget)
+	buffer.replaceMuxBuffer(relayBufferSize, true)
+	charged := budget.grown.Load()
+	buffer.release()
+	if buffer.p != nil {
+		t.Fatal("relay kept a pointer to a buffer it returned to the pool")
+	}
+	if charged != relayBufferSize || budget.grown.Load() != 0 {
+		t.Fatalf("release changed the growth charge from %d to %d", charged, budget.grown.Load())
+	}
+}
+
 func TestWSMuxRelayForwardsWithoutSessionGrowthCredit(t *testing.T) {
 	var budget MuxRelayBufferBudget
 	for range muxRelaySessionGrowthLimit / relayBufferSize {
