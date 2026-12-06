@@ -166,10 +166,11 @@ func TestWSSMuxCapacitySurvivesCooldownWithAllPendingSlotsOccupied(t *testing.T)
 
 func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		backup  bool
-		expires bool
-		failure string
+		name      string
+		backup    bool
+		expires   bool
+		admission bool
+		failure   string
 	}{
 		{name: "one route recovers"},
 		{name: "another route returns a different error", backup: true},
@@ -179,6 +180,9 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 		{name: "truncated HTTP response followed by a backup failure", failure: "truncated", backup: true},
 		{name: "interrupted upgrade with an expiring request", failure: "eof", expires: true},
 		{name: "forbidden upgrade", failure: "forbidden"},
+		{name: "socket closes before admission confirmation", admission: true, failure: "eof"},
+		{name: "socket closes during admission confirmation", admission: true, failure: "truncated"},
+		{name: "invalid admission confirmation", admission: true, failure: "invalid"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -189,7 +193,8 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 			var count atomic.Int32
 			primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				attempts <- time.Now()
-				if count.Add(1) == 1 {
+				first := count.Add(1) == 1
+				if first && !tt.admission {
 					switch tt.failure {
 					case "eof", "reset", "truncated":
 						conn, rw, err := http.NewResponseController(w).Hijack()
@@ -227,11 +232,34 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 					return
 				}
 				headers := http.Header{network.WSSServerProofHeader: []string{proof}}
-				conn, err := upgrader.Upgrade(w, r, headers)
-				if err == nil {
-					defer conn.Close()
-					_, _ = io.Copy(io.Discard, network.WSMuxStream(conn))
+				if tt.admission {
+					headers.Set(network.WSMuxAdmissionHeader, "1")
 				}
+				conn, err := upgrader.Upgrade(w, r, headers)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if first && tt.admission {
+					switch tt.failure {
+					case "truncated":
+						// Write the binary frame header and disconnect before its payload.
+						_, err = conn.NetConn().Write([]byte{0x82, 1})
+					case "invalid":
+						err = conn.WriteMessage(websocket.BinaryMessage, []byte{0})
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if tt.admission {
+					if err := conn.WriteMessage(websocket.BinaryMessage, []byte{1}); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				_, _ = io.Copy(io.Discard, network.WSMuxStream(conn))
 			}))
 			defer primary.Close()
 			primaryAddr := primary.Listener.Addr().String()
@@ -252,6 +280,7 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 				Endpoints: endpoints, Token: token, ConnPoolSize: 1, MaxSessions: 4, DialTimeOut: time.Second,
 				MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
 			}, silentLogger())
+			client.confirmAdmission = tt.admission
 			defer func() { cancel(); client.WaitStopped() }()
 			// A satisfied floor cannot supply a separate retry.
 			atomic.StoreInt32(&client.poolConnections, 1)
@@ -278,7 +307,7 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 				return len(stats) == 1 && !stats[0].RetryAt.IsZero()
 			})
 			retryAt := client.dataRoutes.snapshot([]string{primaryAddr})[0].RetryAt
-			if tt.expires || tt.failure == "forbidden" {
+			if tt.expires || tt.failure == "forbidden" || tt.failure == "invalid" {
 				client.state.Wait()
 				if count.Load() != 1 {
 					t.Fatal("the request started a second upgrade after expiry or rejection")
