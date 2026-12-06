@@ -126,7 +126,7 @@ func startUDPForward(ctx context.Context, logger *logrus.Logger, localAddr, remo
 
 	fw, err := newUDPForwarder(logger, localAddr, remoteAddr)
 	if err != nil {
-		logger.Warnf("forwarded port %s carries TCP only — its UDP side could not be opened: %v", localAddr, err)
+		logger.Warnf("could not open forwarded UDP port %s: %v", localAddr, err)
 		return
 	}
 	fw.batchReads = batchReads

@@ -3,15 +3,18 @@ package transport
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/testport"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
@@ -254,26 +257,48 @@ func TestWSSMuxUDPReleasesLargeReplyReassemblyAfterDelivery(t *testing.T) {
 // running. It used to be fatal, so one busy datagram port took down the whole
 // server — every other forwarded port with it.
 func TestABusyUDPPortIsNotFatal(t *testing.T) {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	address := fmt.Sprintf("127.0.0.1:%d", testport.Free(t))
+	pc, err := net.ListenPacket("udp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pc.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	var listeners listenerSet
+	queue := make(chan LocalTCPConn, 1)
+	var logged syncBuffer
+	logger := quietLogger()
+	logger.SetOutput(&logged)
+	forwarder := portForwarder{ctx: ctx, acceptUDP: true, queue: queue, listeners: &listeners, log: logger}
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		startUDPForward(ctx, quietLogger(), pc.LocalAddr().String(), "9000", false,
-			func(net.Conn, string) bool { return true })
+		forwarder.listen(address, "9000")
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("forwarder did not stop")
+		}
 	}()
 
+	eventually(t, 2*time.Second, func() bool {
+		return strings.Contains(logged.String(), "could not open forwarded UDP port "+address)
+	}, "the busy UDP socket was not reported")
+	peer := dialRetry(t, address)
+	defer peer.Close()
 	select {
-	case <-done: // returned instead of killing the process
+	case local := <-queue:
+		defer local.conn.Close()
+		if local.remoteAddr != "9000" {
+			t.Fatalf("TCP entry got unexpected target %q", local.remoteAddr)
+		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("binding a busy UDP port neither failed nor returned")
+		t.Fatal("the available TCP socket did not admit its connection")
 	}
 }
 
