@@ -12,6 +12,16 @@ import (
 // NormalizeEndpoints prepares the fallback addresses and checks that every
 // WSSMux route override belongs to one of the configured endpoints.
 func (c *ClientConfig) NormalizeEndpoints() error {
+	return c.normalizeEndpoints(false)
+}
+
+// NormalizeEditedEndpoints keeps overrides attached to endpoints after an
+// address edit and drops overrides for addresses the user removed.
+func (c *ClientConfig) NormalizeEditedEndpoints() error {
+	return c.normalizeEndpoints(true)
+}
+
+func (c *ClientConfig) normalizeEndpoints(dropRemovedRoutes bool) error {
 	backups := c.FallbackAddrs
 	if len(backups) > 0 {
 		clean, err := NormalizeFallbackAddrs(c.RemoteAddr, backups)
@@ -20,20 +30,51 @@ func (c *ClientConfig) NormalizeEndpoints() error {
 		}
 		backups = clean
 	}
-	for addr, route := range c.WSSMuxRoutes {
-		if addr != c.RemoteAddr && !slices.Contains(backups, addr) {
-			return fmt.Errorf("client wssmux_routes endpoint %q must match remote_addr or a normalized fallback_addrs entry", addr)
+	routes, err := wssMuxRoutesForEndpoints(c.RemoteAddr, backups, c.WSSMuxRoutes, dropRemovedRoutes)
+	if err != nil {
+		return err
+	}
+	c.FallbackAddrs, c.WSSMuxRoutes = backups, routes
+	return nil
+}
+
+func wssMuxRoutesForEndpoints(primary string, backups []string, routes map[string]WSSMuxRoute, dropRemoved bool) (map[string]WSSMuxRoute, error) {
+	if len(routes) == 0 {
+		return routes, nil
+	}
+	primary = strings.TrimSpace(primary)
+	primaryKey, err := normalizeEndpoint(primary, "")
+	if err != nil {
+		return nil, fmt.Errorf("client wssmux_routes: invalid remote_addr: %w", err)
+	}
+
+	matched := make(map[string]WSSMuxRoute, len(routes))
+	for addr, route := range routes {
+		endpoint, err := normalizeEndpoint(addr, "")
+		if err != nil || (endpoint != primaryKey && !slices.Contains(backups, endpoint)) {
+			if dropRemoved {
+				continue
+			}
+			return nil, fmt.Errorf("client wssmux_routes endpoint %q must match remote_addr or a fallback_addrs entry", addr)
+		}
+		if endpoint == primaryKey {
+			// The engine trims the primary address and uses its spelling
+			// for dialing. Backup addresses are already normalized.
+			endpoint = primary
 		}
 		if route.EdgeIP != "" && net.ParseIP(route.EdgeIP) == nil {
-			return fmt.Errorf("client wssmux_routes endpoint %q requires a literal edge_ip", addr)
+			return nil, fmt.Errorf("client wssmux_routes endpoint %q requires a literal edge_ip", addr)
 		}
 		if route.ServerName != "" && net.ParseIP(route.ServerName) == nil &&
 			strings.ContainsAny(route.ServerName, ":/[]@?# \t\r\n") {
-			return fmt.Errorf("client wssmux_routes endpoint %q requires a TLS hostname or IP", addr)
+			return nil, fmt.Errorf("client wssmux_routes endpoint %q requires a TLS hostname or IP", addr)
 		}
+		if previous, ok := matched[endpoint]; ok && previous != route {
+			return nil, fmt.Errorf("client wssmux_routes has conflicting overrides for endpoint %q", endpoint)
+		}
+		matched[endpoint] = route
 	}
-	c.FallbackAddrs = backups
-	return nil
+	return matched, nil
 }
 
 // NormalizeFallbackAddrs accepts hosts, IPv4 and bracketed or bare IPv6,
