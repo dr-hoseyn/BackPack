@@ -196,7 +196,7 @@ func TestWSSMuxUDPReleasesLargeReplyReassemblyAfterDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
-	flow := newUDPFlow(fw, peer.LocalAddr().(*net.UDPAddr).AddrPort())
+	flow := newUDPFlow(fw, udpFlowKey{peer: peer.LocalAddr().(*net.UDPAddr).AddrPort()})
 	defer flow.Close()
 	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -331,7 +331,7 @@ func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
 	source := netip.MustParseAddrPort("127.0.0.1:1234")
 	datagram := make([]byte, 32<<10)
 	for range 16 {
-		fw.deliver(source, datagram, forward.admitUDP)
+		fw.deliver(udpFlowKey{peer: source}, datagram, forward.admitUDP)
 	}
 	stalled, err := peer.AcceptStream()
 	if err != nil {
@@ -355,7 +355,7 @@ func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
 		}
 	}
 
-	fw.deliver(source, []byte("next"), forward.admitUDP)
+	fw.deliver(udpFlowKey{peer: source}, []byte("next"), forward.admitUDP)
 	next, err := peer.AcceptStream()
 	if err != nil {
 		t.Fatalf("shared carrier could not accept the next flow: %v", err)
@@ -374,7 +374,7 @@ func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
 func TestWSSMuxUDPReadPreservesQueuedDatagrams(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fw := &udpForwarder{batchReads: true}
-		flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:1234"))
+		flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1234")})
 		defer flow.Close()
 
 		// A single datagram must never wait for another arrival.
