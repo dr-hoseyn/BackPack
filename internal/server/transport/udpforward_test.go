@@ -462,7 +462,7 @@ func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 			}, silentLogger())
 			forward := server.forwarder(server.newGen(t.Context()))
 			fw := &udpForwarder{batchReads: forward.batchUDPReads, queueBytes: forward.udpQueueBytes}
-	flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1234")})
+			flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1234")})
 			t.Cleanup(func() { flow.Close() })
 
 			// These 20 KiB datagrams each retain a roughly 64 KiB backing buffer.
@@ -479,7 +479,7 @@ func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 				t.Fatalf("retained %d jumbo datagrams, want %d", n, held)
 			}
 
-	sibling := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1235")})
+			sibling := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1235")})
 			t.Cleanup(func() { sibling.Close() })
 			sibling.deliver([]byte{9})
 			var other [1]byte
