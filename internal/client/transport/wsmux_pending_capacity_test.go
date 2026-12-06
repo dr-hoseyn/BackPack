@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -182,6 +183,8 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 		{name: "forbidden upgrade", failure: "forbidden"},
 		{name: "socket closes before admission confirmation", admission: true, failure: "eof"},
 		{name: "socket closes during admission confirmation", admission: true, failure: "truncated"},
+		{name: "TCP closes during admission before the first byte", admission: true, failure: "truncated TLS"},
+		{name: "TCP closes during admission after the confirmation byte", admission: true, failure: "truncated TLS after byte"},
 		{name: "invalid admission confirmation", admission: true, failure: "invalid"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -245,6 +248,17 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 					case "truncated":
 						// Write the binary frame header and disconnect before its payload.
 						_, err = conn.NetConn().Write([]byte{0x82, 1})
+					case "truncated TLS", "truncated TLS after byte":
+						frame := []byte{0x82, 1}
+						if tt.failure == "truncated TLS after byte" {
+							frame = []byte{0x82, 2, 1}
+						}
+						if _, err = conn.NetConn().Write(frame); err == nil {
+							// Close TCP in the next TLS record so the reader gets io.ErrUnexpectedEOF.
+							wire := conn.NetConn().(*tls.Conn).NetConn()
+							_, writeErr := wire.Write([]byte{0x17, 0x03}) // partial TLS application record header
+							err = errors.Join(writeErr, wire.Close())
+						}
 					case "invalid":
 						err = conn.WriteMessage(websocket.BinaryMessage, []byte{0})
 					}
@@ -320,7 +334,7 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 					t.Fatalf("recovery attempt at %v fell outside %v to %v", second, retryAt, deadline)
 				}
 			case <-ctx.Done():
-				t.Fatal("the temporary failure lost the still-live capacity request")
+				t.Fatal("the second requested data upgrade never started")
 			}
 			eventuallyTrue(t, "the recovered carrier joined the pool", func() bool {
 				return atomic.LoadInt32(&client.poolConnections) == 2
