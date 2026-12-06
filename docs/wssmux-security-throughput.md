@@ -301,7 +301,9 @@ addresses as well as fallbacks. A quick timeout and its continuation count
 as one failure for backoff. An explicit admission-limit response uses its
 own short cooldown. Other available routes can continue to serve the pool.
 Established carriers use smux keepalives to detect a silent peer. The client
-reconciles lost capacity with the current pool target.
+reconciles lost capacity with the current pool target. As replacement carriers
+become ready, the client can use the freed upgrade slots to restore the
+configured warm pool before the next sizing tick. A new loss stops that refill.
 
 The WSS Mux client increases that target after three consecutive one-second
 samples with all installed carriers in use and CPU headroom. It looks for

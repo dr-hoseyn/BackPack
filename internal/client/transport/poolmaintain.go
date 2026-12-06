@@ -167,6 +167,7 @@ func (p poolSizer) maintain() {
 	repairedEarly := false
 	repairPending := false
 	warming := p.sessionReady != nil
+	lastRefillLive := -1 // live count when a WSSMux floor repair last scheduled dials
 
 	var routeTimer *time.Timer
 	var routeReady <-chan time.Time
@@ -201,6 +202,14 @@ func (p poolSizer) maintain() {
 		routeReady = routeTimer.C
 		return false
 	}
+	repairPool := func(target int) bool {
+		open := int(atomic.LoadInt32(p.open))
+		launched := repairOrWaitForRoute(target)
+		if p.adaptiveWS && launched && open < p.size {
+			lastRefillLive = open
+		}
+		return launched
+	}
 
 	for {
 		select {
@@ -209,13 +218,21 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionReady:
 			// Continue a bounded warm-up batch as TLS upgrades complete.
-			warming = warming && int(atomic.LoadInt32(p.open)) < p.size
+			open := int(atomic.LoadInt32(p.open))
+			warming = warming && open < p.size
 			if warming {
+				p.repair(p.size)
+			} else if lastRefillLive >= 0 && open > lastRefillLive && open < p.size {
+				// Successful repairs free pending slots to refill the warm
+				// floor. Failed dials and repeated ready notices do not.
+				lastRefillLive = open
 				p.repair(p.size)
 			}
 
 		case <-p.sessionLost:
 			warming = false
+			// A loss stops the refill until the next permitted repair.
+			lastRefillLive = -1
 			repairPending = !repairedEarly
 
 		case <-p.dialSlotReleased:
@@ -338,7 +355,7 @@ func (p poolSizer) maintain() {
 			}
 			// Repairs and growth use one reconciler, so a growth decision does
 			// not launch the same missing connections twice.
-			launched := repairOrWaitForRoute(newPoolSize)
+			launched := repairPool(newPoolSize)
 			// A tick can find every dial slot occupied or every route
 			// blocked. Keep the repair pending if a slot wakeup can help.
 			repairPending = !launched && p.dialSlotReleased != nil &&
@@ -352,14 +369,14 @@ func (p poolSizer) maintain() {
 			}, data)
 			continue
 		}
-		// Keep an early repair pending while routes or pending slots block
-		// it. Once a batch launches, the next tick owns further repairs.
+		// Keep an early repair pending while routes or slots block it.
+		// After launch, only ready progress can continue a WSSMux floor refill.
 		if repairPending && !repairedEarly {
 			target := p.size
 			if p.adaptiveWS {
 				target = newPoolSize
 			}
-			repairedEarly = repairOrWaitForRoute(target)
+			repairedEarly = repairPool(target)
 			repairPending = !repairedEarly
 		}
 	}
