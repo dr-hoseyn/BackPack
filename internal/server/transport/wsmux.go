@@ -143,6 +143,12 @@ func (s *WsMuxTransport) Start() {
 	s.start(s.newGen(s.run.context()))
 }
 
+// DataReady reports whether the control channel has at least one admitted
+// mux carrier. The transport fallback chain uses it for WSSMux.
+func (s *WsMuxTransport) DataReady() bool {
+	return s.Running() && atomic.LoadInt32(&s.sessionCounter) > 0
+}
+
 // start runs one generation of the transport. Everything it needs is in g:
 // nothing in here reaches back for a field that the next Restart is entitled to
 // replace while this run is still using it.

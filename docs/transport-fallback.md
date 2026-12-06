@@ -40,6 +40,9 @@ for being slower than a dial timeout.
 
 The chain checks connection readiness again when the attempt window expires.
 A candidate that connected after the last poll can stay in service.
+WSSMux needs an established data carrier as well as an authenticated control
+channel before rotation stops. If data upgrades keep failing, the chain
+continues to the next configured carrier.
 
 ## Why one carrier at a time
 
@@ -77,7 +80,7 @@ both.
 
 `internal/tunnel/chain` is the whole mechanism; the package comment carries the
 reasoning. `internal/client/client.go` and `internal/server/server.go` each hand
-it a `startTransport` and a way to ask whether the control channel is up.
+it a `startTransport` and a readiness check for that candidate.
 
 ---
 
