@@ -47,6 +47,11 @@ pooled transport a crowd of long-lived flows (a browser's QUIC) squeezes out the
 TCP forwards. Datagrams are length-prefixed on the wire so a packet that goes in
 as one message comes out as one message of the same size.
 
+WSSMux queues up to 256 datagrams and 512 KiB of frame buffers per flow while
+the tunnel catches up. A 1500-byte datagram uses a 2 KiB buffer, so the byte
+limit still leaves room for 256 packets of this size. When the queue is full,
+new arrivals are dropped until the relay drains queued datagrams.
+
 On the kharej side the tunnel opens one UDP socket per flow to the backend, and
 sends its replies back through the same flow. The source sees the answer coming
 from the address it sent to, which is what any UDP client expects.

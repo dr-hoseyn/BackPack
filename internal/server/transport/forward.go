@@ -28,6 +28,7 @@ type portForwarder struct {
 	ports         []string
 	acceptUDP     bool
 	batchUDPReads bool
+	udpQueueBytes int
 	queue         chan LocalTCPConn
 	muxQueue      *muxLocalQueue
 	limits        *limiter
@@ -136,7 +137,7 @@ func (f portForwarder) listen(localAddr, remoteAddr string) {
 		udpStopped := make(chan struct{})
 		go func() {
 			defer close(udpStopped)
-			startUDPForward(f.ctx, f.log, localAddr, remoteAddr, f.batchUDPReads, f.admitUDP)
+			startUDPForward(f.ctx, f.log, localAddr, remoteAddr, f.batchUDPReads, f.udpQueueBytes, f.admitUDP)
 		}()
 		// This listener's ownership covers its UDP sibling too. A reload
 		// must not return the TCP port while UDP is still closing.
