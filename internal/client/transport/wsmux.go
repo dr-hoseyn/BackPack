@@ -65,6 +65,8 @@ type WsMuxConfig struct {
 	WSS              *network.WSSClientOptions
 	AggressivePool   bool
 	EdgeIP           string
+	SO_RCVBUF        int
+	SO_SNDBUF        int
 	// MSS caps the largest TCP segment these connections send. Zero leaves it
 	// to the kernel, which is the default and almost always right; it is set
 	// where the path silently drops full-sized packets. See manage.SetMSS.
@@ -400,7 +402,7 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 	const maxAttempts = 3
 	cfg := c.config
 	upgrade := func(ctx context.Context, addr string, attempts int, timeout time.Duration, options *network.WSMuxOptions) (*websocket.Conn, error) {
-		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 2*1024*1024, 2*1024*1024, cfg.MSS, cfg.WSS, options)
+		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/tunnel", timeout, cfg.KeepAlive, cfg.Nodelay, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.WSS, options)
 	}
 	options := *mux
 	var attempted atomic.Bool
