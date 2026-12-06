@@ -187,6 +187,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				s.logger.Warn("ignoring invalid BP_WSSMUX_INTERACTIVE_PORT")
 			} else {
 				queue.interactive = &muxInteractiveQueue{port: number}
+				queue.limit = max(2, queue.limit) // one waiting user per class at the minimum
 			}
 		}
 		queue.nextRank = make(chan struct{}, 1)
