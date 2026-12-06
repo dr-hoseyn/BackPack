@@ -137,32 +137,24 @@ func tcpMuxPressureSampler(sample func() (int, bool)) func() int {
 }
 
 func muxPressureSampler(sample func() (int, bool), interval time.Duration) func() int {
-	started := time.Now()
-	var validUntil atomic.Int64
-	var penalty atomic.Int64
 	var mu sync.Mutex
+	var sampled time.Time
+	var penalty int
 	var backlogged bool
 	return func() int {
-		if int64(time.Since(started)) < validUntil.Load() {
-			return int(penalty.Load())
-		}
-
 		mu.Lock()
 		defer mu.Unlock()
-		now := time.Since(started)
-		if int64(now) < validUntil.Load() {
-			return int(penalty.Load())
+		now := time.Now()
+		if sampled.IsZero() || now.Sub(sampled) >= interval {
+			sampled = now
+			next, queued := sample()
+			// The last rate sample may come from an idle heartbeat. Confirm
+			// the backlog at the next sample before displacing warm capacity.
+			if queued && !backlogged {
+				next = min(next, 8)
+			}
+			penalty, backlogged = next, queued
 		}
-		next, queued := sample()
-		// The last rate sample may come from an idle heartbeat. Confirm
-		// the backlog at the next sample before displacing warm capacity.
-		if queued && !backlogged {
-			next = min(next, 8)
-		}
-		backlogged = queued
-		// Publish the result before readers can see its new expiry.
-		penalty.Store(int64(next))
-		validUntil.Store(int64(now + interval))
-		return next
+		return penalty
 	}
 }
