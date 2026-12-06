@@ -208,6 +208,10 @@ func (q *muxLocalQueue) wakeIdleDrainingCarrier() {
 func (q *muxLocalQueue) latestQueuedAdmission() int64 {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.latestQueuedAdmissionLocked()
+}
+
+func (q *muxLocalQueue) latestQueuedAdmissionLocked() int64 {
 	queues := []*list.List{&q.entries}
 	if q.interactive != nil {
 		queues = append(queues, &q.interactive.entries)

@@ -171,6 +171,8 @@ type muxSession struct {
 	// atomically reserves one excess session's removal above the pool floor.
 	idleRetire  func() bool
 	idleTimeout time.Duration
+	// onIdleRetired replaces the generic loss repair for intentional retirement.
+	onIdleRetired func()
 	// A marked carrier can yield its slot once it is idle and users need it.
 	retireDraining func() bool
 }
@@ -211,7 +213,8 @@ func (m muxSession) run(session *smux.Session) {
 	counter := make(chan struct{}, max(m.muxCon, 1))
 	var workers sync.WaitGroup
 	var idleClock *muxIdleClock
-	retired := false
+	idleRetired := false
+	failed := false
 	var idleTick <-chan time.Time
 	if m.idleRetire != nil && m.idleTimeout > 0 {
 		idleClock = &muxIdleClock{since: time.Now()}
@@ -220,10 +223,8 @@ func (m muxSession) run(session *smux.Session) {
 		idleTick = ticker.C
 	}
 	stop := context.AfterFunc(m.ctx, func() { session.Close() })
-	repairAfterClose := false
 	fail := func(local *LocalTCPConn, err error) {
-		retired = true
-		repairAfterClose = m.admissionReleased != nil
+		failed = true
 		m.failed(local, err)
 	}
 	defer func() {
@@ -232,8 +233,12 @@ func (m muxSession) run(session *smux.Session) {
 		session.Close()
 		// A user can queue after idle retirement commits but before the
 		// closing carrier returns its physical admission slot.
+		retired := idleRetired || failed
+		repairAfterClose := failed && m.admissionReleased != nil
 		checkQueuedDemand := m.repairPendingOnLoss && (!retired || m.admissionReleased != nil)
-		if repairAfterClose || checkQueuedDemand {
+		if idleRetired && m.onIdleRetired != nil {
+			m.onIdleRetired()
+		} else if repairAfterClose || checkQueuedDemand {
 			m.waitForAdmissionRelease(owner)
 			if !retired {
 				// New demand can arrive while the disconnected relay workers
@@ -293,7 +298,7 @@ func (m muxSession) run(session *smux.Session) {
 
 		ready := m.local.wait(waiter)
 		if retireDraining() {
-			retired = true
+			idleRetired = true
 			return
 		}
 		select {
@@ -309,7 +314,7 @@ func (m muxSession) run(session *smux.Session) {
 
 		case <-drainRetire:
 			if retireDraining() {
-				retired = true
+				idleRetired = true
 				return
 			}
 			<-counter
@@ -322,7 +327,7 @@ func (m muxSession) run(session *smux.Session) {
 			// NumStreams from a concurrent client-side timer cannot do that.
 			<-counter
 			if session.NumStreams() == 0 && idleClock.elapsed(counter, m.idleTimeout) && m.idleRetire() {
-				retired = true
+				idleRetired = true
 				return
 			}
 			continue

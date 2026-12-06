@@ -246,7 +246,7 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 		log:           s.logger,
 		restart:       lost,
 		deferCapacity: func(deadline int64) bool {
-			if g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots) {
+			if g.hasAdmissionHeadroom() {
 				return false
 			}
 			if deadline > 0 {
@@ -658,6 +658,13 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	}
 	if g.drain != nil {
 		loop.releaseSessionCount = func() { s.countCarrier(g, session.drainPeer, -1) }
+		loop.onIdleRetired = func() {
+			// Bounded carriers already wake reconciliation when they return
+			// their physical slot. Use the same deadline-aware path unbounded.
+			if session.admissionReleased == nil {
+				g.notifyDrainCapacity()
+			}
+		}
 		if session.idleFloor > 0 && session.admissionReleased != nil && session.draining != nil {
 			loop.retireDraining = func() bool { return s.retireDrainingCarrier(g, session) }
 		}
@@ -701,9 +708,11 @@ func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession
 	if floor < 1 {
 		return false
 	}
-	if !session.localIdle {
+	quiet := session.localIdle
+	if !quiet {
 		in, out := metrics.Traffic()
-		if !g.idleTraffic.quiet(time.Now(), in, out) {
+		quiet = g.idleTraffic.quiet(time.Now(), in, out)
+		if g.drain == nil && !quiet {
 			return false
 		}
 	}
@@ -721,7 +730,7 @@ func (s *WsMuxTransport) retireIdleCarrier(g *wsMuxGen, session pooledMuxSession
 		// a replacement use its physical slot, even at the pool floor.
 		floor = 0
 	} else {
-		if queue != nil && queue.depth() != 0 {
+		if !quiet || (queue != nil && queue.depth() != 0) {
 			return false
 		}
 		// Preserve the negotiated floor among carriers that can take users.
@@ -740,6 +749,11 @@ func (s *WsMuxTransport) retireDrainingCarrier(g *wsMuxGen, session pooledMuxSes
 	defer s.counterMutex.Unlock()
 	if queue.depth() == 0 || !g.drain.marked(session.drainPeer) || g.hasAdmissionHeadroom() ||
 		(g.drain.retiring != nil && !muxCarrierClosed(g.drain.retiring)) {
+		return false
+	}
+	// A pairing timer can be waiting to remove an expired queue entry.
+	// Recheck the deadline at the point where retirement can be committed.
+	if created := queue.latestQueuedAdmissionLocked(); created == 0 || nowMillis() >= created+pairingTimeout.Milliseconds() {
 		return false
 	}
 	eligible := atomic.LoadInt32(&s.sessionCounter) - g.drain.draining
@@ -895,8 +909,7 @@ func (s *WsMuxTransport) retryQueuedDemandAfterRelease(g *wsMuxGen, owner contex
 		s.retryCapacityRequest(g, deadline)
 		return
 	}
-	hasHeadroom := g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots)
-	if hasHeadroom && g.ctx.Err() == nil && nowMillis() < deadline {
+	if g.hasAdmissionHeadroom() && g.ctx.Err() == nil && nowMillis() < deadline {
 		g.capacityRequests.offerOnce(deadline)
 	}
 }

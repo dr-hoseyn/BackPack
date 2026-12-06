@@ -321,8 +321,8 @@ Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived
 stream. Routine idle retirement preserves the negotiated pool floor, open
 streams and queued users.
-With a peer that does not acknowledge this behavior, retirement follows the
-previous whole-tunnel activity rule.
+With a peer that does not acknowledge this behavior, routine retirement follows
+the previous whole-tunnel activity rule.
 
 Health distinguishes the authenticated control channel from data carrier
 availability and shows recent data-route results. The metrics JSON includes
@@ -360,9 +360,10 @@ server. The WSS Mux debug log lists these peers when this setting is enabled.
 Write replacements atomically. The scheduler excludes marked carriers from new
 admissions and preserves existing streams. A draining carrier occupies its
 physical slot until it closes. With negotiated idle retirement, a marked
-carrier can release its slot after the idle period even at the pool floor or
-while users are queued. If the physical limit is full and queued users need
-capacity, an idle draining carrier can yield one slot before that timer.
+carrier can release its slot after the idle period even at the pool floor,
+while users are queued, or while other carriers are active. If the physical
+limit is full and queued users need capacity, an idle draining carrier can
+yield one slot before that timer.
 When waiting users need more capacity, the server
 requests a replacement within their original pairing deadline as soon as a
 slot is available. The client's session ceiling and route retry limits still

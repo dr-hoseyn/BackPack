@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/config"
@@ -312,22 +313,42 @@ func TestWSSMuxDrainKeepsUsableCarriersAtTheIdleFloor(t *testing.T) {
 	}
 	s.applyDrain(g, map[netip.AddrPort]struct{}{marked: {}})
 
-	retire := func(peer netip.AddrPort, floor int) bool {
+	retire := func(peer netip.AddrPort, localIdle bool) bool {
 		return s.retireIdleCarrier(g, pooledMuxSession{
-			owner: g.seat.client(), localIdle: true, idleFloor: floor, drainPeer: peer,
+			owner: g.seat.client(), localIdle: localIdle, idleFloor: 1, drainPeer: peer,
 		})
 	}
-	if !retire(spare, 1) {
+	if !retire(spare, true) {
 		t.Fatal("surplus usable carrier could not retire")
 	}
-	if retire(kept, 1) {
+	if retire(kept, true) {
 		t.Fatal("idle retirement removed the last carrier that can admit users")
 	}
 	checkDrainCounts(t, s, g, 2, 1)
-	if !retire(marked, 1) {
-		t.Fatal("idle draining carrier could not retire")
+	if !retire(marked, false) {
+		t.Fatal("idle draining carrier was held by the whole-tunnel quiet period")
 	}
 	checkDrainCounts(t, s, g, 1, 0)
+}
+
+func TestWSSMuxDrainKeepsIdleCarrierWhenQueuedDemandExpired(t *testing.T) {
+	s, g := newDrainTestGeneration(t)
+	g.admissionSlots = make(chan struct{}, 1)
+	g.admissionSlots <- struct{}{}
+	drained := netip.MustParseAddrPort("127.0.0.1:10001")
+	s.countCarrier(g, drained, 1)
+	s.applyDrain(g, map[netip.AddrPort]struct{}{drained: {}})
+
+	// Model an expired entry whose pairing timer has not run yet.
+	if !g.localChannel.push(LocalTCPConn{timeCreated: nowMillis() - pairingTimeout.Milliseconds()}, nil) {
+		t.Fatal("could not queue expired demand")
+	}
+	if s.retireDrainingCarrier(g, pooledMuxSession{
+		owner: g.seat.client(), drainPeer: drained, admissionReleased: make(chan struct{}),
+	}) {
+		t.Fatal("expired demand caused early retirement")
+	}
+	checkDrainCounts(t, s, g, 1, 1)
 }
 
 func TestWSSMuxDrainReplacesIdleCarrierAtFullPoolFloor(t *testing.T) {
@@ -407,4 +428,38 @@ func TestWSSMuxDrainReplacesIdleCarrierAtFullPoolFloor(t *testing.T) {
 			checkDrainTestRelay(t, user, acceptDrainTestUser(t, replacement))
 		})
 	}
+}
+
+func TestWSSMuxDrainRetirementUsesOnlyTheOriginalPairingDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, g := newDrainTestGeneration(t)
+		g.admissionSlots = make(chan struct{}, 1)
+		g.admissionSlots <- struct{}{}
+		address := netip.MustParseAddrPort("127.0.0.1:10001")
+		local, peer := net.Pipe()
+		defer peer.Close()
+		released := make(chan struct{})
+		cfg := smux.DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		carrier, err := network.NewWatchedWSMuxSession(local, nil, cfg, smux.Client, func() {
+			g.releaseAdmissionSlot(released)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer carrier.Close()
+		s.startCarrier(g, pooledMuxSession{
+			Session: carrier, owner: g.seat.client(), idleFloor: 1,
+			drainPeer: address, draining: func() bool { return g.drain.marked(address) },
+			admissionReleased: released,
+		})
+		s.applyDrain(g, map[netip.AddrPort]struct{}{address: {}})
+		created := nowMillis()
+		offerDrainTestUser(t, s, g, created)
+		waitDrainCapacity(t, g, created)
+		synctest.Wait()
+		if len(g.carrierRepairs) != 0 {
+			t.Fatal("drain retirement also queued a repair with a fresh deadline")
+		}
+	})
 }
