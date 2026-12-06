@@ -324,7 +324,9 @@ With a peer that does not acknowledge this behavior, retirement follows the
 previous whole-tunnel activity rule.
 
 Health distinguishes the authenticated control channel from data carrier
-availability and shows recent data-route results. The metrics JSON includes
+availability and shows recent data-route results. When WSSMux is active,
+Health uses the engine's pool counters even if WSSMux is a fallback transport
+or the control channel uses a backup port. The metrics JSON includes
 `wsmux_data` on the client and `wsmux_admission` on the server. The latter
 counts queue timeouts and successful retries of slow opens. An idle carrier
 count describes carriers without an open stream. It can differ from the number
