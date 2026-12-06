@@ -65,7 +65,9 @@ func TestWSSClientHelloALPSMatchesOfferedProtocols(t *testing.T) {
 			go func() {
 				defer close(finished)
 				defer client.Close()
-				_, _ = uTLSClientConn(context.Background(), client, "cdn.example", 5*time.Second, http11)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				_, _ = uTLSClientConn(ctx, client, "cdn.example", http11)
 			}()
 			defer func() { server.Close(); <-finished }()
 			var header [5]byte
@@ -135,7 +137,9 @@ func negotiate(t *testing.T, ln net.Listener, http11Only bool) (client, server s
 	if err != nil {
 		t.Fatal(err)
 	}
-	uconn, err := uTLSClientConn(context.Background(), raw, "cdn.example", 10*time.Second, http11Only)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	uconn, err := uTLSClientConn(ctx, raw, "cdn.example", http11Only)
 	if err != nil {
 		t.Fatalf("the handshake failed (http11Only=%v): %v", http11Only, err)
 	}

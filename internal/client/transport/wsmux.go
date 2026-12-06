@@ -173,6 +173,9 @@ func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, erro
 	dial := func(ctx context.Context, addr string, attempts int) (*websocket.Conn, error) {
 		return network.WebSocketDialer(ctx, cfg.Outbound, addr, cfg.EdgeIP, "/channel", cfg.DialTimeOut, cfg.KeepAlive, true, cfg.Token, cfg.Mode, cfg.SimpleAuth, attempts, 0, 0, cfg.MSS, cfg.WSS)
 	}
+	if cfg.Endpoints.Len() < 2 {
+		return dial(ctx, cfg.Endpoints.Current(), 3)
+	}
 	if cfg.Mode == config.WSSMUX {
 		timeout := cfg.DialTimeOut
 		if timeout <= 0 {
@@ -181,9 +184,6 @@ func (c *WsMuxTransport) dialControl(ctx context.Context) (*websocket.Conn, erro
 		budget, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		ctx = budget
-	}
-	if cfg.Endpoints.Len() < 2 {
-		return dial(ctx, cfg.Endpoints.Current(), 3)
 	}
 
 	// Sequential authenticated upgrades ensure only one attempt claims the

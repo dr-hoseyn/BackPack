@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func TestWSSMuxSingleControlEndpointSharesOneTimeout(t *testing.T) {
 		firstStalls bool
 	}{
 		{name: "stalled upgrade consumes one round", budget: 600 * time.Millisecond, firstStalls: true},
-		{name: "quick failure leaves time for retry", budget: 3 * time.Second},
+		{name: "quick 503 leaves time for retry with a short budget", budget: 800 * time.Millisecond},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -36,6 +37,11 @@ func TestWSSMuxSingleControlEndpointSharesOneTimeout(t *testing.T) {
 				}
 				if attempt == 1 {
 					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				clientProof, err := network.WSSServerProof(r.TLS, token)
+				if err != nil || r.Header.Get("Authorization") != "Bearer "+clientProof {
+					http.Error(w, "invalid client proof", http.StatusUnauthorized)
 					return
 				}
 				proof, err := network.WSSServerAnswer(r.TLS, token)
@@ -73,6 +79,40 @@ func TestWSSMuxSingleControlEndpointSharesOneTimeout(t *testing.T) {
 					conn != nil, err, requests.Load())
 			}
 		})
+	}
+}
+
+func TestWSSMuxControlTLSAndUpgradeShareDeadline(t *testing.T) {
+	const budget = 900 * time.Millisecond
+	const tlsDelay = 500 * time.Millisecond
+	var upgrades atomic.Int32
+	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		upgrades.Add(1)
+		<-r.Context().Done()
+	}))
+	peer.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		time.Sleep(tlsDelay)
+		return nil, nil
+	}}
+	peer.StartTLS()
+	defer peer.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*budget)
+	defer cancel()
+	client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+		Endpoints:   network.NewEndpoints(peer.Listener.Addr().String()),
+		Token:       "control-tls-budget",
+		DialTimeOut: budget,
+	}, silentLogger())
+	started := time.Now()
+	conn, err := client.dialControl(ctx)
+	elapsed := time.Since(started)
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || upgrades.Load() != 1 || elapsed > budget+250*time.Millisecond {
+		t.Fatalf("control returned %v after %v and %d upgrades, want one attempt within the shared %v budget",
+			err, elapsed, upgrades.Load(), budget)
 	}
 }
 
