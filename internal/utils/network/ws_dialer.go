@@ -229,6 +229,9 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 			if err != nil {
 				return nil, err
 			}
+			if mode == config.WSSMUX && strings.HasPrefix(path, "/tunnel/") && out.proxy() == nil {
+				rawConn = wrapWSMuxDataSocket(rawConn)
+			}
 			own(rawConn)
 			return uTLSClientConn(ctx, rawConn, sni, timeout, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
 		}

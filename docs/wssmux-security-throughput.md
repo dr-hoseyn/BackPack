@@ -218,6 +218,23 @@ throughput is not an optimization. For delay/loss tests, use the existing
 `BP_RESOURCE_NETEM` fixture only in a disposable network namespace: it changes
 the namespace's loopback MTU, offloads and qdiscs.
 
+### Experimental client socket I/O
+
+Set `BP_WSSMUX_IO_URING=1` in the WSSMux client process to try a shared
+io_uring for sends and receives on direct data connections. The experiment is
+off by default. It runs on Linux amd64 and arm64 when the kernel supports the
+required ring features and the process can create and use a ring. On other
+systems or when ring setup fails, WSSMux uses the standard Go socket path.
+
+The ring processes nonblocking socket operations under uTLS. Go waits for TCP
+readiness when an operation would block and continues to manage deadlines and
+connection closure. TLS and WebSocket framing still run in user space.
+
+Dispatch the **WSS Mux security and capacity** workflow with `io_uring=true`
+and leave `baseline_ref` empty to alternate three samples with io_uring off and
+on using the same build. The workflow verifies the active io_uring path before
+measuring CPU per GiB, verified goodput, first-reply p99, and sampled peak RSS.
+
 ### WSSMux admission under contention
 
 Set `BP_WSSMUX_TRACE_STAGES=0` to keep first-reply trace records while
