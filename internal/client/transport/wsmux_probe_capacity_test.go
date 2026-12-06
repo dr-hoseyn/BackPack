@@ -17,7 +17,7 @@ func TestWSSMuxCapacityRequestSurvivesARecoveryProbe(t *testing.T) {
 	upgrades := make(chan struct{}, 10)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		upgrades <- struct{}{}
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "forbidden", http.StatusForbidden)
 	}))
 	defer server.Close()
 	addr := server.Listener.Addr().String()
