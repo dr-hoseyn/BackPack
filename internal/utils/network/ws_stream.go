@@ -86,7 +86,6 @@ type webSocketStream struct {
 	readMu   sync.Mutex
 	reader   io.Reader
 	readErr  error
-	readBulk int // bytes read from the current binary message
 	writeMu  sync.Mutex
 	closed   atomic.Bool
 	writeErr error // accessed only under writeMu
@@ -96,7 +95,26 @@ type webSocketStream struct {
 	announceOpen bool
 	openPending  bool
 	openFrame    [smuxHeaderSize]byte
+	readBulk     wsMuxBulkSample // owned by readMu
+	writeBulk    wsMuxBulkSample // owned by writeMu
 	lastBulk     atomic.Int64
+}
+
+type wsMuxBulkSample struct {
+	started time.Duration
+	bytes   int
+}
+
+func (s *wsMuxBulkSample) add(now time.Duration, n int) bool {
+	if s.bytes == 0 || now-s.started >= wsMuxBulkActivityWindow {
+		s.started, s.bytes = now, 0
+	}
+	s.bytes += n
+	if s.bytes < wsMuxBulkReadWrite {
+		return false
+	}
+	s.bytes = 0
+	return true
 }
 
 // WSMuxRecentBulk reports substantial recent traffic in either direction on a
@@ -114,8 +132,13 @@ func (c *webSocketStream) recentBulk() bool {
 	return last != 0 && time.Since(wsMuxActivityEpoch)-time.Duration(last) < wsMuxBulkActivityWindow
 }
 
-func (c *webSocketStream) markBulk() {
-	c.lastBulk.Store(int64(time.Since(wsMuxActivityEpoch)))
+// Keep a short byte sample per direction across WebSocket message boundaries.
+// Small smux frames can occupy a carrier just as much as a large frame.
+func (c *webSocketStream) observeBulk(sample *wsMuxBulkSample, n int) {
+	now := time.Since(wsMuxActivityEpoch)
+	if sample.add(now, n) {
+		c.lastBulk.Store(int64(now))
+	}
 }
 
 func (c *webSocketStream) Read(p []byte) (int, error) {
@@ -143,15 +166,10 @@ func (c *webSocketStream) Read(p []byte) (int, error) {
 				return 0, c.readErr
 			}
 			c.reader = reader
-			c.readBulk = 0
 		}
 		n, err := c.reader.Read(p)
-		if c.announceOpen {
-			c.readBulk += n
-			if c.readBulk >= wsMuxBulkReadWrite {
-				c.markBulk()
-				c.readBulk = 0
-			}
+		if c.announceOpen && n > 0 {
+			c.observeBulk(&c.readBulk, n)
 		}
 		if err == io.EOF {
 			c.reader = nil
@@ -180,14 +198,8 @@ func (c *webSocketStream) Write(p []byte) (int, error) {
 // binary message without first copying them into a private 64 KiB/session
 // staging buffer. All bytes are consumed synchronously before returning.
 func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
-	hasData := false
-	for _, p := range v {
-		if len(p) > 0 {
-			hasData = true
-			break
-		}
-	}
-	if !hasData {
+	size := muxVectorBytes(v)
+	if size == 0 {
 		return 0, nil
 	}
 	c.writeMu.Lock()
@@ -211,6 +223,9 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 			c.openPending = true
 			return len(header), nil
 		}
+	}
+	if c.announceOpen {
+		c.observeBulk(&c.writeBulk, len(prefix)+size)
 	}
 	if len(v) == 2 && len(v[0]) == smuxHeaderSize {
 		header, body := v[0], v[1]
@@ -243,9 +258,6 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	}
 	n := 0
 	for _, p := range v {
-		if c.announceOpen && len(p) >= wsMuxBulkReadWrite {
-			c.markBulk()
-		}
 		written, err := w.Write(p)
 		n += written
 		if err != nil {
