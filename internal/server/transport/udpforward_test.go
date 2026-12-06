@@ -185,7 +185,7 @@ func TestFlowFramesBothDirections(t *testing.T) {
 	}
 }
 
-func TestForwardedUDPWholeRepliesSkipTheReassemblyBuffer(t *testing.T) {
+func TestWSSMuxUDPReleasesLargeReplyReassemblyAfterDelivery(t *testing.T) {
 	fw, err := newUDPForwarder(quietLogger(), "127.0.0.1:0", "127.0.0.1:9")
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +228,9 @@ func TestForwardedUDPWholeRepliesSkipTheReassemblyBuffer(t *testing.T) {
 		t.Fatalf("trailing fragment consumed %d/3 bytes, error %v", n, err)
 	}
 	checkReply(65000, 2)
+	if cap(flow.body) != 0 {
+		t.Fatalf("finished reply still holds a %d-byte reassembly buffer", cap(flow.body))
+	}
 
 	fresh := newUDPFlow(fw, flow.key)
 	defer fresh.Close()
