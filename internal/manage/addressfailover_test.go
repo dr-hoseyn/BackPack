@@ -169,6 +169,22 @@ func TestWSMuxAddressEditsKeepOnlyConfiguredOverrides(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("terminal keeps overrides after changing primary host case", func(t *testing.T) {
+		const host = "PRIMARY.example"
+		addr := host + ":443"
+		err := EditTunnel("test", host, "", nil, func(s TunnelSpec) error {
+			want := maps.Clone(original)
+			delete(want, primary)
+			want[addr] = original[primary]
+			if s.RemoteAddr != addr || !maps.Equal(s.WSSMuxRoutes, want) {
+				t.Fatalf("edited primary %q has overrides %+v, want %+v", s.RemoteAddr, s.WSSMuxRoutes, want)
+			}
+			return s.ValidateEdit()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("panel swaps the primary and removes a backup", func(t *testing.T) {
 		got, err := tunnelEditSpec("test", TunnelEdit{
 			ServerAddr: "backup.example",
