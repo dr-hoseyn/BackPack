@@ -13,7 +13,7 @@ import (
 // it does not emulate a complete browser or make traffic unidentifiable.
 // Authenticated direct connections verify the session-bound server proof;
 // bearer-token/legacy connections must verify the certificate before HTTP.
-func uTLSClientConn(ctx context.Context, raw net.Conn, serverName string, timeout time.Duration, http11Only bool, verified ...*utls.Config) (*utls.UConn, error) {
+func uTLSClientConn(ctx context.Context, raw net.Conn, serverName string, http11Only bool, verified ...*utls.Config) (*utls.UConn, error) {
 	cfg := &utls.Config{ServerName: serverName, InsecureSkipVerify: true}
 	if len(verified) > 0 && verified[0] != nil {
 		cfg = verified[0].Clone()
@@ -28,10 +28,27 @@ func uTLSClientConn(ctx context.Context, raw net.Conn, serverName string, timeou
 		}
 	}
 
-	if timeout > 0 {
-		_ = raw.SetDeadline(time.Now().Add(timeout))
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := raw.SetDeadline(deadline); err != nil {
+			raw.Close()
+			return nil, err
+		}
 	}
-	if err := uconn.HandshakeContext(ctx); err != nil {
+	var err error
+	if cfg.InsecureSkipVerify {
+		err = uconn.HandshakeContext(ctx)
+	} else {
+		// Platform certificate validation can block independently of the
+		// socket. Let the dial release the connection when its context ends.
+		done := make(chan error, 1)
+		go func() { done <- uconn.HandshakeContext(ctx) }()
+		select {
+		case err = <-done:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if err != nil {
 		raw.Close()
 		return nil, err
 	}
