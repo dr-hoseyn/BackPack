@@ -109,6 +109,12 @@ func (c *WsMuxTransport) Start() {
 	c.state.Go(c.channelDialer)
 }
 
+// DataReady reports whether the control channel has at least one established
+// mux carrier. The transport fallback chain uses it for WSSMux.
+func (c *WsMuxTransport) DataReady() bool {
+	return c.Running() && atomic.LoadInt32(&c.poolConnections) > 0
+}
+
 func (c *WsMuxTransport) Restart() {
 	c.restartWithCheck(nil)
 }

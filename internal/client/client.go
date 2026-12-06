@@ -173,6 +173,9 @@ func (c *Client) Start() {
 			return chain.Attempt{}
 		}
 		at := chain.Attempt{Settled: r.Running}
+		if wsMux, ok := r.(*transport.WsMuxTransport); ok && name == string(config.WSSMUX) && !ch.Single() {
+			at.Settled = wsMux.DataReady
+		}
 		if workers, ok := r.(interface{ WaitStopped() }); ok {
 			at.WaitStopped = workers.WaitStopped
 		}
