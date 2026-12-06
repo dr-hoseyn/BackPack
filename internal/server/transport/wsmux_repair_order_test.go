@@ -62,11 +62,29 @@ func TestWSSMuxReplacementRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
 	})
 }
 
+func TestWSSMuxSameOwnerRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		unbounded bool
+	}{
+		{name: "bounded"},
+		{name: "without a physical ceiling", unbounded: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{
+				pauseUpgrade: true, failUpgrade: true, keepOwner: true, unbounded: tt.unbounded,
+			})
+		})
+	}
+}
+
 type wssMuxHandoffCase struct {
 	queuedCarrier bool
 	disconnect    bool
 	pauseUpgrade  bool
 	failUpgrade   bool
+	keepOwner     bool
+	unbounded     bool
 }
 
 type wssMuxPausedUpgrade struct {
@@ -87,10 +105,13 @@ func (w wssMuxPausedUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHandoffCase) {
 	t.Helper()
+	t.Setenv("BP_WSSMUX_DRAIN_PEERS", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
-	server.config.MaxSessions = 1
+	if !scenario.unbounded {
+		server.config.MaxSessions = 1
+	}
 	g := server.newGen(server.run.context())
 	// Keep the admitted carrier in the ready queue until the seat changes.
 	g.serving.Do(func() {})
@@ -171,10 +192,22 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 		case <-ctx.Done():
 			t.Fatal("data admission did not begin its HTTP upgrade")
 		}
-		if len(g.admissionSlots) != 1 || len(g.tunnelChannel) != 0 {
-			t.Fatal("fixture did not hold an unsubmitted admission slot")
+		if len(g.admissionSlots) != server.config.MaxSessions || len(g.tunnelChannel) != 0 {
+			t.Fatal("fixture did not pause before submitting the carrier")
 		}
 	}
+	if scenario.keepOwner {
+		finishUpgrade()
+		if err := <-upgradeDone; err == nil {
+			t.Fatal("the deliberately interrupted upgrade succeeded")
+		}
+		readDemand(old)
+		if len(g.admissionSlots) != 0 || !g.localChannel.hasPending() || g.seat.client() != oldOwner {
+			t.Fatal("demand was not replayed for the same control owner after slot release")
+		}
+		return
+	}
+
 	if scenario.disconnect {
 		old.Close()
 		wait(func() bool { return !server.Running() })
