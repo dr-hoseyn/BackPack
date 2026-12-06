@@ -128,7 +128,7 @@ func (s *Server) Start() {
 		if r == nil {
 			return chain.Attempt{Settled: func() bool { return false }}
 		}
-		return chain.Attempt{
+		at := chain.Attempt{
 			Settled: r.Running,
 			WaitStopped: func() {
 				wait, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -136,6 +136,10 @@ func (s *Server) Start() {
 				r.Wait(wait)
 			},
 		}
+		if wsMux, ok := r.(*transport.WsMuxTransport); ok && name == string(config.WSSMUX) && !ch.Single() {
+			at.Settled = wsMux.DataReady
+		}
+		return at
 	})
 
 	s.logger.Info("all workers stopped successfully")
@@ -153,11 +157,8 @@ func (s *Server) Stop() {
 
 // runner is what a started transport gives the chain back.
 //
-// Running answers whether a client has paired with it, which is what a fallback
-// chain polls. Wait blocks until it has let go of its listeners, which is what
-// makes "Start returned" mean "the ports are free" — see
-// internal/server/transport/listeners.go for why that is not the same thing as
-// "the supervisor stopped".
+// Running reports whether a client has paired with the transport. Wait joins
+// its listeners so the next candidate can bind the same ports.
 type runner interface {
 	Running() bool
 	Wait(context.Context)
