@@ -630,19 +630,10 @@ func (s Spec) validateHelpers() error {
 	if err := s.validateNaive(); err != nil {
 		return fmt.Errorf("Naive configuration: %w", err)
 	}
-	if s.Role == "client" && len(s.WSSMuxRoutes) > 0 {
-		client := config.ClientConfig{
-			RemoteAddr: s.RemoteAddr, FallbackAddrs: s.FallbackAddrs, WSSMuxRoutes: s.WSSMuxRoutes,
-		}
-		if err := client.NormalizeEndpoints(); err != nil {
-			return err
-		}
+	if err := cfg.NormalizeReverseFallbacks(); err != nil {
+		return err
 	}
 	if s.usesWSMux() {
-		var cfg config.Config
-		if _, err := toml.Decode(s.Render(), &cfg); err != nil {
-			return err
-		}
 		if err := network.ValidateWSMuxSessionSettings(&cfg); err != nil {
 			return err
 		}
