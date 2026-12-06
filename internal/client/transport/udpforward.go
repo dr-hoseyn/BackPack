@@ -127,16 +127,25 @@ func dialUDPContext(ctx context.Context, timeout time.Duration, target string) (
 
 // tunnelToBackend unpacks datagrams from the tunnel and sends them on.
 func tunnelToBackend(stream net.Conn, backend *net.UDPConn, logger *logrus.Logger, started time.Time, activity *atomic.Int64) {
-	var buf []byte
+	// Most datagrams fit this scratch buffer. Return bigger buffers after
+	// sending so an idle flow only keeps its small receive buffer.
+	scratch := network.GetDatagramBuffer(2048)
+	defer network.PutDatagramBuffer(scratch)
 	for {
-		var err error
-		buf, err = network.ReadDatagramInto(stream, buf)
-		if err != nil {
-			logger.Tracef("UDP flow to %s ended: %v", backend.RemoteAddr(), err)
+		payload, readErr := network.ReadDatagramPooled(stream, scratch)
+		var writeErr error
+		if readErr == nil {
+			_, writeErr = backend.Write(payload)
+		}
+		if cap(payload) > cap(scratch) {
+			network.PutDatagramBuffer(payload)
+		}
+		if readErr != nil {
+			logger.Tracef("UDP flow to %s ended: %v", backend.RemoteAddr(), readErr)
 			return
 		}
-		if _, err := backend.Write(buf); err != nil {
-			logger.Debugf("failed to write to UDP backend %s: %v", backend.RemoteAddr(), err)
+		if writeErr != nil {
+			logger.Debugf("failed to write to UDP backend %s: %v", backend.RemoteAddr(), writeErr)
 			return
 		}
 		touchUDPActivity(started, activity)

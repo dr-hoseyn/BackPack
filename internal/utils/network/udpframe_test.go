@@ -162,6 +162,27 @@ func TestDatagramReceiveBuffersDoNotAllocateAfterWarmup(t *testing.T) {
 	}
 }
 
+func TestPooledDatagramsReuseLargeBuffersAfterWarmup(t *testing.T) {
+	const size = 64000
+	var wire bytes.Buffer
+	if err := WriteDatagram(&wire, bytes.Repeat([]byte{7}, size)); err != nil {
+		t.Fatal(err)
+	}
+	r := bytes.NewReader(wire.Bytes())
+	scratch := make([]byte, 2048)
+	allocs := testing.AllocsPerRun(100, func() {
+		r.Reset(wire.Bytes())
+		payload, err := ReadDatagramPooled(r, scratch)
+		if err != nil || len(payload) != size {
+			t.Fatalf("read %d bytes: %v", len(payload), err)
+		}
+		PutDatagramBuffer(payload)
+	})
+	if allocs != 0 {
+		t.Fatalf("%.1f allocations per warmed large datagram", allocs)
+	}
+}
+
 func TestAdaptiveDatagramsKeepConnectionPacing(t *testing.T) {
 	var wire bytes.Buffer
 	for i := 0; i < 2; i++ {
