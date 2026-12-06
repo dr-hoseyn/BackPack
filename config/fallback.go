@@ -72,6 +72,21 @@ func ValidateFallbackTransports(primary TransportType, list []TransportType) err
 	return nil
 }
 
+// NormalizeReverseFallbacks prepares backup addresses and validates the
+// transport lists used by the reverse engine and settings editor.
+func (c *Config) NormalizeReverseFallbacks() error {
+	if err := c.Client.NormalizeEndpoints(); err != nil {
+		return err
+	}
+	if err := ValidateFallbackTransports(c.Server.Transport, c.Server.FallbackTransports); err != nil {
+		return fmt.Errorf("[server] %w", err)
+	}
+	if err := ValidateFallbackTransports(c.Client.Transport, c.Client.FallbackTransports); err != nil {
+		return fmt.Errorf("[client] %w", err)
+	}
+	return nil
+}
+
 // FallbackNames renders the chain the way the chain package wants it.
 func FallbackNames(list []TransportType) []string {
 	out := make([]string, 0, len(list))
