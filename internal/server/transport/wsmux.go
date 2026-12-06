@@ -413,6 +413,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 			}
 			// A pending acknowledgement leaves the ready queue so other
 			// carriers can pass it. Bound those handshakes separately.
+			if s.config.Mode == config.WSSMUX && owner != nil && owner.Err() != nil {
+				g.admissionRejected.Add(1)
+				http.Error(w, "websocket mux control channel is not ready", http.StatusServiceUnavailable)
+				return
+			}
 			if confirmAdmission {
 				select {
 				case g.confirmSlots <- struct{}{}:
