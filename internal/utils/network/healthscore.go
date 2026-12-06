@@ -187,8 +187,11 @@ func (e *Endpoints) measureHealth(ctx context.Context, probe func(context.Contex
 	for n := 0; n < min(4, len(e.list)); n++ {
 		workers.Go(func() {
 			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
 				scores[i] = probe(ctx, e.list[i], 5)
-				if scores[i].Reachable && reach != nil && !(*reach)(e.list[i]) {
+				if scores[i].Reachable && reach != nil && ctx.Err() == nil && !(*reach)(e.list[i]) {
 					scores[i].Reachable, scores[i].Score = false, 1e9
 				}
 			}

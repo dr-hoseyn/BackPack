@@ -44,7 +44,9 @@ type Endpoints struct {
 }
 
 type healthRouting struct {
+	owner    context.Context
 	ctx      context.Context
+	cancel   context.CancelFunc
 	probe    func(context.Context, string, int) EndpointScore
 	onSwitch func(from, to string)
 	dataOnly bool
@@ -62,7 +64,16 @@ func (e *Endpoints) SetHealthRouting(ctx context.Context, probe func(context.Con
 		// an earlier carrier may describe a different reachable tunnel port.
 		e.preferred.Store(e.idx.Load())
 	}
-	e.health.Store(&healthRouting{ctx: ctx, probe: probe, onSwitch: onSwitch, dataOnly: dataOnly})
+	e.replaceHealthRouting(healthRouting{owner: ctx, probe: probe, onSwitch: onSwitch, dataOnly: dataOnly})
+}
+
+// replaceHealthRouting requires healthMu. Retire measurements immediately so
+// the scorer can start its next batch without waiting for old dial deadlines.
+func (e *Endpoints) replaceHealthRouting(policy healthRouting) {
+	policy.ctx, policy.cancel = context.WithCancel(policy.owner)
+	if previous := e.health.Swap(&policy); previous != nil {
+		previous.cancel()
+	}
 }
 
 // DataHealthSteering reports whether new data dials can use a different
@@ -279,10 +290,8 @@ func (e *Endpoints) Prefer(addr string) {
 		e.idx.Store(int64(i))
 		if policy := e.health.Load(); e.steer.Load() && policy != nil && policy.dataOnly {
 			e.preferred.Store(int64(i))
-			// Publish a new policy identity so a probe batch that started
-			// before this control reconnect cannot steer the new data pool.
-			current := *policy
-			e.health.Store(&current)
+			// Retire the probe batch from before the control reconnect.
+			e.replaceHealthRouting(*policy)
 		}
 		e.healthMu.Unlock()
 		return
