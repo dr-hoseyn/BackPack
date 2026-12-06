@@ -25,6 +25,8 @@ const (
 	wsMuxWindowUpdateSize    = 8
 	wsMuxSmallMessageSize    = 256
 	wsMuxBulkReadWrite       = 8 << 10
+	wsMuxSmallReadMin        = 1 << 10
+	wsMuxSmallReadBulk       = 32 << 10
 	wsMuxBulkActivityWindow  = 100 * time.Millisecond
 )
 
@@ -82,14 +84,16 @@ func WSMuxAdmissionStream(conn *websocket.Conn) (net.Conn, func(bool) bool) {
 }
 
 type webSocketStream struct {
-	conn     *websocket.Conn
-	readMu   sync.Mutex
-	reader   io.Reader
-	readErr  error
-	readBulk int // bytes read from the current binary message
-	writeMu  sync.Mutex
-	closed   atomic.Bool
-	writeErr error // accessed only under writeMu
+	conn           *websocket.Conn
+	readMu         sync.Mutex
+	reader         io.Reader
+	readErr        error
+	readBulk       int // bytes read from the current binary message since the last bulk mark
+	readSmallBytes int // qualifying bytes across recent binary messages
+	readSmallStart time.Time
+	writeMu        sync.Mutex
+	closed         atomic.Bool
+	writeErr       error // accessed only under writeMu
 	// Only the writeMu owner reuses this scratch. It is small enough to
 	// stage announcements and interactive frames without copying bulk data.
 	smallMessage [wsMuxSmallMessageSize]byte
@@ -116,6 +120,20 @@ func (c *webSocketStream) recentBulk() bool {
 
 func (c *webSocketStream) markBulk() {
 	c.lastBulk.Store(int64(time.Since(wsMuxActivityEpoch)))
+}
+
+// A peer may split bulk traffic into messages below the per-message threshold.
+// Accumulate recent data in a separate window without counting small probes.
+func (c *webSocketStream) observeSmallRead(n int, now time.Time) {
+	if c.readSmallBytes == 0 || now.Sub(c.readSmallStart) >= wsMuxBulkActivityWindow {
+		c.readSmallBytes = 0
+		c.readSmallStart = now
+	}
+	c.readSmallBytes += n
+	if c.readSmallBytes >= wsMuxSmallReadBulk {
+		c.lastBulk.Store(int64(now.Sub(wsMuxActivityEpoch)))
+		c.readSmallBytes = 0
+	}
 }
 
 func (c *webSocketStream) Read(p []byte) (int, error) {
@@ -154,6 +172,9 @@ func (c *webSocketStream) Read(p []byte) (int, error) {
 			}
 		}
 		if err == io.EOF {
+			if c.announceOpen && c.readBulk >= wsMuxSmallReadMin {
+				c.observeSmallRead(c.readBulk, time.Now())
+			}
 			c.reader = nil
 			if n > 0 {
 				return n, nil

@@ -256,6 +256,53 @@ func TestWSSMuxRecentBulkObservesBothDirectionsAndExpires(t *testing.T) {
 	}
 }
 
+func TestWSSMuxRecentBulkObservesConsecutiveSmallFrames(t *testing.T) {
+	server, client, _ := announcementPair(t, true, true)
+	wire := WSMuxAnnouncementStream(server)
+	bulk := WSMuxRecentBulk(wire)
+	from := WebSocketStream(client)
+	payload := bytes.Repeat([]byte{0x9d}, 2<<10)
+	received := make([]byte, len(payload))
+	for range 16 {
+		if _, err := from.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(wire, received); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(received, payload) {
+			t.Fatal("carrier changed the payload")
+		}
+	}
+	// smux immediately reads the next header, completing the previous message.
+	if _, err := from.Write([]byte{0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(wire, received[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if !bulk() {
+		t.Fatal("32 KiB of incoming traffic in small frames was invisible to admission")
+	}
+}
+
+func TestWSSMuxRecentBulkDiscardsOldSmallFrames(t *testing.T) {
+	stream := &webSocketStream{}
+	start := time.Now()
+	stream.observeSmallRead(6<<10, start)
+	secondBurst := start.Add(wsMuxBulkActivityWindow)
+	for range 4 {
+		stream.observeSmallRead(7<<10, secondBurst)
+	}
+	if stream.lastBulk.Load() != 0 {
+		t.Fatal("aged small-frame traffic was counted in the new burst")
+	}
+	stream.observeSmallRead(4<<10, secondBurst.Add(time.Millisecond))
+	if want := secondBurst.Add(time.Millisecond).Sub(wsMuxActivityEpoch); stream.lastBulk.Load() != int64(want) {
+		t.Fatal("the current burst reached the bulk threshold without a fresh mark")
+	}
+}
+
 func BenchmarkWSMuxStreamAnnouncement(b *testing.B) {
 	for _, coalesce := range []bool{false, true} {
 		b.Run(fmt.Sprint("combined=", coalesce), func(b *testing.B) {
