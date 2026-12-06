@@ -21,6 +21,7 @@ import (
 
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/app"
+	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/tunnel/kernel"
 	"github.com/backpack/backpack/internal/utils/network"
 )
@@ -422,7 +423,8 @@ func tunnelChecksFor(t core.Tunnel, pairs [][2]string) []Check {
 		if len(spec.ServerPaths) != 0 || len(spec.ClientPaths) != 0 || spec.ShortServer.Enabled() || spec.ShortClient.Enabled() || spec.NaiveServer.Enabled() || spec.NaiveClient.Enabled() || spec.XrayServer.Enabled() || spec.XrayClient.Enabled() || spec.SingServer.Enabled() || spec.SingClient.Enabled() {
 			out = append(out, managedPathChecks(g, t)...)
 		} else {
-			out = append(out, pathChecks(g, t)...)
+			snap, _ := metrics.Read(app.ConfigDir, t.Name)
+			out = append(out, pathChecks(g, t, snap)...)
 		}
 	}
 
