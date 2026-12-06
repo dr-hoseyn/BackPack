@@ -169,9 +169,19 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 		// before CloseWrite waits for the shared mux sender to send FIN.
 		buf.release()
 		finishDirection(from, to, readErr, guard)
-	} else if budget != nil {
-		budget.release(muxRelayBufferCharge(len(*buf.p)))
+		return
 	}
+	if budget != nil {
+		if _, tcp := relayConn(to).(*net.TCPConn); tcp {
+			// A TCP write consumes its slice synchronously even on failure.
+			// Return the buffer before closing the mux stream can block on FIN.
+			buf.release()
+		} else {
+			// The mux sender can still hold the failed write's buffer.
+			defer budget.release(muxRelayBufferCharge(len(*buf.p)))
+		}
+	}
+	closeRelayPair(from, to)
 }
 
 // transferBuffered reports whether the caller may reuse buf. A failed smux
@@ -183,12 +193,15 @@ func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Log
 	reusable, readErr := copyBuffered(from, to, &relayCopyBuffer{p: &buf}, logger, usage, remotePort, sniffer)
 	if reusable {
 		finishDirection(from, to, readErr, nil)
+	} else {
+		closeRelayPair(from, to)
 	}
 	return reusable
 }
 
-// A read-side end returns the error to the caller for EOF propagation. A
-// failed write has already closed both ends and may still hold the buffer.
+// A read-side end returns the error to the caller for EOF propagation.
+// On a write failure the caller closes both ends, and must account for any
+// outstanding use of the buffer.
 func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) (reusable bool, readErr error) {
 	mux := buffer.mux.budget != nil
 	if mux {
@@ -223,7 +236,7 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		// bug anybody has seen, and it stays latent only for as long as nobody
 		// puts a different reader here.
 		if r > 0 {
-			if !writeAll(from, to, buf[:r], logger, buffer.guard, buffer.writeLimit) {
+			if !writeAll(to, buf[:r], logger, buffer.guard, buffer.writeLimit) {
 				return false, nil
 			}
 		}
@@ -244,9 +257,9 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 	}
 }
 
-// writeAll puts one read's worth of bytes on the far side, reporting false when
-// the pair has been closed and the caller should stop.
-func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, guard *halfCloseGuard, limit int) bool {
+// writeAll puts one read's worth of bytes on the far side, reporting false
+// when the caller must stop and close the pair.
+func writeAll(to net.Conn, data []byte, logger *logrus.Logger, guard *halfCloseGuard, limit int) bool {
 	totalWritten := 0
 	for totalWritten < len(data) {
 		chunk := data[totalWritten:]
@@ -260,11 +273,9 @@ func writeAll(from, to net.Conn, data []byte, logger *logrus.Logger, guard *half
 			} else {
 				logger.Trace("unable to write to the connection: ", err)
 			}
-			closeRelayPair(from, to)
 			return false
 		}
 		if w == 0 {
-			closeRelayPair(from, to)
 			return false
 		}
 		totalWritten += w
