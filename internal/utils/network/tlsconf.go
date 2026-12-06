@@ -3,6 +3,7 @@ package network
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -136,16 +137,17 @@ type certReloader struct {
 	certFile string
 	keyFile  string
 
-	mu      sync.RWMutex
-	cert    *tls.Certificate
-	modTime time.Time
+	mu       sync.RWMutex
+	cert     *tls.Certificate
+	certInfo os.FileInfo
+	keyInfo  os.FileInfo
 }
 
 func fileTLSConfig(certFile, keyFile string) (*tls.Config, error) {
 	r := &certReloader{certFile: certFile, keyFile: keyFile}
 	// Loaded once up front so a missing or malformed certificate is an error at
 	// startup, where it is visible, rather than a handshake failure later.
-	if _, err := r.load(); err != nil {
+	if err := r.refresh(); err != nil {
 		return nil, err
 	}
 	return &tls.Config{
@@ -154,40 +156,80 @@ func fileTLSConfig(certFile, keyFile string) (*tls.Config, error) {
 	}, nil
 }
 
-func (r *certReloader) load() (*tls.Certificate, error) {
-	cert, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
+func openTLSFile(path string) (*os.File, os.FileInfo, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var mod time.Time
-	if st, err := os.Stat(r.certFile); err == nil {
-		mod = st.ModTime()
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, nil, err
 	}
+	return file, info, nil
+}
 
-	r.mu.Lock()
-	r.cert, r.modTime = &cert, mod
-	r.mu.Unlock()
-	return &cert, nil
+func unchangedTLSFile(previous, current os.FileInfo) bool {
+	return previous != nil && previous.Size() == current.Size() &&
+		previous.ModTime().Equal(current.ModTime()) && os.SameFile(previous, current)
+}
+
+func sameCurrentTLSFile(path string, previous os.FileInfo) bool {
+	current, err := os.Stat(path)
+	return err == nil && unchangedTLSFile(previous, current)
+}
+
+// Refresh holds the metadata and contents from the same open files. The
+// caller serializes it once the reloader can serve concurrent handshakes.
+func (r *certReloader) refresh() error {
+	certFile, certInfo, err := openTLSFile(r.certFile)
+	if err != nil {
+		return err
+	}
+	defer certFile.Close()
+	keyFile, keyInfo, err := openTLSFile(r.keyFile)
+	if err != nil {
+		return err
+	}
+	defer keyFile.Close()
+	if unchangedTLSFile(r.certInfo, certInfo) && unchangedTLSFile(r.keyInfo, keyInfo) {
+		return nil
+	}
+	certPEM, err := io.ReadAll(certFile)
+	if err != nil {
+		return err
+	}
+	keyPEM, err := io.ReadAll(keyFile)
+	if err != nil {
+		return err
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	r.cert, r.certInfo, r.keyInfo = &cert, certInfo, keyInfo
+	return nil
 }
 
 func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	r.mu.RLock()
-	cert, known := r.cert, r.modTime
+	cached := r.cert
+	unchanged := cached != nil && sameCurrentTLSFile(r.certFile, r.certInfo) &&
+		sameCurrentTLSFile(r.keyFile, r.keyInfo)
 	r.mu.RUnlock()
+	if unchanged {
+		return cached, nil
+	}
 
-	// A stat per handshake is cheap next to the handshake itself, and it is
-	// what makes renewal seamless.
-	if st, err := os.Stat(r.certFile); err == nil && st.ModTime().After(known) {
-		if fresh, err := r.load(); err == nil {
-			return fresh, nil
-		}
-		// A failed reload keeps serving the certificate already in memory: a
-		// half-written file during renewal must not take the listener down.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	err := r.refresh()
+	// A missing or mismatched file during renewal leaves the last validated
+	// pair available. Later handshakes can retry when both files are ready.
+	if r.cert != nil {
+		return r.cert, nil
 	}
-	if cert == nil {
-		return nil, fmt.Errorf("no certificate loaded")
-	}
-	return cert, nil
+	return nil, err
 }
 
 // --- Let's Encrypt ----------------------------------------------------------
@@ -286,7 +328,7 @@ func acmeTLSConfig(s TLSSettings, logf func(string, ...any)) (*tls.Config, error
 	var fallback *certReloader
 	if s.FallbackCertFile != "" && s.FallbackKeyFile != "" {
 		fallback = &certReloader{certFile: s.FallbackCertFile, keyFile: s.FallbackKeyFile}
-		if _, err := fallback.load(); err != nil {
+		if err := fallback.refresh(); err != nil {
 			logf("the fallback certificate could not be read (%v); "+
 				"a failed Let's Encrypt issuance will refuse handshakes", err)
 			fallback = nil
