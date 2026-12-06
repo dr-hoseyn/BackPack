@@ -67,8 +67,9 @@ func retryableWSMuxUpgrade(err error) bool {
 	// Gorilla reports an EOF on the WebSocket as abnormal closure once
 	// the HTTP upgrade has finished and admission is still pending.
 	var closed *websocket.CloseError
-	return errors.Is(err, network.ErrWSMuxUnavailable) || errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+	// A dial can exhaust its own timeout before the capacity request expires.
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, network.ErrWSMuxUnavailable) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
 		(runtime.GOOS == "windows" && errors.Is(err, wsaConnectionReset)) ||
 		(errors.As(err, &closed) && closed.Code == websocket.CloseAbnormalClosure)
 }

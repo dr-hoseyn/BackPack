@@ -95,7 +95,7 @@ func TestWSSMuxUDPBatchReducesTLSWrites(t *testing.T) {
 	for _, batched := range []bool{false, true} {
 		t.Run(fmt.Sprintf("batched=%t", batched), func(t *testing.T) {
 			fw := &udpForwarder{batchReads: batched}
-			flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:1234"))
+			flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1234")})
 			defer flow.Close()
 			const payloadSize = 64
 			for i := range udpReadBatchDatagrams {

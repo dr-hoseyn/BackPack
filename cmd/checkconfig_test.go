@@ -3,10 +3,12 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/backpack/backpack/config"
 	"github.com/sirupsen/logrus"
@@ -47,6 +49,36 @@ ports = ["443"]
 
 	if err := CheckConfigFile(write("broken.toml", "[server\n")); err == nil {
 		t.Fatal("an unparsable file was accepted")
+	}
+}
+
+func TestCheckConfigFileRejectsAnOverflowingFallbackDwell(t *testing.T) {
+	maxSeconds := int64(math.MaxInt64 / int64(time.Second))
+	if maxSeconds >= int64(math.MaxInt) {
+		t.Skip("int cannot represent a dwell that overflows time.Duration")
+	}
+	path := filepath.Join(t.TempDir(), "wssmux.toml")
+	for _, tt := range []struct{ role, endpoint string }{
+		{"client", `remote_addr = "127.0.0.1:443"`},
+		{"server", `bind_addr = "127.0.0.1:443"`},
+	} {
+		t.Run(tt.role, func(t *testing.T) {
+			write := func(seconds int64) {
+				t.Helper()
+				body := fmt.Sprintf("[%s]\n%s\ntransport = 'wssmux'\ntoken = 'private-test-token'\nfallback_transports = ['tcp']\nfallback_dwell = %d\n", tt.role, tt.endpoint, seconds)
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(maxSeconds)
+			if err := CheckConfigFile(path); err != nil {
+				t.Fatalf("largest supported dwell was refused: %v", err)
+			}
+			write(maxSeconds + 1)
+			if err := CheckConfigFile(path); err == nil || !strings.Contains(err.Error(), "["+tt.role+"] fallback_dwell") {
+				t.Fatalf("CheckConfigFile returned %v, want a %s fallback_dwell error", err, tt.role)
+			}
+		})
 	}
 }
 
