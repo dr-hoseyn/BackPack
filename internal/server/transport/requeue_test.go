@@ -155,15 +155,19 @@ func TestNoMuxTransportBlocksPuttingAConnectionBack(t *testing.T) {
 			if strings.Count(src, "requeueLocal(") != 2 {
 				t.Errorf("%s.go does not use requeueLocal on both of its re-queue paths", name)
 			}
-			// A failed announcement has to return its mux slot and close the
-			// stream it cannot use.
-			i := strings.Index(src, "utils.SendBinaryString(stream, incomingConn.remoteAddr)")
-			if i < 0 {
+			// Check the announcement failure branch after the shared helper.
+			// An expired attempt has separate cleanup and cannot satisfy this check.
+			announcement := strings.Index(src, "announceErr = m.announceTarget(stream, incomingConn)")
+			if announcement < 0 {
 				t.Fatalf("%s.go no longer announces the stream target", name)
 			}
-			block := src[i:]
-			if j := strings.Index(block, "continue"); j > 0 {
-				block = block[:j]
+			_, failure, found := strings.Cut(src[announcement:], "if announceErr != nil {")
+			if !found {
+				t.Fatalf("%s.go no longer handles an announcement error", name)
+			}
+			block, _, found := strings.Cut(failure, "\n\t\t\t}")
+			if !found {
+				t.Fatalf("%s.go announcement failure branch is incomplete", name)
 			}
 			if !strings.Contains(block, "<-counter") {
 				t.Errorf("%s.go does not give back the mux slot when it fails to announce "+
