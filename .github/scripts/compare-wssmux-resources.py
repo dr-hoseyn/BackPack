@@ -8,6 +8,13 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else "resource"
+baseline_ref = os.environ.get("BP_RESOURCE_BASELINE_REF", "v1.16.0")
+baseline_sha = os.environ.get("BP_RESOURCE_BASELINE_SHA")
+release_baseline_sha = os.environ.get("BP_RESOURCE_RELEASE_BASELINE_SHA")
+release_baseline = (
+    baseline_sha == release_baseline_sha if release_baseline_sha
+    else baseline_ref in {"v1.16.0", "refs/tags/v1.16.0"}
+)
 delayed = mode.startswith("delayed")
 native = mode in {"num3-resource", "delayed-num3"}
 prefix, count = (mode, 3) if delayed else (mode if native else "resource", 5)
@@ -45,14 +52,14 @@ checks = {
     "probe_p99_within_runner_tolerance": candidate["probe_p99_ms"] <= base["probe_p99_ms"] * 1.5 + 2,
 }
 if not delayed:
-    if native:
-        checks["idle_heap_within_10_percent"] = candidate["heap_delta_bytes"] <= base["heap_delta_bytes"] * 1.10
-    else:
+    if not native and release_baseline:
         checks["idle_heap_improves_at_least_15_percent"] = candidate["heap_delta_bytes"] <= base["heap_delta_bytes"] * .85
+    else:
+        checks["idle_heap_within_10_percent"] = candidate["heap_delta_bytes"] <= base["heap_delta_bytes"] * 1.10
 result = {"scope": "combined client/server process; 1000 idle streams plus eight verified bulk transfers and fresh-user probes on loopback",
           "transport": "tcpfwd-xmpp" if native else "wssmux",
-          "baseline": os.environ.get("BP_RESOURCE_BASELINE_REF", "v1.16.0"),
-          "baseline_sha": os.environ.get("BP_RESOURCE_BASELINE_SHA"),
+          "baseline": baseline_ref,
+          "baseline_sha": baseline_sha,
           "candidate_sha": os.environ.get("GITHUB_SHA"),
           "reports": reports, "checks": checks,
           "idle_heap_reduction_percent": 100 * (1 - candidate["heap_delta_bytes"] / base["heap_delta_bytes"]),
