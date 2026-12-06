@@ -91,8 +91,8 @@ forward over TCP. Set it per tunnel:
 With it off, the forwarded port binds TCP only, which is what Backpack did
 before v1.7.1.
 
-If the UDP side of a port cannot be bound — something else already has it — the
-tunnel logs a warning and carries on with TCP on that port. It is never fatal.
+TCP and UDP bind independently. If another program holds one protocol on the
+port, the tunnel reports that bind failure and serves the available protocol.
 
 ---
 

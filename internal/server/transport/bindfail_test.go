@@ -88,7 +88,7 @@ func TestATakenForwardedPortIsReportedAndTheOthersStillServe(t *testing.T) {
 	c := dialRetry(t, free)
 	c.Close()
 	eventually(t, 3*time.Second, func() bool {
-		return strings.Contains(logged.String(), "forwarded port "+taken.Addr().String())
+		return strings.Contains(logged.String(), "forwarded TCP port "+taken.Addr().String())
 	}, "the taken port was not reported with its address")
 }
 
