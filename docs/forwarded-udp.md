@@ -39,7 +39,7 @@ Turn it on because a lot of what people put behind a tunnel is not TCP-only:
 ## How it works
 
 With UDP forwarding on, the forwarded port opens a UDP socket alongside the TCP
-listener. Each source address that sends a datagram becomes a **flow**, and a
+listener. A peer's source IP and port identify a **flow**, and a
 flow is carried over the tunnel exactly the way a TCP connection is — same pool,
 same limits, same metrics, same teardown. That shared pool is the reason it is
 off by default: a flow holds a pooled connection for its whole life, so on a
@@ -48,8 +48,9 @@ TCP forwards. Datagrams are length-prefixed on the wire so a packet that goes in
 as one message comes out as one message of the same size.
 
 On the kharej side the tunnel opens one UDP socket per flow to the backend, and
-sends its replies back through the same flow. The source sees the answer coming
-from the address it sent to, which is what any UDP client expects.
+sends its replies back through the same flow. On Linux, a wildcard listener
+tracks the local IP that received the datagram and uses it to send the reply.
+A peer that sends to two local unicast IPs has a separate flow for each.
 
 A flow ends when it goes quiet for **60 seconds** in both directions. UDP has no
 close, so the mapping has a lifetime, and 60s comfortably outlasts the gaps a
