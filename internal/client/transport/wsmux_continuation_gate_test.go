@@ -50,6 +50,97 @@ func TestWSSMuxParallelContinuationClaimsTheNextEligibleRoute(t *testing.T) {
 	}
 }
 
+func TestWSSMuxParallelUpgradeReleasesTheFinishedLegsSlot(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		primarySlow bool
+	}{
+		{name: "backup finishes first", primarySlow: true},
+		{name: "primary finishes first"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const token = "parallel-upgrade-slot-test"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			endpoint := func(stall bool) (string, <-chan struct{}) {
+				t.Helper()
+				started := make(chan struct{})
+				var requests atomic.Int32
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if requests.Add(1) == 1 {
+						<-r.Context().Done()
+						return
+					}
+					close(started)
+					if stall {
+						<-r.Context().Done()
+						return
+					}
+					http.Error(w, "upgrade rejected", http.StatusForbidden)
+				}))
+				t.Cleanup(server.Close)
+				return server.Listener.Addr().String(), started
+			}
+			primary, primaryStarted := endpoint(tt.primarySlow)
+			backup, backupStarted := endpoint(!tt.primarySlow)
+			pool := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+				Endpoints: network.NewEndpoints(primary, backup), Token: token,
+				ConnPoolSize: 1, DialTimeOut: 8 * time.Second}, silentLogger())
+			pool.upgradeSlots = make(chan struct{}, 2)
+
+			healthy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proof, err := network.WSSServerAnswer(r.TLS, token)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+				headers := http.Header{network.WSSServerProofHeader: []string{proof}}
+				if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+					conn.Close()
+				}
+			}))
+			t.Cleanup(healthy.Close)
+			independent := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+				Endpoints: network.NewEndpoints(healthy.Listener.Addr().String()), Token: token,
+				ConnPoolSize: 1, DialTimeOut: time.Second}, silentLogger())
+			independent.upgradeSlots = pool.upgradeSlots
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if conn, _ := pool.dialTunnel(ctx, &network.WSMuxOptions{}); conn != nil {
+					conn.Close()
+				}
+			}()
+			defer func() { cancel(); <-done }()
+
+			for _, started := range []<-chan struct{}{primaryStarted, backupStarted} {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("both parallel continuations must reach their endpoints")
+				}
+			}
+
+			wait, stop := context.WithTimeout(ctx, time.Second)
+			defer stop()
+			conn, err := independent.dialTunnel(wait, &network.WSMuxOptions{})
+			if err != nil {
+				t.Fatalf("the finished leg still blocked an independent upgrade: %v", err)
+			}
+			conn.Close()
+			if got := len(pool.upgradeSlots); got != 1 {
+				t.Fatalf("upgrade slots in use while one leg is still running = %d, want 1", got)
+			}
+			cancel()
+			<-done
+			if got := len(pool.upgradeSlots); got != 0 {
+				t.Fatalf("upgrade slots in use after cancellation = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func TestWSSMuxTriesAnotherContinuationWhenTheFirstLosesItsRoute(t *testing.T) {
 	const token = "continuation-gate-test-token"
 	primary := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -365,7 +366,8 @@ func (c *WsMuxTransport) maxPendingDials() int {
 
 // Reserve both upgrade slots before extending the first attempt. If only one
 // is free, sequential attempts must keep enough time for the backup.
-func (c *WsMuxTransport) reserveUpgradePair() (release func(), ok bool) {
+// The returned function releases one slot at a time.
+func (c *WsMuxTransport) reserveUpgradePair() (releaseSlot func(), ok bool) {
 	if c.upgradeSlots == nil {
 		return func() {}, true
 	}
@@ -376,10 +378,7 @@ func (c *WsMuxTransport) reserveUpgradePair() (release func(), ok bool) {
 	}
 	select {
 	case c.upgradeSlots <- struct{}{}:
-		return func() {
-			<-c.upgradeSlots
-			<-c.upgradeSlots
-		}, true
+		return func() { <-c.upgradeSlots }, true
 	default:
 		<-c.upgradeSlots
 		return nil, false
@@ -613,7 +612,7 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 		if cfg.Mode == config.WSSMUX && remaining > 0 {
 			extended := quickAttempt(first, 1)
 			if extended > firstBudget && firstBudget > 0 {
-				if release, ok := c.reserveUpgradePair(); ok {
+				if releaseSlot, ok := c.reserveUpgradePair(); ok {
 					firstTried = true
 					headStart := firstBudget
 					if remaining > 1 {
@@ -624,8 +623,7 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 					conn, used, visited := raceWSMuxDataRoutes(ctx, first, candidates[:remaining], extended, headStart,
 						func(ctx context.Context, addr string, budget time.Duration, options *network.WSMuxOptions, started *time.Time) (*websocket.Conn, error) {
 							return dialUpgrade(ctx, addr, 1, budget, options, started, time.Time{})
-						}, quickAttempt, mux, record)
-					release()
+						}, quickAttempt, mux, releaseSlot, record)
 					if conn != nil {
 						return conn, nil
 					}
@@ -667,7 +665,7 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 		// the preferred candidate and the backups separate upgrade slots
 		// when possible so a stalled route cannot consume the entire round.
 		if len(routes) > 1 {
-			if release, ok := c.reserveUpgradePair(); ok {
+			if releaseSlot, ok := c.reserveUpgradePair(); ok {
 				raced = true
 				var conn *websocket.Conn
 				claimedAt := time.Now()
@@ -690,9 +688,11 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 							c.dataRoutes.finish(addr, *started, retryOf, true, dialErr)
 							c.dataRoutes.recordFullContinuation(addr, *started)
 							return conn, dialErr
-						}, remainingBudget, mux, record)
+						}, remainingBudget, mux, releaseSlot, record)
+				} else {
+					releaseSlot()
+					releaseSlot()
 				}
-				release()
 				if conn != nil {
 					return conn, nil
 				}
@@ -733,8 +733,17 @@ func (c *WsMuxTransport) dialTunnelBefore(ctx context.Context, mux *network.WSMu
 // and advance independently, with one result chosen for the whole round.
 func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, primaryBudget, headStart time.Duration,
 	dial func(context.Context, string, time.Duration, *network.WSMuxOptions, *time.Time) (*websocket.Conn, error),
-	backupBudget func(string, int) time.Duration, mux *network.WSMuxOptions, record func(string, time.Time, error),
+	backupBudget func(string, int) time.Duration, mux *network.WSMuxOptions, releaseSlot func(), record func(string, time.Time, error),
 ) (conn *websocket.Conn, used, visited int) {
+	releasePrimary := sync.OnceFunc(releaseSlot)
+	releaseBackup := sync.OnceFunc(releaseSlot)
+	// A cancelled race can skip a dial callback entirely.
+	defer releasePrimary()
+	defer releaseBackup()
+	if len(backups) == 0 {
+		releaseBackup()
+	}
+
 	type attempt struct {
 		started time.Time
 		err     error
@@ -752,10 +761,12 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 	conn, winner, _ := network.Race(ctx, racers, 0, func(ctx context.Context, addr string) (*websocket.Conn, error) {
 		if addr == primary {
 			defer close(firstDone)
+			defer releasePrimary()
 			conn, err := dial(ctx, primary, primaryBudget, &primaryOptions, &first.started)
 			first.err = err
 			return conn, err
 		}
+		defer releaseBackup()
 		select {
 		case <-firstDone:
 			if first.err == nil {
