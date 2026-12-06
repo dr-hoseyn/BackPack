@@ -109,3 +109,23 @@ func TestReceiveBinaryStringReportsATruncatedTarget(t *testing.T) {
 		}
 	}
 }
+
+type binaryStringHeaderOnly struct {
+	net.Conn
+	capacity int
+}
+
+func (c *binaryStringHeaderOnly) Read(p []byte) (int, error) {
+	c.capacity = cap(p)
+	return 0, io.EOF
+}
+
+func TestReceiveBinaryStringWaitsForLengthWithOnlyAHeaderBuffer(t *testing.T) {
+	conn := &binaryStringHeaderOnly{}
+	if _, err := ReceiveBinaryString(conn); !errors.Is(err, io.EOF) {
+		t.Fatalf("read without a target length: %v", err)
+	}
+	if conn.capacity != 2 {
+		t.Fatalf("waiting for a two-byte target length held a %d-byte read buffer", conn.capacity)
+	}
+}

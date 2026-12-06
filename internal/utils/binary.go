@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
 	"time"
 )
 
@@ -53,34 +52,22 @@ func SendBinaryString(conn interface{}, message string) error {
 	return frame.Send(c)
 }
 
-const binaryStringBufferSize = 256
-
-var binaryStringBuffers = sync.Pool{
-	New: func() any { return new([binaryStringBufferSize]byte) },
-}
-
 func ReceiveBinaryString(conn interface{}) (string, error) {
 	c, ok := conn.(net.Conn)
 	if !ok {
 		return "", fmt.Errorf("unsupported connection type: %T", conn)
 	}
 
-	scratch := binaryStringBuffers.Get().(*[binaryStringBufferSize]byte)
-	defer binaryStringBuffers.Put(scratch)
-	if _, err := io.ReadFull(c, scratch[:2]); err != nil {
+	var header [2]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil {
 		return "", fmt.Errorf("failed to read message length from net.Conn: %w", err)
 	}
-	size := int(binary.BigEndian.Uint16(scratch[:2]))
-	buf := scratch[:]
-	if size > len(buf) {
-		buf = make([]byte, size)
-	}
 
-	if _, err := io.ReadFull(c, buf[:size]); err != nil {
+	buf := make([]byte, binary.BigEndian.Uint16(header[:]))
+	if _, err := io.ReadFull(c, buf); err != nil {
 		return "", fmt.Errorf("failed to read message from net.Conn: %w", err)
 	}
-	// Copy the result before the next reader can borrow the buffer.
-	return string(buf[:size]), nil
+	return string(buf), nil
 }
 
 func SendBinaryTransportString(conn interface{}, message string, transport byte) error {
