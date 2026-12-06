@@ -55,8 +55,12 @@ def main(directory):
                 failures.append(f"{label}: resource budget exceeded")
             if scenario == "wan-equal" and delta["p99_us"] > 0.05:
                 failures.append(f"{label}: p99 worsened by more than 5%")
-            if scenario != "wan-equal" and after == "rtt" and delta["p99_us"] > -0.20:
-                failures.append(f"{label}: p99 improved by less than 20%")
+            if scenario != "wan-equal":
+                # The default scheduler must pass independently of the RTT experiment.
+                if after == "disabled" and round(delta["p99_us"], 12) > 0.10:
+                    failures.append(f"{label}: default scheduler p99 worsened by more than 10%")
+                if after == "rtt" and delta["p99_us"] > -0.20:
+                    failures.append(f"{label}: p99 improved by less than 20%")
     for failure in failures:
         print(f"FAIL: {failure}")
     return bool(failures)

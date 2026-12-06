@@ -361,6 +361,11 @@ func wssMuxPathChecks(g string, snap metrics.Snapshot) []Check {
 		if admission.MaxCarriers > 0 {
 			out[len(out)-1].Detail += fmt.Sprintf(", %d/%d physical slots reserved", admission.Reserved, admission.MaxCarriers)
 		}
+		if queue := admission.Queue; queue != nil {
+			out = append(out, Check{Group: g, Name: "WSSMux admission queue", Level: CheckInfo,
+				Detail: fmt.Sprintf("%d/%d waiting (%d interactive), %d unassigned ready carriers, %d capacity rejections",
+					queue.Waiting, queue.Limit, queue.InteractiveWaiting, queue.ReadyCarriers, queue.Rejected)})
+		}
 	}
 	return out
 }

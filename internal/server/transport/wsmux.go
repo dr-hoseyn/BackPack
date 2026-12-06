@@ -227,10 +227,26 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				Carriers: int(atomic.LoadInt32(&s.sessionCounter)), QueueTimeouts: g.queueTimeouts.Load(),
 				OpenRetries: g.openRetries.Load(), Rejected: g.admissionRejected.Load(),
 				MaxCarriers: cap(g.admissionSlots), Reserved: len(g.admissionSlots),
+				Queue: queue.wssMuxStats(),
 			}
 		})
 	}
 	return g
+}
+
+func (q *muxLocalQueue) wssMuxStats() *metrics.WSMuxQueueStats {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	stats := &metrics.WSMuxQueueStats{Waiting: q.depth(), Limit: q.limit, Rejected: q.capacityRejected}
+	if q.interactive != nil {
+		stats.InteractiveWaiting = q.interactive.entries.Len()
+	}
+	for _, waiter := range q.readyWaiters {
+		if waiter != q.selected && !waiter.unavailable() {
+			stats.ReadyCarriers++
+		}
+	}
+	return stats
 }
 
 // control is this generation's control loop, bound to the control channel

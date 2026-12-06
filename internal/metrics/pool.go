@@ -107,12 +107,23 @@ type WSMuxRouteStats struct {
 }
 
 type WSMuxAdmissionStats struct {
-	Carriers      int    `json:"carriers"`
-	MaxCarriers   int    `json:"max_carriers,omitempty"`
-	Reserved      int    `json:"reserved,omitempty"`
-	Rejected      uint64 `json:"rejected,omitempty"`
-	QueueTimeouts uint64 `json:"queue_timeouts"`
-	OpenRetries   uint64 `json:"open_retries"`
+	Carriers      int              `json:"carriers"`
+	MaxCarriers   int              `json:"max_carriers,omitempty"`
+	Reserved      int              `json:"reserved,omitempty"`
+	Rejected      uint64           `json:"rejected,omitempty"`
+	QueueTimeouts uint64           `json:"queue_timeouts"`
+	OpenRetries   uint64           `json:"open_retries"`
+	Queue         *WSMuxQueueStats `json:"queue,omitempty"`
+}
+
+// WSMuxQueueStats describes forwarded connections waiting for a carrier.
+// Rejected counts queue offers refused for capacity during this generation.
+type WSMuxQueueStats struct {
+	Waiting            int    `json:"waiting"`
+	InteractiveWaiting int    `json:"interactive_waiting"`
+	Limit              int    `json:"limit"`
+	ReadyCarriers      int    `json:"ready_carriers"`
+	Rejected           uint64 `json:"rejected"`
 }
 
 type wsMuxAdmissionSource struct {
