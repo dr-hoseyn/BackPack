@@ -1,0 +1,334 @@
+--- a/smux-prototype/session.go
++++ b/smux-prototype/session.go
+@@ -724,6 +724,13 @@
+ 		WriteBuffers(v [][]byte) (n int, err error)
+ 	})
+
++	var batch *smallFrameBatch
++	if mode, enabled := s.conn.(interface{ BatchMuxWrites() bool }); ok && enabled && mode.BatchMuxWrites() {
++		batch = new(smallFrameBatch)
++	}
++	var next writeRequest
++	var hasNext bool
++
+ 	if ok {
+ 		buf = make([]byte, headerSize)
+ 		vec = make([][]byte, 2)
+@@ -738,11 +745,25 @@
+ 			return
+ 		case <-s.chShaperPending:
+ 			for {
+-				request, ok := s.sq.Pop()
++				request, ok := next, hasNext
++				if hasNext {
++					next, hasNext = writeRequest{}, false
++				} else {
++					request, ok = s.sq.Pop()
++				}
+ 				if !ok {
+ 					// Let shaperLoop resume admissions now that the queue is empty.
+ 					s.notifyShaperConsumed()
+ 					goto EVENT_LOOP
++				}
++
++				if batch != nil && batchEligible(request) && s.sq.Len() > 0 {
++					next, hasNext, err = batch.send(s, bw.WriteBuffers, request)
++					if err != nil {
++						s.notifyWriteError(err)
++						return
++					}
++					continue
+ 				}
+
+ 				buf[0] = request.frame.ver
+--- /dev/null
++++ b/smux-prototype/batch_prototype.go
+@@ -0,0 +1,61 @@
++package smux
++
++import (
++	"encoding/binary"
++	"io"
++)
++
++const maxSmallFrames = 8
++const maxSmallBatch = 4096
++
++type smallFrameBatch struct {
++	requests [maxSmallFrames]writeRequest
++	headers  [maxSmallFrames][headerSize]byte
++	vectors  [2 * maxSmallFrames][]byte
++}
++
++// send preserves the shaper's order and only groups ready data frames.
++func (b *smallFrameBatch) send(s *Session, write func([][]byte) (int, error), first writeRequest) (next writeRequest, hasNext bool, err error) {
++	b.requests[0] = first
++	count, total := 1, headerSize+len(first.frame.data)
++	for count < len(b.requests) {
++		next, hasNext = s.sq.Pop()
++		if !hasNext {
++			break
++		}
++		size := headerSize + len(next.frame.data)
++		if !batchEligible(next) || total+size > maxSmallBatch {
++			break
++		}
++		b.requests[count], next, hasNext = next, writeRequest{}, false
++		count++
++		total += size
++	}
++	for i, request := range b.requests[:count] {
++		header := b.headers[i][:]
++		header[0], header[1] = request.frame.ver, request.frame.cmd
++		binary.LittleEndian.PutUint16(header[2:], uint16(len(request.frame.data)))
++		binary.LittleEndian.PutUint32(header[4:], request.frame.sid)
++		b.vectors[2*i], b.vectors[2*i+1] = header, request.frame.data
++	}
++	n, err := write(b.vectors[:2*count])
++	if err == nil && n != total {
++		err = io.ErrShortWrite
++	}
++	clear(b.vectors[:2*count])
++	for _, request := range b.requests[:count] {
++		size := len(request.frame.data)
++		payload := min(size, max(0, n-headerSize))
++		request.result <- writeResult{n: payload, err: err}
++		n -= headerSize + size
++	}
++	clear(b.requests[:count])
++	if err != nil && hasNext {
++		next.result <- writeResult{err: err}
++	}
++	return next, hasNext, err
++}
++
++func batchEligible(request writeRequest) bool {
++	return request.frame.cmd == cmdPSH && len(request.frame.data) <= 1024
++}
+--- a/internal/utils/network/mux_socket.go
++++ b/internal/utils/network/mux_socket.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"io"
+ 	"net"
++	"os"
+ 	"sync"
+ 	"time"
+
+@@ -34,7 +35,8 @@
+ 	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune, onClose: onClose, progress: progress}
+ 	var wire net.Conn = socket
+ 	if writer, ok := conn.(muxVectorWriter); ok {
+-		wire = &muxVectorSocket{muxSocket: socket, writer: writer}
++		_, framed := conn.(*webSocketStream)
++		wire = &muxVectorSocket{muxSocket: socket, writer: writer, batch: framed && os.Getenv("BP_LOCAL_BATCH_PROTOTYPE") == "1"}
+ 	} else if tcp, ok := conn.(*net.TCPConn); ok {
+ 		wire = &muxTCPSocket{muxSocket: socket, tcp: tcp, buffers: make(net.Buffers, 0, 2)}
+ 	}
+@@ -141,7 +143,10 @@
+ type muxVectorSocket struct {
+ 	*muxSocket
+ 	writer muxVectorWriter
++	batch  bool
+ }
++
++func (c *muxVectorSocket) BatchMuxWrites() bool { return c.batch }
+
+ func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
+ 	if len(p) == 0 {
+@@ -152,7 +157,18 @@
+ 	}
+ 	want := muxVectorBytes(p)
+ 	n, err := c.writer.WriteBuffers(p)
+-	return c.writeResult(n, want, err, p[0])
++	if len(p) <= 2 {
++		return c.writeResult(n, want, err, p[0])
++	}
++	if err == nil && n != want {
++		err = io.ErrShortWrite
++	}
++	if err == nil {
++		for i := 0; i < len(p); i += 2 {
++			c.progress.wrote(p[i], len(p[i])+len(p[i+1]))
++		}
++	}
++	return c.result(n, err)
+ }
+
+ // Only a concrete TCP socket takes this path. Passing TLS or WebSocket
+--- a/internal/utils/network/ws_stream.go
++++ b/internal/utils/network/ws_stream.go
+@@ -29,6 +29,13 @@
+ )
+
+ var wsMuxActivityEpoch = time.Now()
++
++var prototypeWireWrites, prototypeBatches, prototypeFrames atomic.Uint64
++
++// PrototypeWireCounts returns the number of WebSocket writes, grouped writes and grouped smux frames.
++func PrototypeWireCounts() (uint64, uint64, uint64) {
++	return prototypeWireWrites.Load(), prototypeBatches.Load(), prototypeFrames.Load()
++}
+
+ // Older peers did not frame their data. Select the format only after the
+ // authenticated upgrade has acknowledged the standard binary subprotocol.
+@@ -230,6 +237,11 @@
+ 			return c.writeSmallMessage(message, n)
+ 		}
+ 	}
++	prototypeWireWrites.Add(1)
++	if len(v) > 2 {
++		prototypeBatches.Add(1)
++		prototypeFrames.Add(uint64(len(v) / 2))
++	}
+ 	w, err := c.conn.NextWriter(websocket.BinaryMessage)
+ 	if err != nil {
+ 		return c.failWrite(0, err)
+@@ -264,6 +276,7 @@
+ }
+
+ func (c *webSocketStream) writeSmallMessage(message []byte, n int) (int, error) {
++	prototypeWireWrites.Add(1)
+ 	if err := c.conn.WriteMessage(websocket.BinaryMessage, message); err != nil {
+ 		return c.failWrite(0, err)
+ 	}
+--- a/internal/e2e/wssmux_churn_test.go
++++ b/internal/e2e/wssmux_churn_test.go
+@@ -7,6 +7,7 @@
+ 	"testing"
+ 	"time"
+
++	"github.com/backpack/backpack/internal/utils/network"
+ 	"github.com/shirou/gopsutil/v4/process"
+ )
+
+@@ -14,6 +15,10 @@
+ // It measures real authenticated WSSmux stream opens and byte-verified replies,
+ // including both tunnel peers and the test driver in one process.
+ func TestWSMuxConnectionChurnProfile(t *testing.T) {
++	defer func() {
++		writes, groups, frames := network.PrototypeWireCounts()
++		t.Logf("PROTOTYPE writes=%d groups=%d frames=%d", writes, groups, frames)
++	}()
+ 	if os.Getenv("BP_WSSMUX_CHURN") == "" {
+ 		t.Skip("set BP_WSSMUX_CHURN=1")
+ 	}
+--- a/internal/e2e/wssmux_resources_test.go
++++ b/internal/e2e/wssmux_resources_test.go
+@@ -20,6 +20,7 @@
+ 	"testing"
+ 	"time"
+
++	"github.com/backpack/backpack/internal/utils/network"
+ 	"github.com/shirou/gopsutil/v4/process"
+ 	"sync/atomic"
+ )
+@@ -106,6 +107,10 @@
+ }
+
+ func TestWSMuxResourceProfile(t *testing.T) {
++	defer func() {
++		writes, groups, frames := network.PrototypeWireCounts()
++		t.Logf("PROTOTYPE writes=%d groups=%d frames=%d", writes, groups, frames)
++	}()
+ 	if os.Getenv("BP_RESOURCE_BENCHMARK") == "" {
+ 		t.Skip("set BP_RESOURCE_BENCHMARK=1")
+ 	}
+--- /dev/null
++++ b/internal/e2e/wssmux_batch_prototype_test.go
+@@ -0,0 +1,95 @@
++package e2e
++
++import (
++	"bytes"
++	"fmt"
++	"io"
++	"os"
++	"slices"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/backpack/backpack/internal/utils/network"
++	"github.com/shirou/gopsutil/v4/process"
++)
++
++func TestWSMuxPrototypeSmallFrames(t *testing.T) {
++	backend := startEchoBackend(t)
++	tunnelPort, entryPort := freePort(t), freePort(t)
++	const token = "prototype-small-frame-test-token"
++	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
++	client := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
++	server.MuxVersion, client.MuxVersion = 2, 2
++	server.MuxCon, server.WSSMuxMaxSessions = 128, 1
++	client.ConnectionPool, client.WSMuxMaxSessions = 1, 1
++	server.Nodelay, client.Nodelay = true, true
++
++	tun := runPair(t, server, client, entryPort, tunnelPort)
++	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
++		t.Fatal(err)
++	}
++	const workers, iterations, size = 64, 128, 256
++	conns := resourceIdleConnections(t, tun, workers)
++	writesBefore, _, _ := network.PrototypeWireCounts()
++	self, err := process.NewProcess(int32(os.Getpid()))
++	if err != nil {
++		t.Fatal(err)
++	}
++	cpuBefore, err := self.Times()
++	if err != nil {
++		t.Fatal(err)
++	}
++	start := make(chan struct{})
++	latency := make(chan time.Duration, workers*iterations)
++	failed := make(chan error, workers)
++	var active sync.WaitGroup
++	for i, conn := range conns {
++		active.Go(func() {
++			var request, reply [size]byte
++			request[0] = byte(i)
++			<-start
++			if err := conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
++				failed <- err
++				return
++			}
++			for j := range iterations {
++				request[1] = byte(j)
++				before := time.Now()
++				if n, err := conn.Write(request[:]); err != nil || n != size {
++					failed <- fmt.Errorf("write %d: %w", n, err)
++					return
++				}
++				if _, err := io.ReadFull(conn, reply[:]); err != nil || !bytes.Equal(request[:], reply[:]) {
++					failed <- fmt.Errorf("echo mismatch: %v", err)
++					return
++				}
++				latency <- time.Since(before)
++			}
++		})
++	}
++	started := time.Now()
++	close(start)
++	active.Wait()
++	elapsed := time.Since(started)
++	cpuAfter, err := self.Times()
++	if err != nil {
++		t.Fatal(err)
++	}
++	close(failed)
++	for err := range failed {
++		t.Error(err)
++	}
++	close(latency)
++	samples := make([]time.Duration, 0, workers*iterations)
++	for value := range latency {
++		samples = append(samples, value)
++	}
++	if len(samples) != workers*iterations {
++		t.Fatalf("verified %d messages", len(samples))
++	}
++	slices.Sort(samples)
++	writesAfter, groups, frames := network.PrototypeWireCounts()
++	t.Logf("SMALL count=%d elapsed=%.3fs p99_ms=%.3f cpu_s=%.3f writes=%d groups=%d frames=%d", len(samples), elapsed.Seconds(),
++		float64(samples[(len(samples)*99-1)/100])/float64(time.Millisecond), cpuAfter.Total()-cpuBefore.Total(), writesAfter-writesBefore, groups, frames)
++}
