@@ -452,7 +452,15 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					}
 				}()
 			}
-			conn, err := upgrader.Upgrade(network.WSMuxResponse(w), r, response)
+			upgradeResponse := network.WSMuxResponse(w)
+			if s.config.Mode == config.WSSMUX && owner != nil {
+				// Closing the old control owner must also interrupt its
+				// in-progress upgrade before the session reaches the pool.
+				var detach func()
+				upgradeResponse, detach = network.WSMuxResponseUntil(w, owner)
+				defer detach()
+			}
+			conn, err := upgrader.Upgrade(upgradeResponse, r, response)
 			if err != nil {
 				s.logger.Errorf("failed to upgrade connection from %s: %v", r.RemoteAddr, err)
 				return
