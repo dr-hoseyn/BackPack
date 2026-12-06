@@ -423,8 +423,8 @@ func TestWSSMuxDeferredCapacityRequestsCoalesceAfterCooldown(t *testing.T) {
 		t.Fatal("server capacity request was lost while the route cooled down")
 	}
 	client.state.Wait()
-	if extra := len(upgrades); extra != 0 {
-		t.Fatalf("coalesced capacity requests launched %d extra dials", extra)
+	if retries := len(upgrades); retries != 1 {
+		t.Fatalf("coalesced capacity requests launched %d recovery dials, want one", retries)
 	}
 }
 

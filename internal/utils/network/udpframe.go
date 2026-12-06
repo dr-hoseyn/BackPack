@@ -83,22 +83,32 @@ func WriteDatagram(w io.Writer, payload []byte) error {
 		return fmt.Errorf("datagram of %d bytes is too large to forward", len(payload))
 	}
 	frame := GetDatagramBuffer(2 + len(payload))
-	binary.BigEndian.PutUint16(frame[:2], uint16(len(payload)))
 	copy(frame[2:], payload)
-	for pending := frame; len(pending) > 0; {
-		n, err := w.Write(pending)
+	if err := WriteDatagramFrame(w, frame); err != nil {
+		return err
+	}
+	PutDatagramBuffer(frame)
+	return nil
+}
+
+// WriteDatagramFrame writes a payload already stored after two bytes reserved
+// for its length. The caller may reuse the buffer only after a successful
+// write. A mux sender can still hold it after a timeout.
+func WriteDatagramFrame(w io.Writer, frame []byte) error {
+	if len(frame) < 2 || len(frame)-2 > MaxDatagram {
+		return fmt.Errorf("invalid datagram frame size %d", len(frame))
+	}
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(frame)-2))
+	for len(frame) > 0 {
+		n, err := w.Write(frame)
 		if err != nil {
-			// A mux Write can time out while its send loop still holds this
-			// slice. Leave it immutable until that loop releases its reference;
-			// recycling here lets another flow corrupt the queued datagram.
 			return err
 		}
 		if n <= 0 {
 			return io.ErrShortWrite
 		}
-		pending = pending[n:]
+		frame = frame[n:]
 	}
-	PutDatagramBuffer(frame)
 	return nil
 }
 

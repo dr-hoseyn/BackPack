@@ -187,6 +187,7 @@ func (s *WsMuxTransport) newGen(ctx context.Context) *wsMuxGen {
 				s.logger.Warn("ignoring invalid BP_WSSMUX_INTERACTIVE_PORT")
 			} else {
 				queue.interactive = &muxInteractiveQueue{port: number}
+				queue.limit = max(2, queue.limit) // one waiting user per class at the minimum
 			}
 		}
 		queue.nextRank = make(chan struct{}, 1)
@@ -244,6 +245,15 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 		timedRequests: g.capacityRequests,
 		log:           s.logger,
 		restart:       lost,
+		deferCapacity: func(deadline int64) bool {
+			if g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots) {
+				return false
+			}
+			if deadline > 0 {
+				s.retryCapacityRequest(g, deadline)
+			}
+			return true
+		},
 		retryTimedRequest: func(deadline int64) {
 			s.retryCapacityRequest(g, deadline)
 		},
@@ -274,7 +284,7 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
 			loop.carrierRepairs = carrierRepairs
-			if replayDemand && ctx.Err() == nil {
+			if replayDemand {
 				if created := g.localChannel.latestQueuedAdmission(); created != 0 {
 					loop.initialCapacityDeadline = created + pairingTimeout.Milliseconds()
 				}
@@ -362,19 +372,13 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				owner = g.seat.client()
 				if s.config.Mode == config.WSSMUX {
 					onDiscard = func() {
-						if owner.Err() != nil && g.ctx.Err() == nil {
-							// A discard can happen under the seat lock.
-							// Wait for physical release outside that lock.
-							go s.retryQueuedDemandAfterOwnerLoss(g, admissionReleased)
+						// Drain reconciliation already handles bounded,
+						// same-owner releases. A discard can hold the seat
+						// lock, so wait for any release separately.
+						if g.ctx.Err() == nil && (owner.Err() != nil || g.drain == nil || admissionReleased == nil) {
+							go s.retryQueuedDemandAfterRelease(g, owner, admissionReleased)
 						}
 					}
-					defer func() {
-						// Failed and rejected upgrades never reach a
-						// queue entry or worker to replay demand.
-						if !queued && admissionReleased != nil {
-							onDiscard()
-						}
-					}()
 				}
 			}
 			version, floor := s.smuxConfig.Version, 0
@@ -439,6 +443,14 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					g.rejectAdmission(w)
 					return
 				}
+			}
+			if onDiscard != nil {
+				defer func() {
+					// Failed upgrades never reach a queue entry or worker.
+					if !queued {
+						onDiscard()
+					}
+				}()
 			}
 			conn, err := upgrader.Upgrade(network.WSMuxResponse(w), r, response)
 			if err != nil {
@@ -518,6 +530,7 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					enqueued := tryEnqueueMuxEntry(g.tunnelChannel, pooledMuxSession{
 						Session: session, owner: ctx, idleFloor: floor, localIdle: localIdle,
 						confirmation: confirmation,
+						muxVersion:   version,
 						muxProgress:  muxProgress,
 						pressure:     pressure,
 						rtt:          rtt,
@@ -626,6 +639,7 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	}
 
 	loop := s.session(g, session.owner)
+	loop.muxVersion = session.muxVersion
 	loop.muxProgress = session.muxProgress
 	loop.pressure = session.pressure
 	loop.rtt = session.rtt
@@ -775,7 +789,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
 		retryAfterOwnerLoss = func(released <-chan struct{}) {
-			s.retryQueuedDemandAfterOwnerLoss(g, released)
+			s.retryQueuedDemandAfterRelease(g, owner, released)
 		}
 		requests = nil
 		if owner != g.ctx {
@@ -857,7 +871,7 @@ func (s *WsMuxTransport) queueCapacityRequest(g *wsMuxGen, created int64) {
 	}
 }
 
-func (s *WsMuxTransport) retryQueuedDemandAfterOwnerLoss(g *wsMuxGen, released <-chan struct{}) {
+func (s *WsMuxTransport) retryQueuedDemandAfterRelease(g *wsMuxGen, owner context.Context, released <-chan struct{}) {
 	if released != nil {
 		wait, cancel := context.WithTimeout(g.ctx, pairingTimeout)
 		defer cancel()
@@ -870,11 +884,20 @@ func (s *WsMuxTransport) retryQueuedDemandAfterOwnerLoss(g *wsMuxGen, released <
 	if g.ctx.Err() != nil {
 		return
 	}
-	// Users can still be queued after the old peer received their request.
-	// Recheck after closing the carrier and carry the original user deadline
-	// over to the replacement control.
-	if created := g.localChannel.latestQueuedAdmission(); created != 0 {
-		s.retryCapacityRequest(g, created+pairingTimeout.Milliseconds())
+	// Keep the user's deadline when a failed upgrade or a former owner
+	// consumed the capacity request without providing a working carrier.
+	created := g.localChannel.latestQueuedAdmission()
+	if created == 0 {
+		return
+	}
+	deadline := created + pairingTimeout.Milliseconds()
+	if owner.Err() != nil {
+		s.retryCapacityRequest(g, deadline)
+		return
+	}
+	hasHeadroom := g.admissionSlots == nil || len(g.admissionSlots) < cap(g.admissionSlots)
+	if hasHeadroom && g.ctx.Err() == nil && nowMillis() < deadline {
+		g.capacityRequests.offerOnce(deadline)
 	}
 }
 

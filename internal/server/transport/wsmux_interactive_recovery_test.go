@@ -4,7 +4,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/backpack/backpack/config"
 )
 
 func TestWSSMuxInteractiveReserveMovesToAnExistingCarrier(t *testing.T) {
@@ -36,6 +39,75 @@ func TestWSSMuxInteractiveReserveMovesToAnExistingCarrier(t *testing.T) {
 				t.Fatal("interactive request was rejected")
 			}
 			takeScheduledWSMux(t, q, replacement, 2)
+		})
+	}
+}
+
+func TestWSSMuxMovingTheInteractiveReservePrefersAnIdleCarrier(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		drain     bool
+		idleReady bool
+		idleLater bool
+	}{
+		{name: "reserve departs", idleReady: true},
+		{name: "reserve drains", drain: true, idleReady: true},
+		{name: "all surviving carriers are busy"},
+		{name: "a busy survivor becomes idle", idleLater: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			q.interactive = &muxInteractiveQueue{port: 9001}
+			first := wsMuxWaiter(0, nil)
+			var draining atomic.Bool
+			first.draining = draining.Load
+			busy := wsMuxWaiter(1, nil)
+			busy.bulkStreams.Store(1)
+			laterLoad := 1
+			if tt.idleReady {
+				laterLoad = 0
+			}
+			later := wsMuxWaiter(laterLoad, nil)
+			q.wait(first)
+			q.wait(busy)
+			q.wait(later)
+
+			if tt.drain {
+				q.applyDrain(func() { draining.Store(true) })
+			} else {
+				q.leave(first)
+			}
+
+			reserve, ordinary := busy, later
+			if tt.idleReady {
+				reserve, ordinary = later, busy
+			}
+			if q.interactive.reserved != reserve {
+				t.Fatal("the replacement reserve did not prefer the idle carrier")
+			}
+			if tt.idleLater {
+				q.unwait(later)
+				if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 1}, nil) {
+					t.Fatal("interactive request was rejected on the shared reserve")
+				}
+				takeScheduledWSMux(t, q, busy, 1)
+				busy.slots <- struct{}{} // the two active relays and the next opener
+				q.wait(busy)
+				<-later.slots // the sibling's existing relay finishes
+				q.wait(later)
+				reserve, ordinary = later, busy
+			}
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 2}, nil) {
+				t.Fatal("ordinary request was rejected")
+			}
+			takeScheduledWSMux(t, q, ordinary, 2)
+			if q.interactive.reserved != reserve {
+				t.Fatal("the reserve did not move to the carrier that became idle")
+			}
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 3}, nil) {
+				t.Fatal("interactive request was rejected")
+			}
+			takeScheduledWSMux(t, q, reserve, 3)
 		})
 	}
 }
@@ -183,4 +255,86 @@ func TestWSSMuxInteractiveReserveReassignsOrdinaryUserWhenCarrierArrives(t *test
 		t.Fatal("the reserve took ordinary traffic after another carrier arrived")
 	}
 	takeScheduledWSMux(t, q, ordinary, 1)
+}
+
+func TestWSSMuxInteractiveReserveRecoversAfterSharingTheOnlyCarrier(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		firstPort         int
+		borrowDuringRelay bool
+		moveReserve       bool
+	}{
+		{name: "ordinary relay on the only carrier", firstPort: 9002, moveReserve: true},
+		{name: "interactive relay stays protected", firstPort: 9001},
+		{name: "ordinary relay borrows a carrier already serving interactive traffic", firstPort: 9001, borrowDuringRelay: true, moveReserve: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(4)
+			q.interactive = &muxInteractiveQueue{port: 9001}
+			original, fresh := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+			q.wait(original)
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: tc.firstPort}, timeCreated: 1}, nil) {
+				t.Fatal("request on the only carrier was rejected")
+			}
+			takeScheduledWSMux(t, q, original, 1)
+			original.slots <- struct{}{} // the earlier relay and the next opener
+			q.wait(original)
+			if tc.borrowDuringRelay {
+				if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 2}, nil) {
+					t.Fatal("ordinary request was rejected on the only carrier")
+				}
+				takeScheduledWSMux(t, q, original, 2)
+				original.slots <- struct{}{} // both relays and the next opener
+				q.wait(original)
+			}
+			if tc.moveReserve {
+				original.bulkStreams.Store(1)
+			}
+			q.wait(fresh)
+			reserved, ordinary := original, fresh
+			if tc.moveReserve {
+				reserved, ordinary = fresh, original
+			}
+			if q.interactive.reserved != reserved {
+				t.Fatal("interactive reservation did not match the live relays")
+			}
+
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 3}, nil) {
+				t.Fatal("interactive request was rejected")
+			}
+			takeScheduledWSMux(t, q, reserved, 3)
+			q.wait(reserved)
+			if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 4}, nil) {
+				t.Fatal("ordinary request was rejected")
+			}
+			takeScheduledWSMux(t, q, ordinary, 4)
+		})
+	}
+}
+
+func TestWSSMuxInteractiveQueueAdmitsBothClassesAtItsSmallestSize(t *testing.T) {
+	t.Setenv("BP_WSSMUX_INTERACTIVE_PORT", "9001")
+	t.Setenv("BP_WSSMUX_DRAIN_PEERS", "")
+	synctest.Test(t, func(t *testing.T) {
+		server := NewWSMuxServer(t.Context(), &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		q := server.newGen(t.Context()).localChannel
+		reserved, ordinary := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+		q.wait(reserved)
+		q.wait(ordinary)
+		q.unwait(ordinary) // the ordinary carrier is live but cannot open another stream
+		if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 1}, nil) {
+			t.Fatal("ordinary request was rejected")
+		}
+		if !q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9001}, timeCreated: 2}, nil) {
+			t.Fatal("the ordinary request kept the idle reserve from serving the interactive user")
+		}
+		if q.push(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 3}, nil) {
+			t.Fatal("the ordinary class accepted another user beyond its queue limit")
+		}
+		synctest.Wait()
+		takeScheduledWSMux(t, q, reserved, 2)
+		q.wait(ordinary)
+		synctest.Wait()
+		takeScheduledWSMux(t, q, ordinary, 1)
+	})
 }

@@ -313,6 +313,9 @@ still open carriers for queued users within the configured session and
 in-flight upgrade limits.
 During a short cooldown, the client can coalesce a burst of server requests
 into one dial when a route becomes eligible within the pairing window.
+An interrupted connection during upgrade or an HTTP 503 without a
+capacity-limit indication can give a pending request one recovery round
+within that window, subject to route cooldown and upgrade limits.
 
 Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived
@@ -420,14 +423,18 @@ Ordinary listeners use ordinary carriers even when they are congested. When
 all ordinary carriers are full or opening streams, ordinary requests wait
 within their pairing deadline and interactive requests can still use the
 reserve. Ordinary listeners can borrow the reserve when it is the only
-eligible carrier. The two request classes share the queue limit. Bulk leaves
-space for one interactive request when the queue has at least two slots and
-gets a turn after at most three interactive admissions when a carrier can
-serve it. Leave the variable unset for the default FIFO scheduler. Compare
+eligible carrier. The two request classes share the local user queue, with
+one slot reserved for interactive requests. A configured queue size of one
+gets one additional interactive slot. Bulk gets a turn after at most three
+interactive admissions when a carrier can serve it. Leave the variable
+unset for the default FIFO scheduler. Compare
 fresh p95/p99 and sustained verified goodput on your path.
 
-If the reserved carrier drains or leaves, another ready carrier takes over
-the reservation.
+If the reserved carrier drains or leaves, the scheduler prefers an idle
+carrier for the reservation. When all ready carriers are busy, one holds
+the reservation and can pass it to an idle sibling. An idle sibling can also
+take over after ordinary traffic borrows the only usable carrier. Open
+relays stay on their original carrier.
 
 ## Experimental stream resume sidecar
 

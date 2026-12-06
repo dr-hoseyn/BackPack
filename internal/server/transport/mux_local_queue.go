@@ -49,6 +49,7 @@ type muxInteractiveQueue struct {
 	selected       bool
 	run            int
 	reserved       *muxQueueWaiter
+	shared         bool // the reserve was borrowed or assigned to a busy carrier
 	reserveVersion uint64
 	carriers       map[*muxQueueWaiter]struct{} // includes carriers that are opening or full
 }
@@ -142,21 +143,41 @@ func (i *muxInteractiveQueue) setReserved(waiter *muxQueueWaiter) {
 		waiter.interactive.Store(true)
 	}
 	i.reserved = waiter
+	i.shared = false
 	i.reserveVersion++
 }
 
 func (q *muxLocalQueue) reserveInteractiveCarrier(i *muxInteractiveQueue) {
-	if i.reserved != nil && !i.reserved.unavailable() {
-		return
-	}
-	for _, waiter := range q.readyWaiters {
-		// An assigned ordinary carrier is about to leave the ready set.
-		if !waiter.unavailable() && (waiter != q.selected || i.selected) {
-			i.setReserved(waiter)
+	reserve := i.reserved
+	keep := reserve != nil && !reserve.unavailable()
+	if keep {
+		if reserve.readySince != 0 && len(reserve.slots) == 1 {
+			i.shared = false
+		}
+		if !i.shared || (q.selected == reserve && i.selected) {
 			return
 		}
 	}
-	i.setReserved(nil)
+	// Prefer a carrier with only its speculative slot. A busy fallback
+	// protects interactive admission until an idle carrier can take over.
+	var busy *muxQueueWaiter
+	for _, waiter := range q.readyWaiters {
+		// An assigned ordinary carrier is about to leave the ready set.
+		if waiter == reserve || waiter.unavailable() || (waiter == q.selected && !i.selected) {
+			continue
+		}
+		if len(waiter.slots) == 1 {
+			i.setReserved(waiter)
+			return
+		}
+		if busy == nil {
+			busy = waiter
+		}
+	}
+	if !keep {
+		i.setReserved(busy)
+		i.shared = busy != nil
+	}
 }
 
 func (q *muxLocalQueue) hasPending() bool {
@@ -785,7 +806,13 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		}
 	}
 	if i := q.interactive; i != nil {
-		if entries == &i.entries {
+		interactive := entries == &i.entries
+		if !interactive && waiter != nil && waiter == i.reserved {
+			// Ordinary work borrows the reserve even when it already has
+			// an interactive relay. An idle sibling can take the reserve later.
+			i.shared = true
+		}
+		if interactive {
 			i.run = min(3, i.run+1)
 		} else {
 			i.run = 0
