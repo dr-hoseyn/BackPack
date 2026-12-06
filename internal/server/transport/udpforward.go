@@ -51,6 +51,10 @@ const udpIdleTimeout = 60 * time.Second
 // stalled flow cannot grow the process without limit.
 const udpFlowQueue = 256
 
+// WSSMux also limits retained queue storage. This fits 256 buffers in the
+// 2 KiB class used for typical MTU-sized datagrams, or a smaller jumbo burst.
+const wssMuxUDPQueueBytes = 512 << 10
+
 // Cap the amount of already queued data one WSSMux read can gather. Leave
 // room for the smux and WebSocket headers in one full-size TLS record.
 const (
@@ -66,6 +70,7 @@ type udpForwarder struct {
 	target string
 
 	batchReads bool
+	queueBytes int
 
 	mu        sync.Mutex
 	flows     map[netip.AddrPort]*udpFlow
@@ -110,7 +115,7 @@ func newUDPForwarder(logger *logrus.Logger, localAddr, remoteAddr string) (*udpF
 // it, and left the record behind when the offer failed; every later datagram
 // from that address was filed against a flow no goroutine was reading, so one
 // full channel silenced that peer until the service was restarted.
-func startUDPForward(ctx context.Context, logger *logrus.Logger, localAddr, remoteAddr string, batchReads bool,
+func startUDPForward(ctx context.Context, logger *logrus.Logger, localAddr, remoteAddr string, batchReads bool, queueBytes int,
 	admit func(conn net.Conn, target string) bool) {
 	if ctx.Err() != nil {
 		return
@@ -122,6 +127,7 @@ func startUDPForward(ctx context.Context, logger *logrus.Logger, localAddr, remo
 		return
 	}
 	fw.batchReads = batchReads
+	fw.queueBytes = queueBytes
 	logger.Infof("UDP listener started successfully, listening on address: %s", fw.conn.LocalAddr())
 	defer closeListenerOnCancel(ctx, fw)()
 
@@ -268,13 +274,14 @@ type udpFlow struct {
 	done chan struct{}
 	once sync.Once
 
-	queueMu      sync.Mutex
-	cancelPacing context.CancelFunc // protected by queueMu
-	readMu       sync.Mutex
-	writeMu      sync.Mutex
-	pendingFrame []byte
-	started      time.Time    // elapsed idle time uses the monotonic clock
-	lastSeen     atomic.Int64 // nanoseconds since started, or udpFlowClosing
+	queueMu       sync.Mutex
+	cancelPacing  context.CancelFunc // protected by queueMu
+	readMu        sync.Mutex
+	writeMu       sync.Mutex
+	pendingFrame  []byte
+	started       time.Time    // elapsed idle time uses the monotonic clock
+	lastSeen      atomic.Int64 // nanoseconds since started, or udpFlowClosing
+	bufferedBytes atomic.Int32 // backing storage of queued and partially read frames
 
 	// pending holds the tail of a frame a short Read could not finish.
 	pending []byte
@@ -333,7 +340,17 @@ func (f *udpFlow) deliver(payload []byte) bool {
 	if len(f.in) == cap(f.in) {
 		return true
 	}
-	frame := network.GetDatagramBuffer(2 + len(payload))
+	frameSize := 2 + len(payload)
+	if f.fwd.queueBytes > 0 {
+		capacity := network.DatagramBufferCapacity(frameSize)
+		if int(f.bufferedBytes.Load())+capacity > f.fwd.queueBytes {
+			return true
+		}
+		// The reader can only subtract while the producer holds queueMu.
+		// Account for the buffer before publishing it to the reader.
+		f.bufferedBytes.Add(int32(capacity))
+	}
+	frame := network.GetDatagramBuffer(frameSize)
 	frame[0] = byte(len(payload) >> 8)
 	frame[1] = byte(len(payload))
 	copy(frame[2:], payload)
@@ -384,10 +401,17 @@ func (f *udpFlow) consumeFrame(p []byte) int {
 	n := copy(p, f.pending)
 	f.pending = f.pending[n:]
 	if len(f.pending) == 0 {
-		network.PutDatagramBuffer(f.pendingFrame)
+		f.releaseFrame(f.pendingFrame)
 		f.pendingFrame = nil
 	}
 	return n
+}
+
+func (f *udpFlow) releaseFrame(frame []byte) {
+	network.PutDatagramBuffer(frame)
+	if f.fwd.queueBytes > 0 && frame != nil {
+		f.bufferedBytes.Add(-int32(cap(frame)))
+	}
 }
 
 // Write reassembles framed datagrams out of whatever the tunnel hands over and
@@ -484,13 +508,13 @@ func (f *udpFlow) Close() error {
 			cancelPacing()
 		}
 		f.readMu.Lock()
-		network.PutDatagramBuffer(f.pendingFrame)
+		f.releaseFrame(f.pendingFrame)
 		f.pendingFrame = nil
 		f.pending = nil
 		for {
 			select {
 			case frame := <-f.in:
-				network.PutDatagramBuffer(frame)
+				f.releaseFrame(frame)
 			default:
 				goto drained
 			}

@@ -263,7 +263,7 @@ func TestABusyUDPPortIsNotFatal(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		startUDPForward(ctx, quietLogger(), pc.LocalAddr().String(), "9000", false,
+		startUDPForward(ctx, quietLogger(), pc.LocalAddr().String(), "9000", false, 0,
 			func(net.Conn, string) bool { return true })
 	}()
 
@@ -418,4 +418,88 @@ func TestWSSMuxUDPReadPreservesQueuedDatagrams(t *testing.T) {
 			t.Fatalf("last datagram after an oversized frame: n=%d, err=%v", n, err)
 		}
 	})
+}
+
+func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		bandwidth int
+	}{
+		{name: "batched"},
+		{name: "paced", bandwidth: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := NewWSMuxServer(t.Context(), &WsMuxConfig{
+				Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1, BandwidthMbps: tc.bandwidth,
+			}, silentLogger())
+			forward := server.forwarder(server.newGen(t.Context()))
+			fw := &udpForwarder{batchReads: forward.batchUDPReads, queueBytes: forward.udpQueueBytes}
+			flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:1234"))
+			t.Cleanup(func() { flow.Close() })
+
+			// These 20 KiB datagrams each retain a roughly 64 KiB backing buffer.
+			// A 512 KiB queue fits seven. Preserve the earliest arrivals.
+			const held = 7
+			jumbo := make([]byte, 20<<10)
+			for i := range udpFlowQueue {
+				jumbo[0] = byte(i)
+				if !flow.deliver(jumbo) {
+					t.Fatalf("overflow closed the flow at datagram %d", i)
+				}
+			}
+			if n := len(flow.in); n != held {
+				t.Fatalf("retained %d jumbo datagrams, want %d", n, held)
+			}
+
+			sibling := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:1235"))
+			t.Cleanup(func() { sibling.Close() })
+			sibling.deliver([]byte{9})
+			var other [1]byte
+			if n, err := network.ReadDatagram(sibling, other[:]); err != nil || n != 1 || other[0] != 9 {
+				t.Fatalf("the other flow lost its datagram: %x, %v", other, err)
+			}
+
+			var header [1]byte
+			if _, err := io.ReadFull(flow, header[:]); err != nil || int(header[0]) != len(jumbo)>>8 {
+				t.Fatalf("could not read the first byte of the queued frame: %x, %v", header, err)
+			}
+			jumbo[0] = 100
+			flow.deliver(jumbo)
+			if n := len(flow.in); n != held-1 {
+				t.Fatalf("a partially read frame released its buffer budget early: %d queued", n)
+			}
+
+			remaining := make([]byte, len(jumbo)+1)
+			if _, err := io.ReadFull(flow, remaining); err != nil || remaining[1] != 0 {
+				t.Fatalf("could not finish the first queued frame: %v", err)
+			}
+			flow.deliver(jumbo)
+			if n := len(flow.in); n != held {
+				t.Fatalf("read did not restore the queue's capacity: %d queued", n)
+			}
+			for _, want := range []byte{1, 2, 3, 4, 5, 6, 100} {
+				n, err := network.ReadDatagram(flow, jumbo)
+				if err != nil || n != len(jumbo) || jumbo[0] != want {
+					t.Fatalf("datagram %d out of order or incomplete: first byte %d, size %d, err %v", want, jumbo[0], n, err)
+				}
+			}
+
+			mtu := make([]byte, 1500)
+			for range udpFlowQueue + 1 {
+				flow.deliver(mtu)
+			}
+			if n := len(flow.in); n != udpFlowQueue {
+				t.Fatalf("retained %d MTU-sized datagrams, want %d", n, udpFlowQueue)
+			}
+			if _, err := io.ReadFull(flow, header[:]); err != nil {
+				t.Fatal(err)
+			}
+			if err := flow.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if remaining := flow.bufferedBytes.Load(); remaining != 0 {
+				t.Fatalf("close left %d bytes charged to the queue", remaining)
+			}
+		})
+	}
 }

@@ -171,19 +171,36 @@ func ReadDatagramInto(r io.Reader, buf []byte) ([]byte, error) {
 var datagramClasses = [...]int{512, 2048, 16384, MaxDatagram + 2}
 var datagramBuffers = [...]chan []byte{make(chan []byte, 64), make(chan []byte, 64), make(chan []byte, 32), make(chan []byte, 16)}
 
-// GetDatagramBuffer lends a frame buffer. Put it back only after all users finish.
-func GetDatagramBuffer(size int) []byte {
+func datagramBufferClass(size int) int {
 	for i, capacity := range datagramClasses {
 		if size <= capacity {
-			select {
-			case b := <-datagramBuffers[i]:
-				return b[:size]
-			default:
-				return make([]byte, size, capacity)
-			}
+			return i
 		}
 	}
-	return make([]byte, size)
+	return len(datagramClasses)
+}
+
+// DatagramBufferCapacity reports the backing size GetDatagramBuffer will use,
+// so a queue can check its memory budget before borrowing a buffer.
+func DatagramBufferCapacity(size int) int {
+	if class := datagramBufferClass(size); class < len(datagramClasses) {
+		return datagramClasses[class]
+	}
+	return size
+}
+
+// GetDatagramBuffer lends a frame buffer. Put it back only after all users finish.
+func GetDatagramBuffer(size int) []byte {
+	class := datagramBufferClass(size)
+	if class == len(datagramClasses) {
+		return make([]byte, size)
+	}
+	select {
+	case b := <-datagramBuffers[class]:
+		return b[:size]
+	default:
+		return make([]byte, size, datagramClasses[class])
+	}
 }
 
 // PutDatagramBuffer retains a bounded number of reusable frames in each size class.
