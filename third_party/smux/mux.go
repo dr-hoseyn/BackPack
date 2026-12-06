@@ -51,6 +51,11 @@ type Config struct {
 	// MaxReceiveBuffer is the maximum amount of data buffered across all streams.
 	MaxReceiveBuffer int
 
+	// ReadControlWhenFull allows an ordered control frame to be read when the
+	// shared receive budget is exhausted. An earlier data frame still waits
+	// for capacity before its payload is read.
+	ReadControlWhenFull bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

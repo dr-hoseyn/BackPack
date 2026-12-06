@@ -52,6 +52,7 @@ func TestWSMuxReceivePressureAcrossStreams(t *testing.T) {
 			}
 			slowOut, slowIn := open()
 			fastOut, fastIn := open()
+			finOut, finIn := open()
 			if err := slowOut.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -71,6 +72,16 @@ func TestWSMuxReceivePressureAcrossStreams(t *testing.T) {
 			data := bytes.Repeat([]byte{0x42}, filled)
 			if n, err := slowOut.Write(data); err != nil || n != len(data) {
 				t.Fatalf("fill receive window: wrote %d of %d: %v", n, len(data), err)
+			}
+
+			if err := finOut.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if err := finIn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := finIn.Read(initial[:]); n != 0 || err != io.EOF {
+				t.Fatalf("FIN with an exhausted data budget: %d bytes: %v", n, err)
 			}
 
 			const probe = 0x7f

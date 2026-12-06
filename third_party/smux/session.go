@@ -440,24 +440,28 @@ func (s *Session) returnTokens(n int) {
 	}
 }
 
-// recvLoop reads and dispatches frames while receive-buffer capacity is available.
+func (s *Session) waitReceiveCapacity() bool {
+	for atomic.LoadInt32(&s.bucket) <= 0 {
+		select {
+		case <-s.bucketNotify:
+		case <-s.die:
+			return false
+		}
+	}
+	return true
+}
+
+// recvLoop reads and dispatches frames in wire order.
 func (s *Session) recvLoop() {
 	var hdr rawHeader
 	var updHdr updHeader
+	readControlWhenFull := s.config.ReadControlWhenFull
 
 	for {
-		// Wait for receive capacity, or stop if the session closes.
-		for atomic.LoadInt32(&s.bucket) <= 0 && !s.IsClosed() {
-			select {
-			case <-s.bucketNotify:
-			case <-s.die:
-				// With no receive capacity, shutdown wakes this wait directly.
-				// A shutdown during io.ReadFull instead surfaces as a read error.
-				return
-			}
+		if !readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 && !s.waitReceiveCapacity() {
+			return
 		}
 
-		// Read the next frame header while receive capacity is available.
 		_, err := io.ReadFull(s.conn, hdr[:])
 		if err != nil {
 			s.notifyReadError(err)
@@ -524,6 +528,11 @@ func (s *Session) recvLoop() {
 		case cmdPSH: // Read and queue stream payload data.
 			if hdr.Length() == 0 {
 				continue
+			}
+			// Inspect the fixed-size header before waiting so a credit
+			// update or FIN at the front of the wire can make progress.
+			if readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 && !s.waitReceiveCapacity() {
+				return
 			}
 
 			// Read the complete payload before dispatching the frame.
