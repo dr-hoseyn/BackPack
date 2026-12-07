@@ -168,3 +168,39 @@ func TestBackpackReadyDeadlineAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+func TestBackpackReadySocketBackpressure(t *testing.T) {
+	old := readyWriteMode
+	defer func() { readyWriteMode = old }()
+	for _, mode := range []string{"contiguous", "vector"} {
+		t.Run(mode, func(t *testing.T) {
+			readyWriteMode = mode
+			sender, receiver := backpackReadyTCPPair(t)
+			if err := sender.SetWriteBuffer(4096); err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.SetReadBuffer(4096); err != nil {
+				t.Fatal(err)
+			}
+			if err := sender.SetWriteDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			// Leave the peer stalled to saturate the local TCP send buffer.
+			// The Go poller waits for readiness after a kernel short write or
+			// EAGAIN. It must still release the caller on its write deadline.
+			conn := backpackReadyConn(sender)
+			wire := make([]byte, maxPlaintext+2*recordHeaderLen+64)
+			for i := 0; i < 4096; i++ {
+				n, err := conn.readySubmit(maxPlaintext+recordHeaderLen, wire)
+				if err != nil {
+					var timeout net.Error
+					if !errors.As(err, &timeout) || !timeout.Timeout() || n >= len(wire) {
+						t.Fatalf("backpressure returned bytes=%d error=%v", n, err)
+					}
+					return
+				}
+			}
+			t.Fatal("stalled receiver never caused write backpressure")
+		})
+	}
+}
