@@ -245,34 +245,13 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 			return c.writeSmallMessage(message, n)
 		}
 	}
-	w, err := c.conn.NextWriter(websocket.BinaryMessage)
-	if err != nil {
-		return c.failWrite(0, err)
-	}
-	if prefix != nil {
-		if _, err := w.Write(prefix); err != nil {
-			c.Close()
-			_ = w.Close()
-			return c.failWrite(0, err)
-		}
-	}
-	n := 0
-	for _, p := range v {
-		written, err := w.Write(p)
-		n += written
-		if err != nil {
-			c.Close()
-			_ = w.Close()
-			return c.failWrite(n, err)
-		}
-	}
-	err = w.Close()
+	n, err := c.conn.WriteUncompressedBinaryBuffers(prefix, v)
 	if err != nil {
 		// A broken frame cannot resume. Close the socket to wake an
 		// otherwise idle reader and let the mux session retire.
 		return c.failWrite(n, err)
 	}
-	return n, err
+	return n, nil
 }
 
 func (c *webSocketStream) writeSmallMessage(message []byte, n int) (int, error) {

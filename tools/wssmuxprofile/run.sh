@@ -7,8 +7,13 @@ out="$(mkdir -p "$out" && cd "$out" && pwd)"
 baseline="${2:-2e22b041c895f1663eaf1e758871699190654051}"
 candidate="${3:-4c3cf4e3a242d8a5a7f58b6610608c66b38e6e36}"
 clean_pairs="${BP_IO_CLEAN_PAIRS:-5}"
+sustained_pairs="${BP_IO_SUSTAINED_PAIRS:-0}"
 if [[ ! "$clean_pairs" =~ ^[1-9][0-9]*$ ]]; then
   printf 'BP_IO_CLEAN_PAIRS must be a positive integer\n' >&2
+  exit 2
+fi
+if [[ ! "$sustained_pairs" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  printf 'BP_IO_SUSTAINED_PAIRS must be a nonnegative integer\n' >&2
   exit 2
 fi
 repo=https://github.com/dr-hoseyn/BackPack.git
@@ -47,27 +52,34 @@ for role in base head; do
 done
 (cd "$here/split" && go build -o "$work/split" .)
 
+run_samples() {
+  local mode="$1" traffic="$2" samples="$3"
+  local sample role order dir kind
+  for ((sample=1; sample<=samples; sample++)); do
+    order="base head"
+    if (( sample % 2 == 0 )); then order="head base"; fi
+    for role in $order; do
+      dir="$out/$mode-$traffic-$role-$sample"
+      mkdir -m 700 "$dir"
+      env GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$role" \
+        BP_IO_SAMPLE="$sample" BP_IO_DIR="$dir" BP_IO_FRAME=32768 \
+        "$work/io-$role.test" -test.run='^TestWSSMuxIOBenchmark$' -test.v -test.timeout=3m 2>&1 | tee "$dir/test.log"
+      if [[ "$mode" == profile || "$mode" == alloc ]]; then
+        kind=cpu
+        if [[ "$mode" == alloc ]]; then kind=alloc; fi
+        for peer in server client; do "$work/split" "$kind" "$dir" "$peer"; done
+      fi
+    done
+  done
+}
+
 for mode in clean trace profile alloc; do
   for traffic in bulk mixed; do
     samples=1
     if [[ "$mode" == clean ]]; then samples="$clean_pairs"; fi
-    for ((sample=1; sample<=samples; sample++)); do
-      order="base head"
-      if (( sample % 2 == 0 )); then order="head base"; fi
-      for role in $order; do
-        dir="$out/$mode-$traffic-$role-$sample"
-        mkdir -m 700 "$dir"
-        env GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$role" \
-          BP_IO_SAMPLE="$sample" BP_IO_DIR="$dir" BP_IO_FRAME=32768 \
-          "$work/io-$role.test" -test.run='^TestWSSMuxIOBenchmark$' -test.v -test.timeout=3m 2>&1 | tee "$dir/test.log"
-        if [[ "$mode" == profile || "$mode" == alloc ]]; then
-          kind=cpu
-          if [[ "$mode" == alloc ]]; then kind=alloc; fi
-          for peer in server client; do "$work/split" "$kind" "$dir" "$peer"; done
-        fi
-      done
-    done
+    run_samples "$mode" "$traffic" "$samples"
   done
 done
+run_samples sustained mixed "$sustained_pairs"
 python3 "$here/trace.py" "$out" > "$out/summary.json"
 python3 "$here/report.py" "$out" > "$out/study.json"

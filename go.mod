@@ -46,4 +46,6 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 )
 
+replace github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 => ./third_party/websocket
+
 replace github.com/xtaci/smux v1.5.60 => ./third_party/smux
