@@ -105,3 +105,63 @@ func TestWSMuxRelayClosesBackendWhileFINIsBlocked(t *testing.T) {
 		t.Fatal("one failed relay closed the shared data carrier")
 	}
 }
+
+func TestWSSMuxRelayReleasesBufferAfterTCPWriteErrorBeforeFIN(t *testing.T) {
+	left, right := net.Pipe()
+	wire := &stalledMuxFIN{Conn: right, started: make(chan struct{}), release: make(chan struct{})}
+	_, session, remote, stream := newHalfCloseMuxPairOn(t, left, wire, 64<<10)
+	end, peer := muxTCPDestination(t)
+	var budget MuxRelayBufferBudget
+
+	// Run only the direction under test so the other copy cannot send a
+	// concurrent close and take ownership of the blocked FIN.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		transferDataFramed(metrics.CountedConn(stream), end, quietLogger(), nil, 0, false, 0, &budget, nil)
+	}()
+	release := sync.OnceFunc(func() { close(wire.release) })
+	t.Cleanup(func() {
+		release()
+		session.Close()
+		<-done
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	if err := peer.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.Write(make([]byte, quietMuxRelayBufferSize)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(io.Discard, peer, quietMuxRelayBufferSize); err != nil {
+		t.Fatal(err)
+	}
+	for budget.grown.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := budget.grown.Load(); got != smallRelayBufferSize {
+		t.Fatalf("first write left %d bytes of buffer credit, want %d", got, smallRelayBufferSize)
+	}
+
+	if err := end.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.Write([]byte("next")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wire.started:
+	case <-time.After(time.Second):
+		t.Fatal("the failed write did not trigger a FIN")
+	}
+	if got := budget.grown.Load(); got != 0 {
+		t.Fatalf("failed TCP write retained %d bytes of buffer credit behind FIN", got)
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not finish after releasing the FIN")
+	}
+}

@@ -185,6 +185,7 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1}, silentLogger())
+		s.status.set("Connected (wssmux)")
 		g := s.newGen(ctx)
 		go s.handleLoop(g)
 
@@ -213,6 +214,9 @@ func TestWSSMuxWaitsForAdmissionConfirmationBeforeSchedulingACarrier(t *testing.
 			g.localChannel.mu.Unlock()
 			if carriers := atomic.LoadInt32(&s.sessionCounter); carriers != want || waiters != int(want) {
 				t.Fatalf("got %d counted carriers and %d ready waiters, want %d", carriers, waiters, want)
+			}
+			if s.DataReady() != (want > 0) {
+				t.Fatalf("data readiness disagrees with %d admitted carriers", want)
 			}
 		}
 

@@ -1,6 +1,6 @@
 # WSSMux write batching experiment
 
-Run `bash tools/wssmuxbatch/run.sh <output-directory>` from a committed checkout on Linux with Go, Python 3 and strace. The script applies the smux v1.5.60 patch to an archived checkout and compares batching off and on in the same binary. BackPack's standard build does not use this patch.
+Run `bash tools/wssmuxbatch/run.sh <output-directory>` from a committed checkout on Linux with Go, Python 3 and strace. The script applies the patch to a copy of the smux v1.5.60 source selected by that checkout, including any BackPack changes in the local module. It compares batching off and on in the same experimental binary.
 
 Batching is limited to already queued data frames after the first 1 KiB sent on a stream. The sender retains shaper order, sends groups of two to eight frames, and caps each group at 4 KiB. Only binary WebSocket carriers opt in. The first 1 KiB, large frames and control frames use the single-frame path.
 

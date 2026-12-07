@@ -119,10 +119,19 @@ func decodeEditConfig(body string) (config.Config, error) {
 	if _, err := toml.Decode(body, &cfg); err != nil {
 		return cfg, err
 	}
+	if err := cfg.ValidateFallbackDwells(); err != nil {
+		return cfg, err
+	}
 	if err := cfg.ValidateWSSPrivateToken(); err != nil {
 		return cfg, err
 	}
-	return cfg, cfg.ValidateReverseCarriers()
+	if err := cfg.ValidateReverseCarriers(); err != nil {
+		return cfg, err
+	}
+	if err := cfg.NormalizeReverseFallbacks(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
 }
 
 func PreviewBody(name, body string) (EditPreview, error) {

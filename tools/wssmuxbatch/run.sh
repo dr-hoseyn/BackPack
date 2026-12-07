@@ -9,16 +9,21 @@ trap 'rm -rf -- "$scratch"' EXIT
 git -C "$repo" -c core.autocrlf=false archive HEAD | tar -xf - -C "$scratch"
 
 cd "$scratch"
-version=$(go list -m -f '{{.Version}}' github.com/xtaci/smux)
+module=github.com/xtaci/smux
+version=$(go list -m -f '{{.Version}}' "$module")
 if [[ "$version" != v1.5.60 ]]; then
     printf 'The experiment patch targets smux v1.5.60, found %s\n' "$version" >&2
     exit 1
 fi
-go mod download "github.com/xtaci/smux@$version"
-cp -R "$(go env GOMODCACHE)/github.com/xtaci/smux@$version" smux-prototype
+source_dir=$(go list -m -f '{{.Dir}}' "$module")
+if [[ -z "$source_dir" ]]; then
+    go mod download "$module"
+    source_dir=$(go list -m -f '{{.Dir}}' "$module")
+fi
+cp -R "$source_dir" smux-prototype
 chmod -R u+w smux-prototype
 git apply tools/wssmuxbatch/experiment.patch
-go mod edit -replace=github.com/xtaci/smux=./smux-prototype
+go mod edit -replace="$module@$version=./smux-prototype"
 
 export GOMAXPROCS=4 BP_WSSMUX_BOUNDED=1 BP_WSSMUX_CHURN=1
 export BP_LOCAL_BATCH_TIMING=0

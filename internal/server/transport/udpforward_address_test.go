@@ -21,6 +21,7 @@ func TestForwardedUDPValueAddressesPreserveDatagramsAndSourceIsolation(t *testin
 		{"IPv4", "127.0.0.1:0", "udp4"},
 		{"IPv6", "[::1]:0", "udp6"},
 		{"dual-stack-IPv4", "[::]:0", "udp4"},
+		{"wildcard-IPv6", "[::]:0", "udp6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fw, err := newUDPForwarder(quietLogger(), tc.bind, "9000")
@@ -51,7 +52,11 @@ func TestForwardedUDPValueAddressesPreserveDatagramsAndSourceIsolation(t *testin
 			bound := fw.conn.LocalAddr().(*net.UDPAddr)
 			address := bound.String()
 			if tc.bind == "[::]:0" {
-				address = fmt.Sprintf("127.0.0.1:%d", bound.Port)
+				host := "127.0.0.1"
+				if tc.dial == "udp6" {
+					host = "::1"
+				}
+				address = net.JoinHostPort(host, fmt.Sprint(bound.Port))
 			}
 			peers := make([]net.Conn, 2)
 			flows := make([]net.Conn, 2)
@@ -107,11 +112,11 @@ func TestForwardedUDPValueAddressesPreserveDatagramsAndSourceIsolation(t *testin
 
 func TestClosingAnOldUDPFlowPreservesItsReplacement(t *testing.T) {
 	fw := testForwarder(t, "9000")
-	peer := netip.MustParseAddrPort("127.0.0.1:5000")
-	old, replacement := newUDPFlow(fw, peer), newUDPFlow(fw, peer)
-	fw.flows[peer] = replacement
+	key := udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:5000")}
+	old, replacement := newUDPFlow(fw, key), newUDPFlow(fw, key)
+	fw.flows[key] = replacement
 	old.Close()
-	if fw.flows[peer] != replacement {
+	if fw.flows[key] != replacement {
 		t.Fatal("closing the old source flow removed its replacement")
 	}
 	replacement.Close()

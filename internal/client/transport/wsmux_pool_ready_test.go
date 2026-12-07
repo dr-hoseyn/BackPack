@@ -52,6 +52,10 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 				Mode: config.WSSMUX, DialTimeOut: time.Second, ConnPoolSize: 1, MaxSessions: 2,
 				MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
 			}, silentLogger())
+			client.status.set("Connected (wssmux)")
+			if client.DataReady() {
+				t.Fatal("a control connection alone reported data readiness")
+			}
 			if !tt.valid {
 				client.smuxConfig.MaxStreamBuffer = cfg.MaxReceiveBuffer + 1
 			}
@@ -78,6 +82,9 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 				if open, pending := atomic.LoadInt32(&client.poolConnections), atomic.LoadInt32(&client.dialingConnections); open != 1 || pending != 0 || tracked != 1 {
 					t.Fatalf("readiness reported with %d open, %d pending, %d tracked carriers", open, pending, tracked)
 				}
+				if !client.DataReady() {
+					t.Fatal("an established data carrier did not make WSSMux ready")
+				}
 				if client.startPoolDial(client.config.ConnPoolSize) {
 					t.Fatal("warm-up reserved a dial beyond its target")
 				}
@@ -87,6 +94,9 @@ func TestWSSMuxPoolReadyRequiresAUsableDataSession(t *testing.T) {
 			case <-done:
 			case <-time.After(5 * time.Second):
 				t.Fatal("data session did not finish")
+			}
+			if client.DataReady() {
+				t.Fatal("a closed data carrier still counted toward readiness")
 			}
 			select {
 			case <-client.poolReady:
