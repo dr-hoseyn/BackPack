@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -396,6 +397,9 @@ type PeerForm struct {
 	SimpleAuth bool `json:"simpleAuth,omitempty"`
 	MuxVersion int  `json:"muxVersion,omitempty"`
 
+	FallbackTransports []string `json:"fallbackTransports,omitempty"` // reverse, in dial order
+	FallbackDwell      int      `json:"fallbackDwell,omitempty"`
+
 	// Paired names the form fields that came from the link. Changing one of
 	// them breaks the tunnel unless the other end is changed to match, which is
 	// what the panel warns about at the moment it is edited.
@@ -461,11 +465,15 @@ func MirrorForPeer(l ShareLink) PeerForm {
 
 	if l.Kind == "reverse" {
 		f.Transport = l.Tr
+		f.FallbackTransports, f.FallbackDwell = slices.Clone(l.Fallbacks), l.Dwell
 		if managedTransport(l.Tr) {
 			f.ManagedLink = &l
 			f.Note = "Use Network tools / Pair from a Setup Link for managed HTTPS links; matching pinned helpers are required."
 		}
 		paired = append(paired, "transport")
+		if len(f.FallbackTransports) > 0 {
+			paired = append(paired, "fallbackTransports", "fallbackDwell")
+		}
 		f.SimpleAuth, f.MuxVersion = l.SimpleAuth, l.MuxVer
 		if l.SimpleAuth {
 			paired = append(paired, "simpleAuth")

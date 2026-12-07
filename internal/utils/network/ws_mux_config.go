@@ -27,7 +27,9 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 		settings.MaxStreamBuffer = DefaultMuxStreamBuffer
 	}
 	settings.MaxFrameSize = WSMuxFrameSize(settings.MaxFrameSize, secure)
-	return SmuxConfig(ResolveStaticMuxVersion(version), settings)
+	session := SmuxConfig(ResolveStaticMuxVersion(version), settings)
+	session.ReadControlWhenFull = secure
+	return session
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux

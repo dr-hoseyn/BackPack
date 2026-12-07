@@ -1,8 +1,11 @@
 package manage
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/backpack/backpack/config"
 )
 
 // The setup link, end to end through the two functions the menu calls.
@@ -60,6 +63,43 @@ func TestALinkProducesTheOppositeSide(t *testing.T) {
 	if form.Ports != "" {
 		t.Errorf("the kharej end was given ports to expose (%q); which services a "+
 			"machine publishes is its own decision", form.Ports)
+	}
+}
+
+func TestSetupLinkMenuKeepsTheWSSMuxFallbackChain(t *testing.T) {
+	tests := []struct {
+		primary   string
+		fallbacks []string
+	}{
+		{"wssmux", []string{"tcp", "quic"}},
+		{"tcp", []string{"quic", "wssmux"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.primary, func(t *testing.T) {
+			server := TunnelSpec{
+				Role: "server", Name: "edge", BindAddr: "0.0.0.0:8443", Token: "test-token",
+				Transport: tt.primary, FallbackTransports: tt.fallbacks, FallbackDwell: 12,
+				SimpleAuth: true, MuxVersion: 1,
+			}
+			raw := pendingReverseLink(server, "203.0.113.9", linkExtras{})
+			link, err := DecodeShareLink(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := specFromNew(MirrorForPeer(link).ToNewTunnel())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := decode(t, client.Render()).Client
+			if cfg.Transport != config.TransportType(tt.primary) ||
+				!slices.Equal(config.FallbackNames(cfg.FallbackTransports), tt.fallbacks) || cfg.FallbackDwell != 12 {
+				t.Fatalf("transport chain = %s + %v (dwell %d), want %s + %v (dwell 12)",
+					cfg.Transport, cfg.FallbackTransports, cfg.FallbackDwell, tt.primary, tt.fallbacks)
+			}
+			if !cfg.SimpleAuth || cfg.MuxVersion != 1 {
+				t.Fatalf("WSSMux settings = simple_auth %t, mux_version %d, want true and 1", cfg.SimpleAuth, cfg.MuxVersion)
+			}
+		})
 	}
 }
 

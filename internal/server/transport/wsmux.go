@@ -421,6 +421,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 			}
 			// A pending acknowledgement leaves the ready queue so other
 			// carriers can pass it. Bound those handshakes separately.
+			if s.config.Mode == config.WSSMUX && owner != nil && owner.Err() != nil {
+				g.admissionRejected.Add(1)
+				http.Error(w, "websocket mux control channel is not ready", http.StatusServiceUnavailable)
+				return
+			}
 			if confirmAdmission {
 				select {
 				case g.confirmSlots <- struct{}{}:
@@ -460,7 +465,15 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 					}
 				}()
 			}
-			conn, err := upgrader.Upgrade(network.WSMuxResponse(w), r, response)
+			upgradeResponse := network.WSMuxResponse(w)
+			if s.config.Mode == config.WSSMUX && owner != nil {
+				// Closing the old control owner must also interrupt its
+				// in-progress upgrade before the session reaches the pool.
+				var detach func()
+				upgradeResponse, detach = network.WSMuxResponseUntil(w, owner)
+				defer detach()
+			}
+			conn, err := upgrader.Upgrade(upgradeResponse, r, response)
 			if err != nil {
 				s.logger.Errorf("failed to upgrade connection from %s: %v", r.RemoteAddr, err)
 				return
