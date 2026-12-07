@@ -70,8 +70,8 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 			for _, end := range []net.Conn{from, to} {
 				if stream, ok := relayConn(end).(*smux.Stream); ok {
 					guard.muxWriter = end
-					unwatch := sizes.MuxProgress.Watch(stream.ID(), guard.progress)
-					defer unwatch()
+					guard.muxProgress = sizes.MuxProgress
+					guard.muxStreamID = stream.ID()
 					break
 				}
 			}
@@ -380,7 +380,7 @@ func finishDirection(from, to net.Conn, err error, guard *halfCloseGuard) {
 		if conn := halfCloser(to); conn != nil {
 			// Start at EOF. A smux FIN can wait behind a stalled carrier
 			// write, and the local TCP socket must still expire on time.
-			guard.arm()
+			guard.arm(from)
 			if conn.CloseWrite() == nil {
 				return
 			}

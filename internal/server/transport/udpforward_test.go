@@ -3,15 +3,18 @@ package transport
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/testport"
 	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
@@ -196,7 +199,7 @@ func TestWSSMuxUDPReleasesLargeReplyReassemblyAfterDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
-	flow := newUDPFlow(fw, peer.LocalAddr().(*net.UDPAddr).AddrPort())
+	flow := newUDPFlow(fw, udpFlowKey{peer: peer.LocalAddr().(*net.UDPAddr).AddrPort()})
 	defer flow.Close()
 	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -254,26 +257,48 @@ func TestWSSMuxUDPReleasesLargeReplyReassemblyAfterDelivery(t *testing.T) {
 // running. It used to be fatal, so one busy datagram port took down the whole
 // server — every other forwarded port with it.
 func TestABusyUDPPortIsNotFatal(t *testing.T) {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	address := fmt.Sprintf("127.0.0.1:%d", testport.Free(t))
+	pc, err := net.ListenPacket("udp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pc.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	var listeners listenerSet
+	queue := make(chan LocalTCPConn, 1)
+	var logged syncBuffer
+	logger := quietLogger()
+	logger.SetOutput(&logged)
+	forwarder := portForwarder{ctx: ctx, acceptUDP: true, queue: queue, listeners: &listeners, log: logger}
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		startUDPForward(ctx, quietLogger(), pc.LocalAddr().String(), "9000", false,
-			func(net.Conn, string) bool { return true })
+		forwarder.listen(address, "9000")
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("forwarder did not stop")
+		}
 	}()
 
+	eventually(t, 2*time.Second, func() bool {
+		return strings.Contains(logged.String(), "could not open forwarded UDP port "+address)
+	}, "the busy UDP socket was not reported")
+	peer := dialRetry(t, address)
+	defer peer.Close()
 	select {
-	case <-done: // returned instead of killing the process
+	case local := <-queue:
+		defer local.conn.Close()
+		if local.remoteAddr != "9000" {
+			t.Fatalf("TCP entry got unexpected target %q", local.remoteAddr)
+		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("binding a busy UDP port neither failed nor returned")
+		t.Fatal("the available TCP socket did not admit its connection")
 	}
 }
 
@@ -331,7 +356,7 @@ func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
 	source := netip.MustParseAddrPort("127.0.0.1:1234")
 	datagram := make([]byte, 32<<10)
 	for range 16 {
-		fw.deliver(source, datagram, forward.admitUDP)
+		fw.deliver(udpFlowKey{peer: source}, datagram, forward.admitUDP)
 	}
 	stalled, err := peer.AcceptStream()
 	if err != nil {
@@ -355,7 +380,7 @@ func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
 		}
 	}
 
-	fw.deliver(source, []byte("next"), forward.admitUDP)
+	fw.deliver(udpFlowKey{peer: source}, []byte("next"), forward.admitUDP)
 	next, err := peer.AcceptStream()
 	if err != nil {
 		t.Fatalf("shared carrier could not accept the next flow: %v", err)
@@ -374,7 +399,7 @@ func TestWSSMuxStalledUDPWriteReleasesTheStreamSlot(t *testing.T) {
 func TestWSSMuxUDPReadPreservesQueuedDatagrams(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fw := &udpForwarder{batchReads: true}
-		flow := newUDPFlow(fw, netip.MustParseAddrPort("127.0.0.1:1234"))
+		flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1234")})
 		defer flow.Close()
 
 		// A single datagram must never wait for another arrival.

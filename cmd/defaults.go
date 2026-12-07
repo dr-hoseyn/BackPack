@@ -243,6 +243,7 @@ func validateConfig(cfg *config.Config) error {
 		checkXdi,
 		checkSpoof,
 		checkPck,
+		(*config.Config).ValidateFallbackDwells,
 		checkFallbackChain,
 		// Last: the specific checks above explain a refusal better than the
 		// engine's own validation of the same field would.
@@ -289,14 +290,8 @@ func checkXray(cfg *config.Config) error {
 // chain is that nobody is watching when it rotates, so a silent skip would only
 // be discovered as an outage that never recovered.
 func checkFallbackChain(cfg *config.Config) error {
-	if err := cfg.Client.NormalizeEndpoints(); err != nil {
+	if err := cfg.NormalizeReverseFallbacks(); err != nil {
 		return err
-	}
-	if err := config.ValidateFallbackTransports(cfg.Server.Transport, cfg.Server.FallbackTransports); err != nil {
-		return fmt.Errorf("[server] %v", err)
-	}
-	if err := config.ValidateFallbackTransports(cfg.Client.Transport, cfg.Client.FallbackTransports); err != nil {
-		return fmt.Errorf("[client] %v", err)
 	}
 	// The two ends walk the same list and never tell each other where they are,
 	// so a mismatch is not a protocol error — it is a tunnel that takes longer

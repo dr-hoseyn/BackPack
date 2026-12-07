@@ -62,6 +62,10 @@ func TestWSSMuxReplacementRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
 	})
 }
 
+func TestWSSMuxReplacementCancelsBlockedUpgradeResponse(t *testing.T) {
+	testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{blockResponse: true})
+}
+
 func TestWSSMuxSameOwnerRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -82,6 +86,7 @@ type wssMuxHandoffCase struct {
 	queuedCarrier bool
 	disconnect    bool
 	pauseUpgrade  bool
+	blockResponse bool
 	failUpgrade   bool
 	keepOwner     bool
 	unbounded     bool
@@ -89,18 +94,51 @@ type wssMuxHandoffCase struct {
 
 type wssMuxPausedUpgrade struct {
 	http.ResponseWriter
-	entered chan<- struct{}
-	resume  <-chan struct{}
-	fail    bool
+	entered       chan<- struct{}
+	resume        <-chan struct{}
+	fail          bool
+	blockResponse bool
 }
 
 func (w wssMuxPausedUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.blockResponse {
+		conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+		if err != nil {
+			return nil, nil, err
+		}
+		return &wssMuxBlockedUpgradeResponse{
+			Conn: conn, entered: w.entered, resume: w.resume, closed: make(chan struct{}),
+		}, rw, nil
+	}
 	close(w.entered)
 	<-w.resume
 	if w.fail {
 		return nil, nil, errors.New("test rejected the HTTP upgrade")
 	}
 	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+type wssMuxBlockedUpgradeResponse struct {
+	net.Conn
+	entered chan<- struct{}
+	resume  <-chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (c *wssMuxBlockedUpgradeResponse) Write([]byte) (int, error) {
+	close(c.entered)
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	case <-c.resume:
+		return 0, io.ErrClosedPipe
+	}
+}
+
+func (c *wssMuxBlockedUpgradeResponse) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }
 
 func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHandoffCase) {
@@ -118,9 +156,14 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 	upgrading, resume := make(chan struct{}), make(chan struct{})
 	finishUpgrade := sync.OnceFunc(func() { close(resume) })
 	handler := server.tunnelHTTPServer(g).Handler
+	pause := scenario.pauseUpgrade || scenario.blockResponse
+	var paused atomic.Bool
 	listener := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if scenario.pauseUpgrade && strings.HasPrefix(r.URL.Path, "/tunnel/") {
-			w = wssMuxPausedUpgrade{ResponseWriter: w, entered: upgrading, resume: resume, fail: scenario.failUpgrade}
+		if pause && strings.HasPrefix(r.URL.Path, "/tunnel/") && paused.CompareAndSwap(false, true) {
+			w = wssMuxPausedUpgrade{
+				ResponseWriter: w, entered: upgrading, resume: resume,
+				fail: scenario.failUpgrade, blockResponse: scenario.blockResponse,
+			}
 		}
 		handler.ServeHTTP(w, r)
 	}))
@@ -179,7 +222,7 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 		}
 	}
 	upgradeDone := make(chan error, 1)
-	if scenario.pauseUpgrade {
+	if pause {
 		go func() {
 			carrier, err := dialCarrier()
 			if carrier != nil {
@@ -224,9 +267,26 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 			t.Fatal("a carrier from the previous peer was admitted")
 		}
 	}
+	if scenario.blockResponse {
+		select {
+		case err := <-upgradeDone:
+			if err == nil {
+				t.Fatal("the old owner's blocked upgrade succeeded")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("replacing control left the old owner's upgrade blocked")
+		}
+	}
 	readDemand(replacement)
 	if len(g.admissionSlots) != 0 || !g.localChannel.hasPending() || atomic.LoadInt32(&server.streamCounter) != 1 {
 		t.Fatal("replayed demand did not preserve the queued user and released slot")
+	}
+	if scenario.blockResponse {
+		carrier, err := dialCarrier()
+		if err != nil {
+			t.Fatalf("the replacement could not use the reclaimed admission slot: %v", err)
+		}
+		defer carrier.Close()
 	}
 }
 

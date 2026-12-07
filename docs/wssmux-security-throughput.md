@@ -34,8 +34,9 @@ old server, and restarting the client cannot erase an authentication requirement
 `simple_auth = true` is for a trusted TLS terminator. The client now verifies
 the certificate and hostname **before** sending the bearer token. Public CA
 certificates need no additional configuration. For a private CA/self-signed
-origin, set `wss_ca_file` on the client to its trusted PEM CA/certificate. Roots
-are loaded once per transport configuration; reload the client to apply changes.
+origin, set `wss_ca_file` on the client to its trusted PEM CA/certificate. A
+missing or unreadable bundle can be loaded on a subsequent connection attempt.
+After a successful load, reload the client to pick up changes to the trust bundle.
 `wss_server_name` selects the TLS name, SNI and HTTP Host when dialing an address literal, but
 prefer a domain in `remote_addr` and an optional `edge_ip` override so Host and
 SNI naturally name the same origin. CA paths are local to the client and must

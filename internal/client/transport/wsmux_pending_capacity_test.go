@@ -174,6 +174,8 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 		{name: "one route recovers"},
 		{name: "another route returns a different error", backup: true},
 		{name: "original deadline expires", expires: true},
+		{name: "upgrade times out while the request is live", failure: "timeout"},
+		{name: "upgrade times out with no time to retry", failure: "timeout", expires: true},
 		{name: "socket closes before HTTP response", failure: "eof"},
 		{name: "socket resets before HTTP response", failure: "reset"},
 		{name: "truncated HTTP response followed by a backup failure", failure: "truncated", backup: true},
@@ -191,6 +193,8 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 				attempts <- time.Now()
 				if count.Add(1) == 1 {
 					switch tt.failure {
+					case "timeout":
+						<-r.Context().Done()
 					case "eof", "reset", "truncated":
 						conn, rw, err := http.NewResponseController(w).Hijack()
 						if err != nil {
@@ -248,8 +252,12 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 				endpoints = network.NewEndpoints(primaryAddr, backupAddr)
 			}
 			cfg := smux.DefaultConfig()
+			dialTimeout := time.Second
+			if tt.failure == "timeout" {
+				dialTimeout = 400 * time.Millisecond
+			}
 			client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
-				Endpoints: endpoints, Token: token, ConnPoolSize: 1, MaxSessions: 4, DialTimeOut: time.Second,
+				Endpoints: endpoints, Token: token, ConnPoolSize: 1, MaxSessions: 4, DialTimeOut: dialTimeout,
 				MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
 			}, silentLogger())
 			defer func() { cancel(); client.WaitStopped() }()
@@ -277,7 +285,11 @@ func TestWSSMuxCapacityRetriesAfterTemporaryUpgradeFailure(t *testing.T) {
 				stats := client.dataRoutes.snapshot([]string{primaryAddr})
 				return len(stats) == 1 && !stats[0].RetryAt.IsZero()
 			})
-			retryAt := client.dataRoutes.snapshot([]string{primaryAddr})[0].RetryAt
+			route := client.dataRoutes.snapshot([]string{primaryAddr})[0]
+			if tt.failure == "timeout" && route.LastFailure != "dial deadline exceeded" {
+				t.Fatalf("the stalled upgrade returned %q, want a dial timeout", route.LastFailure)
+			}
+			retryAt := route.RetryAt
 			if tt.expires || tt.failure == "forbidden" {
 				client.state.Wait()
 				if count.Load() != 1 {

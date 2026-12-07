@@ -146,7 +146,8 @@ This Tunnel**:
 
 - **Setup Link** — the `backpack://…` line, for a kharej that already runs
   Backpack: paste it under Setup Kharej → Setup Link (or run
-  `backpack link apply '<link>'` there).
+  `backpack link apply '<link>'` there). If Iran has configured a transport
+  fallback chain, the link gives Kharej the same order and dwell time.
 - **Install BackPack And Set Up This Tunnel** — one command, run as root on a
   kharej without Backpack: it installs Backpack, builds the tunnel from the
   link, starts it and says whether it connected. Nothing is asked.
