@@ -25,10 +25,12 @@ jobs:
           python3 -B -m unittest discover -s tools/wssmuxprofile -p test_trace.py -v
           (cd tools/wssmuxprofile/split && go test ./...)
       - name: Profile both pinned revisions with the same fixture
+        env:
+          BP_IO_CLEAN_PAIRS: '15'
         run: >-
           bash tools/wssmuxprofile/run.sh "$RUNNER_TEMP/wssmux-carrier-study"
-          2e22b041c895f1663eaf1e758871699190654051
-          92387e3b169c484ec65fe56374000c67b9fb00eb
+          a759598d0153d8537786ed7e07c806b60b5f38c3
+          f2fd97de5b4acf8cf88f9067028031103c4cfde1
       - uses: actions/upload-artifact@v7
         if: always()
         with:

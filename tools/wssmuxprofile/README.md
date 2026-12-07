@@ -10,11 +10,12 @@ Run on Linux with Go 1.26.11, Git, Python 3, strace and tcpdump:
     bash tools/wssmuxprofile/run.sh ./carrier-study-results
 
 The script accepts full baseline and candidate SHAs as optional arguments.
-Its defaults reproduce the revisions in the report. CI exercises the same
-fixture against the follow-up revision of PR #274.
+Its defaults reproduce the revisions in the report. CI compares the follow-up
+revision of PR #274 with its updated base using 15 clean pairs per workload.
+Set `BP_IO_CLEAN_PAIRS` to change the default of five.
 It separates untraced timing, traced I/O, CPU sampling and allocation sampling.
 Profiling is performed in the two BackPack processes. The fixture generates and
-verifies the traffic in a separate process. The five clean pairs alternate
+verifies the traffic in a separate process. The clean pairs alternate
 revision order for Bulk and Mixed independently.
 
 The trace analyzer classifies TCP descriptors from the known entry, backend

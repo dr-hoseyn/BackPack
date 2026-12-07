@@ -6,6 +6,11 @@ out="${1:?usage: run.sh <new-results-directory> [baseline] [candidate]}"
 out="$(mkdir -p "$out" && cd "$out" && pwd)"
 baseline="${2:-2e22b041c895f1663eaf1e758871699190654051}"
 candidate="${3:-4c3cf4e3a242d8a5a7f58b6610608c66b38e6e36}"
+clean_pairs="${BP_IO_CLEAN_PAIRS:-5}"
+if [[ ! "$clean_pairs" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'BP_IO_CLEAN_PAIRS must be a positive integer\n' >&2
+  exit 2
+fi
 repo=https://github.com/dr-hoseyn/BackPack.git
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
@@ -44,9 +49,9 @@ done
 
 for mode in clean trace profile alloc; do
   for traffic in bulk mixed; do
-    samples="1 2 3 4 5"
-    if [[ "$mode" != clean ]]; then samples=1; fi
-    for sample in $samples; do
+    samples=1
+    if [[ "$mode" == clean ]]; then samples="$clean_pairs"; fi
+    for ((sample=1; sample<=samples; sample++)); do
       order="base head"
       if (( sample % 2 == 0 )); then order="head base"; fi
       for role in $order; do
