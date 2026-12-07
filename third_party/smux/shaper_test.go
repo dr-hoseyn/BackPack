@@ -23,7 +23,6 @@
 package smux
 
 import (
-	"container/heap"
 	"os"
 	"runtime"
 	"sync"
@@ -39,18 +38,18 @@ func TestShaper(t *testing.T) {
 	w5 := writeRequest{seq: 5}
 
 	var reqs shaperHeap
-	heap.Push(&reqs, w5)
-	heap.Push(&reqs, w4)
-	heap.Push(&reqs, w3)
-	heap.Push(&reqs, w2)
-	heap.Push(&reqs, w1)
+	reqs.push(w5)
+	reqs.push(w4)
+	reqs.push(w3)
+	reqs.push(w2)
+	reqs.push(w1)
 
 	wantSeqs := []uint32{1, 2, 3, 4, 5}
 	for _, want := range wantSeqs {
 		if len(reqs) == 0 {
 			t.Fatalf("heap empty before sequence %d", want)
 		}
-		w := heap.Pop(&reqs).(writeRequest)
+		w := reqs.pop()
 		if w.seq != want {
 			t.Fatalf("heap popped sequence %d; want %d", w.seq, want)
 		}
@@ -70,26 +69,39 @@ func TestShaper2(t *testing.T) {
 	w7 := writeRequest{class: CLSCTRL, seq: 7, frame: Frame{sid: 11}} // ctrl 2
 
 	var reqs shaperHeap
-	heap.Push(&reqs, w6)
-	heap.Push(&reqs, w5)
-	heap.Push(&reqs, w4)
-	heap.Push(&reqs, w3)
-	heap.Push(&reqs, w2)
-	heap.Push(&reqs, w1)
-	heap.Push(&reqs, w7)
+	reqs.push(w6)
+	reqs.push(w5)
+	reqs.push(w4)
+	reqs.push(w3)
+	reqs.push(w2)
+	reqs.push(w1)
+	reqs.push(w7)
 
 	wantSeqs := []uint32{6, 7, 1, 2, 3, 4, 5}
 	for _, want := range wantSeqs {
 		if len(reqs) == 0 {
 			t.Fatalf("heap empty before sequence %d", want)
 		}
-		w := heap.Pop(&reqs).(writeRequest)
+		w := reqs.pop()
 		if w.seq != want {
 			t.Fatalf("heap popped sequence %d; want %d", w.seq, want)
 		}
 	}
 	if len(reqs) != 0 {
 		t.Fatalf("heap contains %d requests after expected pops", len(reqs))
+	}
+}
+
+func TestShaperHeapSequenceWrap(t *testing.T) {
+	const maxSeq = ^uint32(0)
+	var reqs shaperHeap
+	for _, seq := range []uint32{0, 1, maxSeq, maxSeq - 1} {
+		reqs.push(writeRequest{class: CLSDATA, seq: seq})
+	}
+	for _, want := range []uint32{maxSeq - 1, maxSeq, 0, 1} {
+		if got := reqs.pop().seq; got != want {
+			t.Fatalf("popped sequence %d; want %d", got, want)
+		}
 	}
 }
 
@@ -124,6 +136,39 @@ func TestShaperQueueFairness(t *testing.T) {
 	}
 	if !sq.IsEmpty() || sq.Len() != 0 {
 		t.Fatalf("queue not empty after draining: len=%d", sq.Len())
+	}
+}
+
+func TestShaperQueueInsertionDuringRoundRobin(t *testing.T) {
+	sq := NewShaperQueue()
+	push := func(sid, seq uint32) {
+		sq.Push(writeRequest{frame: Frame{sid: sid}, seq: seq})
+	}
+	checkPop := func(sid, seq uint32) {
+		t.Helper()
+		req, ok := sq.Pop()
+		if !ok || req.frame.sid != sid || req.seq != seq {
+			t.Fatalf("Pop() = (sid=%d, seq=%d, ok=%t); want (sid=%d, seq=%d, ok=true)",
+				req.frame.sid, req.seq, ok, sid, seq)
+		}
+	}
+	for sid := uint32(1); sid <= 3; sid++ {
+		push(sid, 1)
+		push(sid, 2)
+	}
+
+	checkPop(1, 1)
+	checkPop(2, 1)
+	push(4, 1) // append while the next stream is the old tail
+	checkPop(3, 1)
+	checkPop(4, 1)
+	push(4, 2) // reactivate at the tail while the next stream is the head
+	checkPop(1, 2)
+	checkPop(2, 2)
+	checkPop(3, 2)
+	checkPop(4, 2)
+	if !sq.IsEmpty() {
+		t.Fatalf("queue contains %d requests after draining", sq.Len())
 	}
 }
 
@@ -223,9 +268,6 @@ func TestShaperQueue_PopBoundary(t *testing.T) {
 	if len(sq.streams) != 1 {
 		t.Errorf("Expected 1 stream in map, got %d", len(sq.streams))
 	}
-	if sq.rrList.Len() != 1 {
-		t.Errorf("Expected 1 item in rrList, got %d", sq.rrList.Len())
-	}
 
 	// Pop 2 (Stream becomes empty)
 	req, ok = sq.Pop()
@@ -236,11 +278,8 @@ func TestShaperQueue_PopBoundary(t *testing.T) {
 	if len(sq.streams) != 0 {
 		t.Errorf("Expected 0 streams in map, got %d", len(sq.streams))
 	}
-	if sq.rrList.Len() != 0 {
-		t.Errorf("Expected 0 items in rrList, got %d", sq.rrList.Len())
-	}
-	if sq.next != nil {
-		t.Errorf("Expected next to be nil, got %v", sq.next)
+	if sq.beforeNext != nil || sq.tail != nil {
+		t.Error("empty queue retained a stream link")
 	}
 
 	// Pop empty again
@@ -277,9 +316,6 @@ func TestShaperQueue_MultiStreamRemoval(t *testing.T) {
 	if _, exists := sq.streams[10]; exists {
 		t.Error("Stream 10 should be removed")
 	}
-	if sq.rrList.Len() != 2 {
-		t.Errorf("Expected list len 2, got %d", sq.rrList.Len())
-	}
 	// Current List: [20, 30] (conceptually, implementation might be linked list nodes)
 	// Next should be 20.
 
@@ -288,9 +324,6 @@ func TestShaperQueue_MultiStreamRemoval(t *testing.T) {
 	req, ok = sq.Pop()
 	if !ok || req.frame.sid != 20 || req.seq != 1 {
 		t.Fatalf("Expected sid 20 seq 1, got %v %v", req.frame.sid, req.seq)
-	}
-	if sq.rrList.Len() != 2 {
-		t.Errorf("Expected list len 2, got %d", sq.rrList.Len())
 	}
 
 	// 3. Pop Stream 30 (seq 1). Stream 30 becomes empty and removed.
@@ -302,9 +335,6 @@ func TestShaperQueue_MultiStreamRemoval(t *testing.T) {
 	if _, exists := sq.streams[30]; exists {
 		t.Error("Stream 30 should be removed")
 	}
-	if sq.rrList.Len() != 1 {
-		t.Errorf("Expected list len 1, got %d", sq.rrList.Len())
-	}
 
 	// 4. Pop Stream 20 (seq 2). Stream 20 becomes empty and removed.
 	// List becomes empty.
@@ -312,32 +342,31 @@ func TestShaperQueue_MultiStreamRemoval(t *testing.T) {
 	if !ok || req.frame.sid != 20 || req.seq != 2 {
 		t.Fatalf("Expected sid 20 seq 2, got %v %v", req.frame.sid, req.seq)
 	}
-	if sq.rrList.Len() != 0 {
-		t.Errorf("Expected list len 0, got %d", sq.rrList.Len())
-	}
-	if sq.next != nil {
-		t.Error("Expected next to be nil")
+	if sq.beforeNext != nil || sq.tail != nil {
+		t.Error("empty queue retained a stream link")
 	}
 }
 
 func TestShaperHeap_MemoryLeak(t *testing.T) {
-	h := &shaperHeap{}
-	heap.Init(h)
+	var h shaperHeap
 
-	req := writeRequest{frame: Frame{sid: 1, data: make([]byte, 100)}}
-	heap.Push(h, req)
+	req := writeRequest{
+		frame:  Frame{sid: 1, data: make([]byte, 100)},
+		result: make(chan writeResult, 1),
+	}
+	h.push(req)
 
-	if h.Len() != 1 {
+	if len(h) != 1 {
 		t.Fatal("Heap len should be 1")
 	}
-	backing := *h
+	backing := h
 
-	popped := heap.Pop(h).(writeRequest)
+	popped := h.pop()
 	if popped.frame.sid != 1 {
 		t.Fatal("Incorrect popped item")
 	}
 
-	if h.Len() != 0 {
+	if len(h) != 0 {
 		t.Fatal("Heap len should be 0")
 	}
 	if popped.frame.data == nil || len(popped.frame.data) != len(req.frame.data) {
@@ -346,7 +375,10 @@ func TestShaperHeap_MemoryLeak(t *testing.T) {
 	if popped.frame.data[0] != req.frame.data[0] {
 		t.Fatal("popped request payload unexpectedly changed")
 	}
-	if backing[0].frame.data != nil || backing[0].frame.sid != 0 {
+	if popped.result != req.result {
+		t.Fatal("popped request lost its result channel")
+	}
+	if backing[0].frame.data != nil || backing[0].result != nil {
 		t.Fatal("heap retained a reference to the popped request")
 	}
 }
@@ -361,5 +393,39 @@ func TestShaperIsEmpty(t *testing.T) {
 	})
 	if sq.IsEmpty() {
 		t.Fatal("ShaperQueue should not be empty")
+	}
+}
+
+func BenchmarkShaperQueue(b *testing.B) {
+	for _, workload := range []struct {
+		name              string
+		streams           int
+		requestsPerStream int
+	}{
+		{name: "SingleFrame", streams: 1, requestsPerStream: 1},
+		{name: "Backlogged", streams: 8, requestsPerStream: 8},
+	} {
+		b.Run(workload.name, func(b *testing.B) {
+			sq := NewShaperQueue()
+			payload := make([]byte, DefaultConfig().MaxFrameSize)
+			frames := workload.streams * workload.requestsPerStream
+			b.ReportAllocs()
+			for b.Loop() {
+				for stream := range workload.streams {
+					for seq := range workload.requestsPerStream {
+						sq.Push(writeRequest{
+							class: CLSDATA,
+							frame: Frame{sid: uint32(1024 + stream), data: payload},
+							seq:   uint32(seq),
+						})
+					}
+				}
+				for range frames {
+					if _, ok := sq.Pop(); !ok {
+						b.Fatal("queue drained early")
+					}
+				}
+			}
+		})
 	}
 }
