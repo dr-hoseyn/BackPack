@@ -1,0 +1,81 @@
+name: WSSMux synchronous writer experiment
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wssmux-sync-writer.yml'
+      - 'tools/wssmuxwriter/**'
+      - 'third_party/websocket/**'
+      - 'internal/utils/network/ws_stream.go'
+      - 'go.mod'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  correctness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Frame parity, short writes and active cancellation
+        run: |
+          mkdir -p "$RUNNER_TEMP/writer-tests"
+          go test -race -v -count=1 -timeout=3m github.com/gorilla/websocket | tee "$RUNNER_TEMP/writer-tests/gorilla-race.log"
+      - name: WSSMux network, relay and end-to-end race tests
+        run: |
+          go test -race -v -count=1 -timeout=6m ./internal/utils/network ./internal/utils/handlers \
+            ./internal/client/transport ./internal/server/transport ./internal/e2e \
+            -run '^(TestWSS|TestWSMux|TestWebSocket|TestMuxUpgrade|TestMuxSessionFailure)' \
+            | tee "$RUNNER_TEMP/writer-tests/backpack-race.log"
+      - name: Escape diagnostics, disassembly and allocation microbenchmarks
+        run: |
+          evidence="$RUNNER_TEMP/writer-tests"
+          go build -gcflags='github.com/gorilla/websocket=-m=2' github.com/gorilla/websocket 2> "$evidence/escape.log"
+          grep 'moved to heap: mw' "$evidence/escape.log"
+          if grep 'binary_buffers.go:.*moved to heap: w' "$evidence/escape.log"; then exit 1; fi
+          go test -c -o "$RUNNER_TEMP/writer.test" github.com/gorilla/websocket
+          go tool objdump -s 'github.com/gorilla/websocket\.\(\*Conn\)\.(NextWriter|WriteUncompressedBinaryBuffers)$' \
+            "$RUNNER_TEMP/writer.test" > "$evidence/disassembly.txt"
+          go test -run '^$' -bench '^BenchmarkWriteUncompressedBinaryBuffers$' -benchmem -count=5 \
+            github.com/gorilla/websocket | tee "$evidence/microbenchmark.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-writer-tests
+          path: ${{ runner.temp }}/writer-tests/
+
+  paired-profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install Linux trace tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq strace tcpdump
+      - name: Alternate ten clean pairs per workload
+        run: |
+          bash tools/wssmuxwriter/run.sh "$RUNNER_TEMP/wssmux-writer"
+          cat "$RUNNER_TEMP/wssmux-writer/comparison.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-writer-profile
+          path: ${{ runner.temp }}/wssmux-writer/
