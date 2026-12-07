@@ -208,9 +208,9 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 	if mux {
 		defer buffer.mux.disarmIdleRead()
 		// The WSSMux budget marks this relay. Batch only toward a TCP
-		// socket, where writeAll can issue a single write for the buffer.
+		// write path that does not change delivery based on write size.
 		if buffer.frameSize == 0 && buffer.writeLimit == 0 {
-			if _, tcp := relayConn(to).(*net.TCPConn); tcp {
+			if _, tcp := relayEndpoint(to, true).(*net.TCPConn); tcp {
 				bulkReader, _ = from.(interface{ ReadCoalesced([]byte) (int, error) })
 			}
 		}
@@ -355,6 +355,10 @@ func spliceTransfer(from net.Conn, to net.Conn, logger *logrus.Logger, usage *tr
 // Unwrapping here only identifies capabilities; copies still use the original
 // connections so pacing and usage accounting stay on the data path.
 func relayConn(c net.Conn) net.Conn {
+	return relayEndpoint(c, false)
+}
+
+func relayEndpoint(c net.Conn, forWriteBatch bool) net.Conn {
 	for range 8 {
 		raw, counted := metrics.Uncount(c)
 		if counted {
@@ -362,6 +366,11 @@ func relayConn(c net.Conn) net.Conn {
 			continue
 		}
 		if wrapper, ok := c.(interface{ UnderlyingConn() net.Conn }); ok {
+			if _, preservesBatching := c.(interface{ PreservesWriteBatching() }); forWriteBatch && !preservesBatching {
+				// For example, a bandwidth limiter reserves credit for the
+				// entire Write before forwarding its first byte.
+				return c
+			}
 			c = wrapper.UnderlyingConn()
 			continue
 		}

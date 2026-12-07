@@ -209,6 +209,8 @@ type relayWriteProbe struct {
 
 func (c relayWriteProbe) UnderlyingConn() net.Conn { return c.Conn }
 
+func (c relayWriteProbe) PreservesWriteBatching() {}
+
 func (c relayWriteProbe) Write(p []byte) (int, error) {
 	c.writes <- len(p)
 	return c.Conn.Write(p)
@@ -263,6 +265,60 @@ func TestWSMuxRelayCoalescesReadyDataBeforeFIN(t *testing.T) {
 	}
 }
 
+// A bandwidth wrapper can forward one frame while waiting for credit for
+// another. Its underlying TCP socket is still usable for directional EOF.
+type pacedRelayWriteProbe struct {
+	net.Conn
+	credit <-chan struct{}
+}
+
+func (c pacedRelayWriteProbe) UnderlyingConn() net.Conn { return c.Conn }
+
+func (c pacedRelayWriteProbe) Write(p []byte) (int, error) {
+	if len(p) > relayBufferSize/2 {
+		<-c.credit
+	}
+	return c.Conn.Write(p)
+}
+
+func TestWSMuxRelayDoesNotBatchWritesThroughPacingWrapper(t *testing.T) {
+	send, receive := muxRelaySource(t, 2)
+	destination, peer := muxTCPDestination(t)
+	payload := bytes.Repeat([]byte("abcd"), relayBufferSize/4)
+	if _, err := send.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := send.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	credit := make(chan struct{})
+	writes := make(chan int, 2)
+	done := make(chan error, 1)
+	buffer := newMuxRelayCopyBuffer(NewMuxRelayBufferBudget(2))
+	buffer.replaceMuxBuffer(relayBufferSize, true)
+	paced := pacedRelayWriteProbe{destination, credit}
+	go func() {
+		defer buffer.release()
+		_, err := copyBuffered(metrics.CountedConn(receive), relayWriteProbe{paced, writes}, &buffer, quietLogger(), nil, 0, false)
+		done <- err
+	}()
+	defer func() {
+		close(credit)
+		destination.Close()
+		<-done
+	}()
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("paced relay did not deliver the two individual writes: %v", err)
+	}
+	if first, second := <-writes, <-writes; first != len(payload)/2 || second != len(payload)/2 {
+		t.Fatalf("paced writes = %d, %d; want two %d-byte writes", first, second, len(payload)/2)
+	}
+}
+
 type blockedRelayWrite struct {
 	net.Conn
 	started chan int
@@ -270,6 +326,8 @@ type blockedRelayWrite struct {
 }
 
 func (c blockedRelayWrite) UnderlyingConn() net.Conn { return c.Conn }
+
+func (c blockedRelayWrite) PreservesWriteBatching() {}
 
 func (c blockedRelayWrite) Write(p []byte) (int, error) {
 	c.started <- len(p)
