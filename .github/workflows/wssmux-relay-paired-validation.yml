@@ -29,7 +29,7 @@ jobs:
           go version
           uname -a
           fixture="$PWD/tools/relay-validation/wssmux_fixture.go.txt"
-          candidate=d557b2b9ce28be96e8fce4e2836e4a49f7ea28c8
+          candidate=4c3cf4e3a242d8a5a7f58b6610608c66b38e6e36
           baseline=2e22b041c895f1663eaf1e758871699190654051
           results="$RUNNER_TEMP/wssmux-relay"
           mkdir -p "$results"
@@ -43,7 +43,7 @@ jobs:
             (cd "$tree" && go test -c -o "$RUNNER_TEMP/io-$label.test" ./internal/e2e)
           done
           for mode in clean trace; do
-            for traffic in bulk mixed; do
+            for traffic in mixed bulk; do
               samples="1 2 3 4 5"
               if [[ "$mode" == trace ]]; then samples=1; fi
               for sample in $samples; do
@@ -86,4 +86,5 @@ jobs:
       - name: Race-test forwarding, FIN, carrier loss and mixed connections
         run: |
           go test -race ./internal/e2e -run '^(TestWSMuxNegotiatedVersionsCarryRealTraffic|TestWSMuxHalfCloseTimeoutClosesIdleForward|TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic|TestWSSMuxSteersFreshTrafficAwayFromAnOpenBulkStream)$' -count=2 -v -timeout=5m
-          go test -race ./internal/e2e -run '^TestTransportConcurrentConnections$/^wssmux$' -count=5 -v -timeout=3m
+          cp tools/relay-validation/wssmux_fixture.go.txt internal/e2e/local_wssmux_io_bench_test.go
+          go test -race ./internal/e2e -run '^TestWSSMuxRelayDistinctStreams$' -count=5 -v -timeout=3m

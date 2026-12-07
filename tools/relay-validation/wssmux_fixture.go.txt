@@ -489,3 +489,17 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 	}
 	fmt.Printf("WSSMUX_IO %s\n", data)
 }
+
+func TestWSSMuxRelayDistinctStreams(t *testing.T) {
+    backend := startEchoBackend(t)
+    tunnel := startTunnel(t, "wssmux", backend, tunnelOptions{})
+    var workers sync.WaitGroup
+    for range 8 {
+        workers.Go(func() {
+            if err := tunnel.roundTrip(randomPayload(t, 512<<10)); err != nil {
+                t.Error(err)
+            }
+        })
+    }
+    workers.Wait()
+}
