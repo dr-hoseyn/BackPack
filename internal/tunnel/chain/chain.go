@@ -36,8 +36,8 @@ import (
 )
 
 // Attempt is what a caller hands back when the chain asks it to start a
-// candidate. Settled reports whether the tunnel's control channel is up; the
-// chain polls it and never blocks on it.
+// candidate. Settled reports whether the transport is ready; the chain polls
+// it and never blocks on it.
 type Attempt struct {
 	Settled func() bool
 	// WaitStopped joins the candidate after its context is cancelled. A

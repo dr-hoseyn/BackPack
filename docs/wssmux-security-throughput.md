@@ -34,8 +34,9 @@ old server, and restarting the client cannot erase an authentication requirement
 `simple_auth = true` is for a trusted TLS terminator. The client now verifies
 the certificate and hostname **before** sending the bearer token. Public CA
 certificates need no additional configuration. For a private CA/self-signed
-origin, set `wss_ca_file` on the client to its trusted PEM CA/certificate. Roots
-are loaded once per transport configuration; reload the client to apply changes.
+origin, set `wss_ca_file` on the client to its trusted PEM CA/certificate. A
+missing or unreadable bundle can be loaded on a subsequent connection attempt.
+After a successful load, reload the client to pick up changes to the trust bundle.
 `wss_server_name` selects the TLS name, SNI and HTTP Host when dialing an address literal, but
 prefer a domain in `remote_addr` and an optional `edge_ip` override so Host and
 SNI naturally name the same origin. CA paths are local to the client and must
@@ -171,10 +172,11 @@ Throughput profile warms 64 sessions, so a server ceiling of 64 leaves no
 headroom. `mux_con` still controls the stream limit on each carrier.
 
 WSSMux can override the TCP edge address and TLS/HTTP name separately for
-each configured endpoint. Use the exact normalized hostname/IP and port
-from `remote_addr` or `fallback_addrs`. An omitted field inherits the client
-setting. The override applies to control, data and authenticated health
-probes.
+each configured endpoint. Use the hostname or IP and port from `remote_addr`
+or `fallback_addrs`. Hostname case, surrounding whitespace and equivalent IP
+spellings are normalized when matching an override. Conflicting entries for
+the same endpoint are rejected. An omitted field inherits the client setting.
+The override applies to control, data and authenticated health probes.
 
 ```toml
 [client.wssmux_routes."backup.example.net:443"]
@@ -326,7 +328,9 @@ With a peer that does not acknowledge this behavior, retirement follows the
 previous whole-tunnel activity rule.
 
 Health distinguishes the authenticated control channel from data carrier
-availability and shows recent data-route results. The metrics JSON includes
+availability and shows recent data-route results. When WSSMux is active,
+Health uses the engine's pool counters even if WSSMux is a fallback transport
+or the control channel uses a backup port. The metrics JSON includes
 `wsmux_data` on the client and `wsmux_admission` on the server. The latter
 counts queue timeouts and successful retries of slow opens. An idle carrier
 count describes carriers without an open stream. It can differ from the number
@@ -344,10 +348,13 @@ pressure buckets of at most 10 ms so moderate queue delay can steer new
 streams away from busy carriers on a high-RTT path.
 The scheduler also applies a bounded penalty for recent bulk in either
 direction, since the local kernel can only report its own send queue.
+Each direction can reach the bulk threshold across multiple small frames
+within 100 ms.
 With otherwise equal scores, it prefers lower send pressure, then less
 recent bulk activity and fewer active bulk streams. A relay counts as one
-bulk stream after carrying 256 KiB in either direction. The count expires
-one second after the last such block or when the relay ends.
+bulk stream after carrying 256 KiB within a one-second sample in either
+direction. The count expires one second after the last qualifying sample
+or when the relay ends.
 A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP

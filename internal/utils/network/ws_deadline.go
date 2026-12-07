@@ -2,6 +2,7 @@ package network
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -113,7 +114,10 @@ func (c *streamDeadlineConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-type wsStreamResponse struct{ http.ResponseWriter }
+type wsStreamResponse struct {
+	http.ResponseWriter
+	onHijack func(net.Conn)
+}
 
 func (w wsStreamResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w wsStreamResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -121,8 +125,31 @@ func (w wsStreamResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &streamDeadlineConn{Conn: c}, rw, nil
+	conn := &streamDeadlineConn{Conn: c}
+	if w.onHijack != nil {
+		w.onHijack(conn)
+	}
+	return conn, rw, nil
 }
 
 // WSMuxResponse preserves net.Conn deadline semantics after the upgrade.
-func WSMuxResponse(w http.ResponseWriter) http.ResponseWriter { return wsStreamResponse{w} }
+func WSMuxResponse(w http.ResponseWriter) http.ResponseWriter {
+	return wsStreamResponse{ResponseWriter: w}
+}
+
+// WSMuxResponseUntil also closes the hijacked socket if owner ends before
+// the caller detaches it. This covers writes made inside WebSocket Upgrade.
+func WSMuxResponseUntil(w http.ResponseWriter, owner context.Context) (http.ResponseWriter, func()) {
+	var stop func() bool
+	response := wsStreamResponse{
+		ResponseWriter: w,
+		onHijack: func(conn net.Conn) {
+			stop = context.AfterFunc(owner, func() { conn.Close() })
+		},
+	}
+	return response, func() {
+		if stop != nil {
+			stop()
+		}
+	}
+}

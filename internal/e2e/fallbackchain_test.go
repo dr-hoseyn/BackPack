@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/metrics"
 )
 
 // The transport fallback chain, end to end.
@@ -162,5 +163,34 @@ func TestServerFallsBackAfterCandidateSetupFails(t *testing.T) {
 	}
 	if err := tun.roundTrip(randomPayload(t, 64*1024)); err != nil {
 		t.Fatalf("data did not survive after failed TLS setup: %v", err)
+	}
+}
+
+func TestWSSMuxFallbackRequiresADataCarrier(t *testing.T) {
+	backend := startEchoBackend(t)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	const token = "wssmux-fallback-data-test-token"
+	srv := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+	cli := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
+	srv.FallbackTransports, cli.FallbackTransports = []config.TransportType{config.TCP}, []config.TransportType{config.TCP}
+	srv.FallbackDwell, cli.FallbackDwell = 10, 10
+	srv.Heartbeat = 1
+	// Version negotiation is on the data upgrade. The control channel can
+	// authenticate even though the explicitly configured versions disagree.
+	srv.MuxVersion, cli.MuxVersion = 1, 2
+	metrics.ClearPeer()
+	t.Cleanup(metrics.ClearPeer)
+	tun := runPair(t, srv, cli, entryPort, tunnelPort)
+	if err := waitFor(4*time.Second, func() bool {
+		connected := metrics.SnapshotConnected()
+		return connected != nil && *connected
+	}); err != nil {
+		t.Fatalf("WSSMux did not establish control during its attempt: %v", err)
+	}
+	if err := tun.waitReady(28 * time.Second); err != nil {
+		t.Fatalf("the chain never carried data after WSSMux rejected the data upgrades: %v", err)
+	}
+	if err := tun.roundTrip(randomPayload(t, 64*1024)); err != nil {
+		t.Fatalf("large payload failed on the fallback: %v", err)
 	}
 }
