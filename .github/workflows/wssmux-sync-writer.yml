@@ -73,8 +73,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq strace tcpdump
       - name: Measure clean pairs and sustained mixed traffic
+        env:
+          BASELINE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          bash tools/wssmuxwriter/run.sh "$RUNNER_TEMP/wssmux-writer"
+          bash tools/wssmuxwriter/run.sh "$RUNNER_TEMP/wssmux-writer" "$BASELINE_SHA"
           cat "$RUNNER_TEMP/wssmux-writer/comparison.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
