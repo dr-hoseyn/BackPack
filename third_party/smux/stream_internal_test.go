@@ -616,6 +616,20 @@ func TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN(t *testing.T) {
 	}
 }
 
+func TestStreamReadCoalescedLeavesShortSecondPieceQueued(t *testing.T) {
+	s := newUnitTestStream()
+	s.pushBytes(defaultAllocator.Get(32752))
+	s.pushBytes(defaultAllocator.Get(128))
+	s.fin()
+	buf := make([]byte, 64<<10)
+	if n, err := s.ReadCoalesced(buf); n != 32752 || err != nil {
+		t.Fatalf("read = %d bytes, %v; want only the first piece", n, err)
+	}
+	if n, err := s.ReadCoalesced(buf); n != 128 || err != nil {
+		t.Fatalf("read = %d bytes, %v; want the queued short piece", n, err)
+	}
+}
+
 func TestStreamReadCoalescedDoesNotWaitForAnotherBuffer(t *testing.T) {
 	s := newUnitTestStream()
 	piece := defaultAllocator.Get(32752)
