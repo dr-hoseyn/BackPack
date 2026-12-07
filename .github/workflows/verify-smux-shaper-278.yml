@@ -1,0 +1,71 @@
+name: PR 278 smux shaper verification
+
+on:
+  push:
+    branches: [codex/verify-smux-shaper-278]
+
+permissions:
+  contents: read
+
+env:
+  PARENT_SHA: da2fbb6b21e49909e4ba20425eb9399e2efdc96c
+  CANDIDATE_SHA: 5297ea39f2e5c3a50a63b5d8f75998f506080ad5
+  GOMAXPROCS: '4'
+
+jobs:
+  bench:
+    name: Paired benchmarks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compile matching fixtures and alternate between revisions
+        shell: pwsh
+        run: ./.github/shaper-review/benchmark.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shaper-bench-${{ runner.os }}
+          path: ${{ runner.temp }}/shaper-bench/raw.txt
+
+  correctness:
+    name: Correctness (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [smux, wssmux, netem]
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run and record suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/shaper-tests"
+          bash -x .github/shaper-review/correctness.sh "$SUITE" 2>&1 | tee "$RUNNER_TEMP/shaper-tests/$SUITE.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shaper-correctness-${{ matrix.suite }}
+          path: ${{ runner.temp }}/shaper-tests
