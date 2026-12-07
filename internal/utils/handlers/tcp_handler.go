@@ -204,8 +204,16 @@ func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Log
 // outstanding use of the buffer.
 func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) (reusable bool, readErr error) {
 	mux := buffer.mux.budget != nil
+	var bulkReader interface{ ReadCoalesced([]byte) (int, error) }
 	if mux {
 		defer buffer.mux.disarmIdleRead()
+		// The WSSMux budget marks this relay. Batch only toward a TCP
+		// socket, where writeAll can issue a single write for the buffer.
+		if buffer.frameSize == 0 && buffer.writeLimit == 0 {
+			if _, tcp := relayConn(to).(*net.TCPConn); tcp {
+				bulkReader, _ = from.(interface{ ReadCoalesced([]byte) (int, error) })
+			}
+		}
 	}
 	for {
 		buf := *buffer.p
@@ -215,7 +223,13 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		if mux && buffer.mux.idleSource != nil && len(*buffer.p) > quietMuxRelayBufferSize {
 			buffer.mux.armIdleRead(buffer.mux.lastWrite)
 		}
-		r, err := from.Read(buf)
+		var r int
+		var err error
+		if bulkReader != nil && len(buf) == relayBufferSize {
+			r, err = bulkReader.ReadCoalesced(buf)
+		} else {
+			r, err = from.Read(buf)
+		}
 		if mux && buffer.mux.idleRead(r, err) {
 			buffer.replaceMuxBuffer(quietMuxRelayBufferSize, !muxRelayMemoryPressure(time.Now()))
 			continue

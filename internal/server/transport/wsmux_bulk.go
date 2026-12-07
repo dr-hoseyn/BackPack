@@ -37,6 +37,15 @@ func (s *wssMuxBulkStream) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func (s *wssMuxBulkStream) ReadCoalesced(p []byte) (int, error) {
+	if reader, ok := s.Conn.(interface{ ReadCoalesced([]byte) (int, error) }); ok {
+		n, err := reader.ReadCoalesced(p)
+		s.observe(&s.readSample, n)
+		return n, err
+	}
+	return s.Read(p)
+}
+
 func (s *wssMuxBulkStream) Write(p []byte) (int, error) {
 	n, err := s.Conn.Write(p)
 	s.observe(&s.writeSample, n)

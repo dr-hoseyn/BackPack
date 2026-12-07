@@ -202,6 +202,119 @@ func TestMuxReceiveWindowCreditDoesNotWaitForBlockedTCP(t *testing.T) {
 	}
 }
 
+type relayWriteProbe struct {
+	net.Conn
+	writes chan int
+}
+
+func (c relayWriteProbe) UnderlyingConn() net.Conn { return c.Conn }
+
+func (c relayWriteProbe) Write(p []byte) (int, error) {
+	c.writes <- len(p)
+	return c.Conn.Write(p)
+}
+
+func TestWSMuxRelayCoalescesReadyDataBeforeFIN(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			send, receive := muxRelaySource(t, version)
+			destination, peer := muxTCPDestination(t)
+			writes := make(chan int, 8)
+			payload := bytes.Repeat([]byte("abcd"), (3*32768)/4)
+			if _, err := send.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			// Receiving FIN requires the wire reader to have queued all
+			// preceding data before the relay starts.
+			if err := send.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			budget := NewMuxRelayBufferBudget(version)
+			buffer := newMuxRelayCopyBuffer(budget)
+			buffer.replaceMuxBuffer(relayBufferSize, true)
+
+			inBefore, outBefore := metrics.Traffic()
+			done := make(chan error, 1)
+			go func() {
+				defer buffer.release()
+				_, err := copyBuffered(metrics.CountedConn(receive), relayWriteProbe{destination, writes}, &buffer, quietLogger(), nil, 0, false)
+				destination.(*net.TCPConn).CloseWrite()
+				done <- err
+			}()
+			peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+			got, err := io.ReadAll(peer)
+			if err != nil || !bytes.Equal(payload, got) {
+				t.Fatalf("got %d/%d payload bytes: %v", len(got), len(payload), err)
+			}
+			if err := <-done; err != io.EOF {
+				t.Fatalf("relay ended with %v; want EOF", err)
+			}
+			if n := len(writes); n != 2 {
+				t.Fatalf("relay issued %d writes; want two", n)
+			}
+			if first, last := <-writes, <-writes; first != 65536 || last != 32768 {
+				t.Fatalf("write sizes = %d, %d; want 65536, 32768", first, last)
+			}
+			inAfter, outAfter := metrics.Traffic()
+			if inAfter-inBefore != uint64(len(payload)) || outAfter != outBefore {
+				t.Fatalf("unexpected accounting: in=%d out=%d", inAfter-inBefore, outAfter-outBefore)
+			}
+		})
+	}
+}
+
+type blockedRelayWrite struct {
+	net.Conn
+	started chan int
+	failed  <-chan struct{}
+}
+
+func (c blockedRelayWrite) UnderlyingConn() net.Conn { return c.Conn }
+
+func (c blockedRelayWrite) Write(p []byte) (int, error) {
+	c.started <- len(p)
+	<-c.failed
+	return 0, net.ErrClosed
+}
+
+func TestWSMuxRelayCoalescedReadReturnsCreditBeforeBlockedWrite(t *testing.T) {
+	send, receive := muxRelaySource(t, 2)
+	destination, _ := muxTCPDestination(t)
+	// The attempted third frame ensures the receiver has queued the first two.
+	if _, err := send.Write(make([]byte, 3*32768)); err != nil {
+		t.Fatal(err)
+	}
+	buffer := newMuxRelayCopyBuffer(NewMuxRelayBufferBudget(2))
+	buffer.replaceMuxBuffer(relayBufferSize, true)
+	started := make(chan int, 1)
+	failed := make(chan struct{})
+	done := make(chan bool, 1)
+	go func() {
+		defer buffer.release()
+		reusable, _ := copyBuffered(metrics.CountedConn(receive), blockedRelayWrite{destination, started, failed}, &buffer, quietLogger(), nil, 0, false)
+		done <- reusable
+	}()
+	defer func() {
+		close(failed)
+		send.Close()
+		if <-done {
+			t.Error("failed destination write returned success")
+		}
+	}()
+	select {
+	case n := <-started:
+		if n != relayBufferSize {
+			t.Fatalf("first blocked write = %d bytes; want %d", n, relayBufferSize)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not reach the blocked write")
+	}
+	send.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := send.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatalf("sender could not use the advertised window while the destination was blocked: %v", err)
+	}
+}
+
 func BenchmarkMuxToTCPRelay(b *testing.B) {
 	for _, version := range []int{1, 2} {
 		b.Run(fmt.Sprint(version), func(b *testing.B) {

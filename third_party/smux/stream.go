@@ -194,6 +194,18 @@ func (r *bufferRing) consumeFront(b []byte) (n int, recycled *[]byte) {
 	return n, recycled
 }
 
+// consumeRead copies the first piece and, for a bulk reader with room,
+// one more whole, already queued piece. The caller holds bufferLock.
+func (r *bufferRing) consumeRead(b []byte, coalesce bool) (n int, first, second *[]byte) {
+	n, first = r.consumeFront(b)
+	if coalesce && n > 0 && n >= len(b)/4 && r.size > 0 && len(r.bufs[r.head]) <= len(b)-n {
+		var more int
+		more, second = r.consumeFront(b[n:])
+		n += more
+	}
+	return
+}
+
 // newStream initializes the internal state for a stream.
 func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s := new(stream)
@@ -228,10 +240,21 @@ func (s *stream) ID() uint32 {
 }
 
 // Read reads data from the stream into b.
-func (s *stream) Read(b []byte) (n int, err error) {
+func (s *stream) Read(b []byte) (int, error) {
+	return s.read(b, false)
+}
+
+// ReadCoalesced reads like Read and can also consume the next queued buffer
+// if it fits after a bulk-sized first read. It never waits for a second
+// buffer, and receive credit is returned before the caller can block writing.
+func (s *stream) ReadCoalesced(b []byte) (int, error) {
+	return s.read(b, true)
+}
+
+func (s *stream) read(b []byte, coalesce bool) (n int, err error) {
 	if s.sess.config.Version == 2 {
 		for {
-			n, err = s.tryReadV2(b)
+			n, err = s.tryReadV2(b, coalesce)
 			if err != ErrWouldBlock {
 				return n, err
 			}
@@ -245,7 +268,7 @@ func (s *stream) Read(b []byte) (n int, err error) {
 	}
 
 	for {
-		n, err = s.tryReadV1(b)
+		n, err = s.tryReadV1(b, coalesce)
 		if err != ErrWouldBlock {
 			return n, err
 		}
@@ -260,19 +283,22 @@ func (s *stream) Read(b []byte) (n int, err error) {
 
 // tryReadV1 reads buffered data without blocking, using protocol version 1
 // behavior.
-func (s *stream) tryReadV1(b []byte) (n int, err error) {
+func (s *stream) tryReadV1(b []byte, coalesce bool) (n int, err error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
 
 	// Protect the ring while copying the next available data into b.
-	var recycled *[]byte
+	var first, second *[]byte
 	s.bufferLock.Lock()
-	n, recycled = s.bufferRing.consumeFront(b)
+	n, first, second = s.bufferRing.consumeRead(b, coalesce)
 	s.bufferLock.Unlock()
 
-	if recycled != nil {
-		defaultAllocator.Put(recycled)
+	if first != nil {
+		defaultAllocator.Put(first)
+	}
+	if second != nil {
+		defaultAllocator.Put(second)
 	}
 
 	// Return shared receive capacity so recvLoop can accept more data.
@@ -297,15 +323,15 @@ func (s *stream) tryReadV1(b []byte) (n int, err error) {
 }
 
 // tryReadV2 is the non-blocking version of Read for version 2 streams.
-func (s *stream) tryReadV2(b []byte) (n int, err error) {
+func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
 
 	var notifyConsumed uint32
-	var recycled *[]byte
+	var first, second *[]byte
 	s.bufferLock.Lock()
-	n, recycled = s.bufferRing.consumeFront(b)
+	n, first, second = s.bufferRing.consumeRead(b, coalesce)
 
 	// Track consumed bytes and send periodic window updates. Updating after
 	// roughly half the window is consumed helps prevent a continuous reader
@@ -322,8 +348,11 @@ func (s *stream) tryReadV2(b []byte) (n int, err error) {
 	}
 	s.bufferLock.Unlock()
 
-	if recycled != nil {
-		defaultAllocator.Put(recycled)
+	if first != nil {
+		defaultAllocator.Put(first)
+	}
+	if second != nil {
+		defaultAllocator.Put(second)
 	}
 
 	if n > 0 {
