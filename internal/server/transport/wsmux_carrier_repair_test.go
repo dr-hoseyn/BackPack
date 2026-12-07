@@ -25,7 +25,7 @@ func TestWSSMuxBlockedCarrierRepairLeavesTimeForQueuedDemand(t *testing.T) {
 		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
 		g := server.newGen(ctx)
 
-		startControl := func(repairs <-chan struct{}) (net.Conn, <-chan struct{}) {
+		startControl := func(repairs <-chan int64) (net.Conn, <-chan struct{}) {
 			peer, wire := net.Pipe()
 			t.Cleanup(func() { peer.Close() })
 			loop := server.control(g, ctx, func() {})
@@ -36,8 +36,8 @@ func TestWSSMuxBlockedCarrierRepairLeavesTimeForQueuedDemand(t *testing.T) {
 			return peer, done
 		}
 
-		repairs := make(chan struct{}, 1)
-		repairs <- struct{}{}
+		repairs := make(chan int64, 1)
+		repairs <- nowMillis() + pairingTimeout.Milliseconds()
 		_, blocked := startControl(repairs)
 		synctest.Wait()
 		if len(repairs) != 0 {
@@ -68,13 +68,60 @@ func TestWSSMuxBlockedCarrierRepairLeavesTimeForQueuedDemand(t *testing.T) {
 	})
 }
 
+func TestWSSMuxCarrierRepairKeepsTheWaitingUsersOriginalDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1}, silentLogger())
+		g := s.newGen(ctx)
+		repairs := make(chan int64, 1)
+		if !g.seat.sit(ctx, func() {}, func() { g.carrierRepairs = repairs }, func(context.Context, func()) {}) {
+			t.Fatal("could not install a control owner")
+		}
+		if !g.localChannel.push(LocalTCPConn{timeCreated: nowMillis()}, nil) {
+			t.Fatal("could not queue a waiting user")
+		}
+		time.Sleep(pairingTimeout / 2)
+		s.countGeneration(ctx, &s.sessionCounter, 1)
+		s.session(g, g.seat.client()).failed(nil, io.ErrClosedPipe)
+		if len(repairs) != 1 {
+			t.Fatal("carrier loss did not request a replacement")
+		}
+		time.Sleep(pairingTimeout / 4)
+
+		peer, wire := net.Pipe()
+		loop := s.control(g, ctx, func() {})
+		loop.link = controlwire.Net(wire)
+		loop.carrierRepairs = repairs
+		done := make(chan struct{})
+		go func() { defer close(done); loop.run() }()
+		defer func() { cancel(); peer.Close(); <-done }()
+		synctest.Wait()
+		if len(repairs) != 0 {
+			t.Fatal("control loop did not take the carrier repair")
+		}
+		select {
+		case <-done:
+			t.Fatal("carrier repair ended before the user's deadline")
+		default:
+		}
+		time.Sleep(pairingTimeout/4 + time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("carrier repair still held the writer past the user's original deadline")
+		}
+	})
+}
+
 func TestWSSMuxRepairsAnAdmittedCarrierThatClosesBeforeItsWorkerStarts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	server := listenerRecoveryServer(t, config.WSSMUX, "127.0.0.1:0", ctx)
 	server.config.MaxSessions = 1
 	g := server.newGen(server.run.context())
-	repairs := make(chan struct{}, 1)
+	repairs := make(chan int64, 1)
 	if !g.seat.sit(g.ctx, func() {}, func() { g.carrierRepairs = repairs }, func(context.Context, func()) {}) {
 		t.Fatal("could not install the control owner")
 	}

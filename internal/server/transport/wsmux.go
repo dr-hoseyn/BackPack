@@ -49,7 +49,7 @@ type wsMuxGen struct {
 	seat    clientSeat
 	serving sync.Once
 	// carrierRepairs belongs to the current WSSMux seat. Access it under the seat lock.
-	carrierRepairs chan struct{}
+	carrierRepairs chan int64
 	// replayDemand marks a vacated seat without a carrier to replay user
 	// demand after cleanup. Access it under the seat lock.
 	replayDemand bool
@@ -270,13 +270,13 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
-	var carrierRepairs chan struct{}
+	var carrierRepairs chan int64
 	var replayDemand bool
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
 			if s.config.Mode == config.WSSMUX {
-				carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
+				carrierRepairs = make(chan int64, max(1, s.config.ChannelSize))
 			}
 			replayDemand, g.replayDemand = g.replayDemand, false
 			g.carrierRepairs = carrierRepairs
@@ -765,6 +765,7 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
 	requests := g.reqNewConnChan
+	var carrierRepairs chan<- int64
 	var retryAfterOwnerLoss func(<-chan struct{})
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
@@ -774,7 +775,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		requests = nil
 		if owner != g.ctx {
 			g.seat.admitFor(g.ctx, owner, func(context.Context) bool {
-				requests = g.carrierRepairs
+				carrierRepairs = g.carrierRepairs
 				return true
 			})
 		}
@@ -797,6 +798,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		count: func(counter *int32, delta int32) {
 			s.countGeneration(g.ctx, counter, delta)
 		},
+		carrierRepairs:      carrierRepairs,
 		retryAfterOwnerLoss: retryAfterOwnerLoss,
 	}
 	if s.config.Mode == config.WSSMUX {

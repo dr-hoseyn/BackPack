@@ -49,8 +49,9 @@ type controlLoop struct {
 	farewellFlush time.Duration
 	// bye, when set, is said on every way out; see farewell.
 	bye *farewell
-	// carrierRepairs receives requests from this control peer's WSSMux carriers.
-	carrierRepairs <-chan struct{}
+	// carrierRepairs receives deadlines in Unix milliseconds from this
+	// control peer's WSSMux carriers.
+	carrierRepairs <-chan int64
 	// deferCapacity reports a full physical pool. A nonzero deadline also
 	// queues a request that has not been taken from the timed queue.
 	deferCapacity func(deadline int64) bool
@@ -104,10 +105,9 @@ func (c controlLoop) run() {
 	timedReady := c.timedRequests.wakeups()
 	for {
 		select {
-		case <-c.carrierRepairs:
-			// A stalled repair write holds the writer for ordinary user demand too.
-			deadline := nowMillis() + pairingTimeout.Milliseconds()
-			if c.ctx.Err() == nil && !deferCapacity(deadline) && !c.requestConnectionBefore(deadline) {
+		case deadline := <-c.carrierRepairs:
+			if c.ctx.Err() == nil && nowMillis() < deadline &&
+				!deferCapacity(deadline) && !c.requestConnectionBefore(deadline) {
 				return
 			}
 

@@ -40,7 +40,7 @@ func TestWSSMuxIdleCarrierReleaseRechecksQueuedDemand(t *testing.T) {
 				defer cancel()
 				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 2}, silentLogger())
 				g := s.newGen(ctx)
-				repairs := make(chan struct{}, 1)
+				repairs := make(chan int64, 1)
 				if !g.seat.sit(ctx, func() {}, func() { g.carrierRepairs = repairs }, func(context.Context, func()) {}) {
 					t.Fatal("could not install the control owner")
 				}
@@ -129,8 +129,8 @@ func TestWSSMuxControlWaitsForPhysicalAdmissionHeadroom(t *testing.T) {
 				case tt.initial:
 					loop.initialCapacityDeadline = deadline
 				case tt.repair:
-					repairs := make(chan struct{}, 1)
-					repairs <- struct{}{}
+					repairs := make(chan int64, 1)
+					repairs <- deadline
 					loop.carrierRepairs = repairs
 				default:
 					g.capacityRequests.offer(deadline)
