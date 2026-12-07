@@ -204,8 +204,16 @@ func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Log
 // outstanding use of the buffer.
 func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) (reusable bool, readErr error) {
 	mux := buffer.mux.budget != nil
+	var bulkReader interface{ ReadCoalesced([]byte) (int, error) }
 	if mux {
 		defer buffer.mux.disarmIdleRead()
+		// The WSSMux budget marks this relay. Batch only toward a TCP
+		// write path that does not change delivery based on write size.
+		if buffer.frameSize == 0 && buffer.writeLimit == 0 {
+			if _, tcp := relayEndpoint(to, true).(*net.TCPConn); tcp {
+				bulkReader, _ = from.(interface{ ReadCoalesced([]byte) (int, error) })
+			}
+		}
 	}
 	for {
 		buf := *buffer.p
@@ -215,7 +223,13 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		if mux && buffer.mux.idleSource != nil && len(*buffer.p) > quietMuxRelayBufferSize {
 			buffer.mux.armIdleRead(buffer.mux.lastWrite)
 		}
-		r, err := from.Read(buf)
+		var r int
+		var err error
+		if bulkReader != nil && len(buf) == relayBufferSize {
+			r, err = bulkReader.ReadCoalesced(buf)
+		} else {
+			r, err = from.Read(buf)
+		}
 		if mux && buffer.mux.idleRead(r, err) {
 			buffer.replaceMuxBuffer(quietMuxRelayBufferSize, !muxRelayMemoryPressure(time.Now()))
 			continue
@@ -341,6 +355,10 @@ func spliceTransfer(from net.Conn, to net.Conn, logger *logrus.Logger, usage *tr
 // Unwrapping here only identifies capabilities; copies still use the original
 // connections so pacing and usage accounting stay on the data path.
 func relayConn(c net.Conn) net.Conn {
+	return relayEndpoint(c, false)
+}
+
+func relayEndpoint(c net.Conn, forWriteBatch bool) net.Conn {
 	for range 8 {
 		raw, counted := metrics.Uncount(c)
 		if counted {
@@ -348,6 +366,11 @@ func relayConn(c net.Conn) net.Conn {
 			continue
 		}
 		if wrapper, ok := c.(interface{ UnderlyingConn() net.Conn }); ok {
+			if _, preservesBatching := c.(interface{ PreservesWriteBatching() }); forWriteBatch && !preservesBatching {
+				// For example, a bandwidth limiter reserves credit for the
+				// entire Write before forwarding its first byte.
+				return c
+			}
 			c = wrapper.UnderlyingConn()
 			continue
 		}

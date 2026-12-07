@@ -129,6 +129,8 @@ type muxAdmissionReply struct {
 
 func (c *muxAdmissionReply) UnderlyingConn() net.Conn { return c.Conn }
 
+func (c *muxAdmissionReply) PreservesWriteBatching() {}
+
 func (c *muxAdmissionReply) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 && !c.reported {

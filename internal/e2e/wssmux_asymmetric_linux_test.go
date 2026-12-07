@@ -77,6 +77,12 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	}
 	settled := scenario == "wan-asymmetric-steady"
 	wan := scenario == "wan-equal" || scenario == "wan-asymmetric" || settled
+	bulkEchoTimeout := wssmuxEchoTimeout
+	if scenario == "loss-high" {
+		// A 64 KiB echo on the 5%-loss carrier can need several TCP
+		// retransmissions. Allow recovery while keeping every echo verified.
+		bulkEchoTimeout = 5 * time.Second
+	}
 	stop := make(chan struct{})
 	payload := bytes.Repeat([]byte("bulk0123"), 8192)
 	var backendAddr string
@@ -187,7 +193,7 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 					return
 				default:
 				}
-				if err := wssmuxRecoveryEcho(conn, payload); err != nil {
+				if err := wssmuxEchoWithin(conn, payload, bulkEchoTimeout); err != nil {
 					result.err = err
 					return
 				}
@@ -291,7 +297,8 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	terminal := make(chan bulkResult, len(healthyBulk))
 	for _, port := range healthyBulk {
 		go func() {
-			terminal <- bulkResult{port: port, err: wssmuxRecoveryEcho(bulk[port], fmt.Appendf(nil, "bulk-final-%d", port))}
+			request := fmt.Appendf(nil, "bulk-final-%d", port)
+			terminal <- bulkResult{port: port, err: wssmuxEchoWithin(bulk[port], request, bulkEchoTimeout)}
 		}()
 	}
 	for range healthyBulk {

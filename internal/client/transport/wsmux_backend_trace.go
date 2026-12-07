@@ -60,6 +60,8 @@ type wsmuxBackendReply struct {
 
 func (c *wsmuxBackendReply) UnderlyingConn() net.Conn { return c.Conn }
 
+func (c *wsmuxBackendReply) PreservesWriteBatching() {}
+
 func (c *wsmuxBackendReply) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 && !c.reported {
