@@ -27,8 +27,8 @@ parent, allowing its sibling strace process under Linux Yama mode 1. The
 runner uses sudo for handshake capture only. It does not write Yama settings.
 [Yama documentation](https://docs.kernel.org/admin-guide/LSM/Yama.html)
 
- Both timing and I/O counts use
-application payload in both directions. Traced syscall duration is elapsed time
+Both timing and I/O counts use application payload in both directions.
+Traced syscall duration is elapsed time
 under ptrace and can include waiting. It uses a different measurement pass from
 CPU time. The trace pass uses smaller payload volumes to limit tracing cost.
 
@@ -38,3 +38,5 @@ overhead have separate buckets. TLS record and crypto details are subsets of the
 bucket. The memmove view is a cross-cutting view of the same sampled CPU.
 Allocation deltas are statistical estimates. Clean process allocation counts
 and byte volumes come from independent MemStats snapshots.
+
+[Measured results, hypotheses and validation plan](REPORT.md)
