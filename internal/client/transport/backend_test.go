@@ -540,6 +540,21 @@ func TestASessionEndsWithItsGeneration(t *testing.T) {
 
 // UDP uses stream framing on every reverse transport. Growing the receive
 // buffer must preserve empty packets, split frames and large UDP payloads.
+type datagramHeaderReads struct {
+	net.Conn
+	capacities chan int
+}
+
+func (c datagramHeaderReads) Read(p []byte) (int, error) {
+	if len(p) == 2 {
+		select {
+		case c.capacities <- cap(p):
+		default:
+		}
+	}
+	return c.Conn.Read(p)
+}
+
 func TestUDPBackendReceivesEveryFramedDatagram(t *testing.T) {
 	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -554,10 +569,12 @@ func TestUDPBackendReceivesEveryFramedDatagram(t *testing.T) {
 	user, stream := net.Pipe()
 	defer user.Close()
 	defer stream.Close()
+	headers := make(chan int, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tunnelToBackend(stream, backend, silentLogger(), time.Now(), new(atomic.Int64))
+		tunnelToBackend(datagramHeaderReads{Conn: stream, capacities: headers}, backend,
+			silentLogger(), time.Now(), new(atomic.Int64))
 	}()
 	t.Cleanup(func() {
 		stream.Close()
@@ -569,6 +586,14 @@ func TestUDPBackendReceivesEveryFramedDatagram(t *testing.T) {
 	})
 	received := make([]byte, network.MaxDatagram)
 	for _, size := range []int{0, 1, 1200, 16385, 64000, 7, 0, 1200} {
+		select {
+		case capacity := <-headers:
+			if capacity > 2048 {
+				t.Fatalf("the next UDP header read still holds a %d-byte buffer", capacity)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the relay did not start reading the next UDP datagram")
+		}
 		payload := bytes.Repeat([]byte{byte(size)}, size)
 		var frame bytes.Buffer
 		if err := network.WriteDatagram(&frame, payload); err != nil {

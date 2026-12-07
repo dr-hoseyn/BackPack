@@ -173,6 +173,9 @@ func (c *Client) Start() {
 			return chain.Attempt{}
 		}
 		at := chain.Attempt{Settled: r.Running}
+		if wsMux, ok := r.(*transport.WsMuxTransport); ok && name == string(config.WSSMUX) && !ch.Single() {
+			at.Settled = wsMux.DataReady
+		}
 		if workers, ok := r.(interface{ WaitStopped() }); ok {
 			at.WaitStopped = workers.WaitStopped
 		}
@@ -413,6 +416,8 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 			MaxSessions:      c.config.WSMuxMaxSessions,
 			AggressivePool:   c.config.AggressivePool,
 			EdgeIP:           c.config.EdgeIP,
+			SO_RCVBUF:        c.config.SO_RCVBUF,
+			SO_SNDBUF:        c.config.SO_SNDBUF,
 			MSS:              c.config.MSS,
 			Outbound:         outbound,
 		}

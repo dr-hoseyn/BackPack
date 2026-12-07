@@ -34,6 +34,9 @@ func muxUpgradeStream(conn net.Conn) net.Conn {
 	return &muxUpgradeConn{Conn: &streamDeadlineConn{Conn: conn}, reader: reader, remaining: maxWSUpgradeHeaderBytes}
 }
 
+// UnderlyingConn exposes the wrapped connection for socket inspection.
+func (c *muxUpgradeConn) UnderlyingConn() net.Conn { return c.Conn }
+
 func (c *muxUpgradeConn) setStreamWriteDeadline(t time.Time) error {
 	return c.Conn.(*streamDeadlineConn).setStreamWriteDeadline(t)
 }

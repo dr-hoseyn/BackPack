@@ -169,7 +169,7 @@ func decodeShareLinkV2(payload string) (ShareLink, error) {
 			}
 		case reflect.Int:
 			n, k := binary.Varint(b)
-			if k <= 0 {
+			if k <= 0 || f.OverflowInt(n) {
 				return out, errShareDamaged
 			}
 			f.SetInt(n)
