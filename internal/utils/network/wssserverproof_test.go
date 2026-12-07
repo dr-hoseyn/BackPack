@@ -171,7 +171,7 @@ func TestWebSocketUpgradeStopsWithItsAttempt(t *testing.T) {
 }
 
 func TestSuccessfulWebSocketOutlivesItsSetupContext(t *testing.T) {
-	for _, mode := range []config.TransportType{config.WS, config.WSS} {
+	for _, mode := range []config.TransportType{config.WS, config.WSS, config.WSSMUX} {
 		t.Run(string(mode), func(t *testing.T) {
 			up := websocket.Upgrader{}
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +185,7 @@ func TestSuccessfulWebSocketOutlivesItsSetupContext(t *testing.T) {
 					_ = conn.WriteMessage(kind, payload)
 				}
 			}))
-			if mode == config.WSS {
+			if mode == config.WSS || mode == config.WSSMUX {
 				srv.StartTLS()
 			} else {
 				srv.Start()

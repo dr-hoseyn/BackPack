@@ -2,6 +2,8 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -13,6 +15,106 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
 )
+
+func TestWSSMuxSingleControlEndpointSharesOneTimeout(t *testing.T) {
+	const token = "single-control-test-token"
+	for _, tt := range []struct {
+		name        string
+		budget      time.Duration
+		firstStalls bool
+	}{
+		{name: "stalled upgrade consumes one round", budget: 600 * time.Millisecond, firstStalls: true},
+		{name: "quick 503 leaves time for retry with a short budget", budget: 800 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			upgrader := websocket.Upgrader{}
+			peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := requests.Add(1)
+				if tt.firstStalls {
+					<-r.Context().Done()
+					return
+				}
+				if attempt == 1 {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				clientProof, err := network.WSSServerProof(r.TLS, token)
+				if err != nil || r.Header.Get("Authorization") != "Bearer "+clientProof {
+					http.Error(w, "invalid client proof", http.StatusUnauthorized)
+					return
+				}
+				proof, err := network.WSSServerAnswer(r.TLS, token)
+				if err != nil {
+					http.Error(w, "proof unavailable", http.StatusInternalServerError)
+					return
+				}
+				headers := http.Header{network.WSSServerProofHeader: []string{proof}}
+				if conn, err := upgrader.Upgrade(w, r, headers); err == nil {
+					conn.Close()
+				}
+			}))
+			defer peer.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+				Endpoints: network.NewEndpoints(peer.Listener.Addr().String()), Token: token,
+				DialTimeOut: tt.budget,
+			}, silentLogger())
+			started := time.Now()
+			conn, err := client.dialControl(ctx)
+			if conn != nil {
+				conn.Close()
+			}
+			if tt.firstStalls {
+				if !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 {
+					t.Fatalf("stalled control round returned %v after %d upgrades, want one timed-out upgrade", err, requests.Load())
+				}
+				if elapsed := time.Since(started); elapsed > tt.budget+time.Second {
+					t.Fatalf("stalled control round took %s with a %s budget", elapsed, tt.budget)
+				}
+			} else if err != nil || conn == nil || requests.Load() != 2 {
+				t.Fatalf("control did not recover from the first failure: conn=%v, err=%v, upgrades=%d",
+					conn != nil, err, requests.Load())
+			}
+		})
+	}
+}
+
+func TestWSSMuxControlTLSAndUpgradeShareDeadline(t *testing.T) {
+	const budget = 900 * time.Millisecond
+	const tlsDelay = 500 * time.Millisecond
+	var upgrades atomic.Int32
+	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		upgrades.Add(1)
+		<-r.Context().Done()
+	}))
+	peer.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		time.Sleep(tlsDelay)
+		return nil, nil
+	}}
+	peer.StartTLS()
+	defer peer.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*budget)
+	defer cancel()
+	client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+		Endpoints:   network.NewEndpoints(peer.Listener.Addr().String()),
+		Token:       "control-tls-budget",
+		DialTimeOut: budget,
+	}, silentLogger())
+	started := time.Now()
+	conn, err := client.dialControl(ctx)
+	elapsed := time.Since(started)
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || upgrades.Load() != 1 || elapsed > budget+250*time.Millisecond {
+		t.Fatalf("control returned %v after %v and %d upgrades, want one attempt within the shared %v budget",
+			err, elapsed, upgrades.Load(), budget)
+	}
+}
 
 func TestWSSMuxControlCanReconnectThroughASlowBackup(t *testing.T) {
 	const token = "slow-control-test-token"

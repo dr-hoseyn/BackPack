@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/backpack/backpack/config"
 	"github.com/gorilla/websocket"
+	utls "github.com/refraction-networking/utls"
 )
 
 func trustTestWSS(t *testing.T, srv *httptest.Server) *WSSClientOptions {
@@ -37,6 +39,83 @@ func resetTestALPN(t *testing.T, key string) {
 	clear := func() { wssALPN.forget(key, wssALPN.http11Until(key, time.Now())) }
 	clear()
 	t.Cleanup(clear)
+}
+
+func TestWSSCustomCAWaitHonorsDialContext(t *testing.T) {
+	// Model an in-progress load without depending on filesystem timing.
+	load := &wssCALoad{done: make(chan struct{})}
+	options := &WSSClientOptions{CAFile: "test-ca.pem", caPending: load}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := options.rootCAs(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CA wait returned %v, want the dial deadline error", err)
+		}
+	case <-time.After(time.Second):
+		close(load.done)
+		t.Fatal("CA wait outlived the dial")
+	}
+
+	load.roots = x509.NewCertPool()
+	close(load.done)
+	if roots, err := options.rootCAs(t.Context()); err != nil || roots != load.roots {
+		t.Fatalf("later dial could not use the CA snapshot: %v", err)
+	}
+}
+
+func TestWSSHandshakeContextBoundsCertificateVerification(t *testing.T) {
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer peer.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(peer.Certificate())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", peer.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+
+	verifying := make(chan struct{})
+	unblock := make(chan struct{})
+	defer close(unblock)
+	done := make(chan error, 1)
+	go func() {
+		_, err := uTLSClientConn(ctx, raw, "example.com", false, &utls.Config{
+			ServerName: "example.com",
+			RootCAs:    roots,
+			VerifyConnection: func(utls.ConnectionState) error {
+				close(verifying)
+				<-unblock
+				return nil
+			},
+		})
+		done <- err
+	}()
+	select {
+	case <-verifying:
+	case err := <-done:
+		t.Fatalf("TLS did not reach certificate verification: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("TLS did not reach certificate verification")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("TLS returned %v, want cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("TLS waited for certificate verification after cancellation")
+	}
 }
 
 func TestWSSBearerTokenRequiresVerifiedCertificate(t *testing.T) {

@@ -161,8 +161,10 @@ physical session remains.
 
 ## Physical session limits and per-endpoint destinations
 
-Control failover shares one dial budget across the configured
-endpoints and reserves time for later candidates.
+Each WSSMux control round shares one `dial_timeout` across TCP and TLS setup,
+HTTP Upgrade, authentication, and retry delays. A single endpoint shortens its
+retry delay when needed to leave time for another attempt. With multiple
+endpoints, failover reserves time for later candidates.
 
 For a server-side physical session limit, set `wssmux_max_sessions` in
 `[server]`. It includes pending data upgrades and established physical
