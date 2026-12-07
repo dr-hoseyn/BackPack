@@ -12,11 +12,12 @@ import (
 // muxLocalQueue has the same capacity and FIFO order as the local channel,
 // with the additional ability to remove an expired request in place.
 type muxLocalQueue struct {
-	mu      sync.Mutex
-	entries list.List
-	limit   int
-	closed  bool
-	ready   chan struct{}
+	mu               sync.Mutex
+	entries          list.List
+	limit            int
+	capacityRejected uint64
+	closed           bool
+	ready            chan struct{}
 	// TCP Forward keeps a small group of carriers active before using spares.
 	waiters map[*muxQueueWaiter]struct{}
 	// WebSocket mux spreads new users over healthy carriers; it must not
@@ -217,9 +218,14 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	if i := q.interactive; i != nil && local.conn != nil && localForwardPort(local.conn) == i.port {
 		entries = &i.entries
 	}
-	reserved := q.interactive != nil && entries == &q.entries && q.limit > 1 && q.entries.Len() >= q.limit-1
-	if q.closed || q.depth() >= q.limit || reserved ||
+	// Either class can fill the queue up to the other class's reserved slot.
+	// The dequeue burst limit only protects requests that can enter the queue.
+	full := q.depth() >= q.limit || (q.interactive != nil && q.limit > 1 && entries.Len() >= q.limit-1)
+	if q.closed || full ||
 		(requireWaiter && !q.hasRetryCarrier(entries == &q.entries)) {
+		if !q.closed && full {
+			q.capacityRejected++
+		}
 		q.mu.Unlock()
 		if p != nil {
 			p.mu.Unlock()

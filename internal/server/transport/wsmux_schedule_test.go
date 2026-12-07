@@ -554,6 +554,65 @@ func TestWSMuxInteractiveQueueBoundsBurstAndReservesAdmission(t *testing.T) {
 	}
 }
 
+func TestWSMuxInteractiveBurstLeavesRoomForAnOrdinaryUser(t *testing.T) {
+	for _, limit := range []int{2, 8} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			q := newBalancedMuxLocalQueue(limit)
+			q.interactive = &muxInteractiveQueue{port: 9001}
+			push := func(port int) bool {
+				return q.push(LocalTCPConn{conn: wsMuxEntryConn{port: port}}, nil)
+			}
+			for range limit - 1 {
+				if !push(9001) {
+					t.Fatal("interactive queue filled early")
+				}
+			}
+			if push(9001) || !push(9002) {
+				t.Fatal("interactive traffic must leave room for an ordinary request")
+			}
+			if stats := q.wssMuxStats(); stats.Waiting != limit || stats.InteractiveWaiting != limit-1 ||
+				stats.Limit != limit || stats.Rejected != 1 {
+				t.Fatalf("unexpected full-queue stats: %+v", stats)
+			}
+			for range min(limit-1, 3) {
+				entry, ok := q.pop()
+				if !ok || localForwardPort(entry.conn) != 9001 {
+					t.Fatal("interactive burst did not receive its turn")
+				}
+			}
+			entry, ok := q.pop()
+			if !ok || localForwardPort(entry.conn) != 9002 {
+				t.Fatal("ordinary request did not progress")
+			}
+		})
+	}
+}
+
+func TestWSSMuxAdmissionStatsDistinguishReadyAndAssignedCarriers(t *testing.T) {
+	q := newBalancedMuxLocalQueue(2)
+	first, second := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+	draining := wsMuxWaiter(0, nil)
+	draining.draining = func() bool { return true }
+	for _, waiter := range []*muxQueueWaiter{first, second, draining} {
+		q.wait(waiter)
+	}
+	if stats := q.wssMuxStats(); stats.Waiting != 0 || stats.ReadyCarriers != 2 {
+		t.Fatalf("unexpected empty-queue stats: %+v", stats)
+	}
+	if !q.push(LocalTCPConn{}, nil) {
+		t.Fatal("queue rejected a request")
+	}
+	if stats := q.wssMuxStats(); stats.Waiting != 1 || stats.ReadyCarriers != 1 {
+		t.Fatalf("unexpected assigned-queue stats: %+v", stats)
+	}
+	if _, ok := q.popFor(first); !ok {
+		t.Fatal("assigned carrier could not take its request")
+	}
+	if stats := q.wssMuxStats(); stats.Waiting != 0 || stats.ReadyCarriers != 1 {
+		t.Fatalf("unexpected drained-queue stats: %+v", stats)
+	}
+}
+
 func TestWSSMuxInteractiveRTTKeepsAQuietCarrier(t *testing.T) {
 	for _, tt := range []struct {
 		name        string

@@ -10,6 +10,7 @@ on:
     paths:
       - '.github/workflows/wssmux-asymmetric-bench.yml'
       - '.github/scripts/check-wssmux-wan.py'
+      - '.github/scripts/test_check_wssmux_wan.py'
       - '.github/scripts/compare-wssmux-asymmetric.py'
       - 'internal/e2e/wssmux_asymmetric_linux_test.go'
       - 'internal/e2e/wssmux_wan_fixture_linux_test.go'
@@ -162,6 +163,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Verify the WAN regression gate
+        run: python3 .github/scripts/test_check_wssmux_wan.py
       - name: Verify ranking, pressure sampling and lifecycle
         run: |
           go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSMux|WSSMuxDrain|TCPMuxPressure)' -count=1 -timeout=4m
