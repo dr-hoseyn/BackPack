@@ -198,10 +198,14 @@ func (r *bufferRing) consumeFront(b []byte) (n int, recycled *[]byte) {
 // one more whole, already queued piece. The caller holds bufferLock.
 func (r *bufferRing) consumeRead(b []byte, coalesce bool) (n int, first, second *[]byte) {
 	n, first = r.consumeFront(b)
-	if coalesce && n > 0 && n >= len(b)/4 && r.size > 0 && len(r.bufs[r.head]) <= len(b)-n {
-		var more int
-		more, second = r.consumeFront(b[n:])
-		n += more
+	if coalesce && n > 0 && n >= len(b)/4 && r.size > 0 {
+		// Keep short queued pieces on the normal read path as well.
+		next := len(r.bufs[r.head])
+		if next >= len(b)/4 && next <= len(b)-n {
+			var more int
+			more, second = r.consumeFront(b[n:])
+			n += more
+		}
 	}
 	return
 }
@@ -245,7 +249,7 @@ func (s *stream) Read(b []byte) (int, error) {
 }
 
 // ReadCoalesced reads like Read and can also consume the next queued buffer
-// if it fits after a bulk-sized first read. It never waits for a second
+// if both pieces are bulk-sized and fit. It never waits for a second
 // buffer, and receive credit is returned before the caller can block writing.
 func (s *stream) ReadCoalesced(b []byte) (int, error) {
 	return s.read(b, true)
