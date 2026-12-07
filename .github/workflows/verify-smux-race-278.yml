@@ -1,0 +1,49 @@
+name: PR 278 smux full race follow-up
+
+on:
+  push:
+    branches: [codex/verify-smux-race-278]
+
+permissions:
+  contents: read
+
+jobs:
+  race:
+    name: Linux race (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [short, 8GB-v1, 8GB-v2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    env:
+      GOMAXPROCS: '4'
+      SMUX_SHAPER_STRESS: '1'
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5297ea39f2e5c3a50a63b5d8f75998f506080ad5
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run race suite twice with separate long-transfer budgets
+        working-directory: third_party/smux
+        shell: bash
+        run: |
+          set -euxo pipefail
+          case "$SUITE" in
+            short) flags=(-short) ;;
+            8GB-v1) flags=(-run '^Test8GBTransferV1$') ;;
+            8GB-v2) flags=(-run '^Test8GBTransferV2$') ;;
+          esac
+          printf 'GOMAXPROCS=%s SMUX_SHAPER_STRESS=%s\n' "$GOMAXPROCS" "$SMUX_SHAPER_STRESS" > "$RUNNER_TEMP/race-$SUITE.log"
+          printf '%q ' go test -race -v ./... "${flags[@]}" -count=2 -timeout=23m >> "$RUNNER_TEMP/race-$SUITE.log"
+          printf '\n' >> "$RUNNER_TEMP/race-$SUITE.log"
+          go test -race -v ./... "${flags[@]}" -count=2 -timeout=23m 2>&1 | tee -a "$RUNNER_TEMP/race-$SUITE.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shaper-race-${{ matrix.suite }}
+          path: ${{ runner.temp }}/race-*.log
