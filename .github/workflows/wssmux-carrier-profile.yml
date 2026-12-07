@@ -1,0 +1,29 @@
+name: WSSMux carrier profiling study
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wssmux-carrier-profile.yml'
+      - 'tools/wssmuxprofile/**'
+permissions:
+  contents: read
+jobs:
+  carrier-profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install Linux measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq strace tcpdump
+      - name: Profile both pinned revisions with the same fixture
+        run: bash tools/wssmuxprofile/run.sh "$RUNNER_TEMP/wssmux-carrier-study"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-carrier-study
+          path: ${{ runner.temp }}/wssmux-carrier-study/

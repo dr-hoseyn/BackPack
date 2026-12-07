@@ -1,0 +1,28 @@
+# WSSMux Carrier and TLS profiling
+
+This fixture compares the current main snapshot with the explicit candidate
+from PR #274. It compiles each production commit unchanged with the same
+temporary Linux test fixture. It runs only loopback TCP traffic using the
+configured production TLS and WebSocket path.
+
+Run on Linux with Go 1.26.11, Git, Python 3, strace and tcpdump:
+
+    bash tools/wssmuxprofile/run.sh ./carrier-study-results
+
+The script accepts full baseline and candidate SHAs as optional arguments.
+It separates untraced timing, traced I/O, CPU sampling and allocation sampling.
+Profiling is performed in the two BackPack processes. The fixture generates and
+verifies the traffic in a separate process. The five clean pairs alternate
+revision order for Bulk and Mixed independently.
+
+The trace summary verifies that socket bytes reconcile to the verified payload
+at the Relay and between Carrier peers. Both timing and I/O counts use
+application payload in both directions. Traced syscall duration is elapsed time
+under ptrace and can include waiting. It uses a different measurement pass from
+CPU time. The trace pass uses smaller payload volumes to limit tracing cost.
+
+The splitter assigns each sample to exactly one component before writing the
+individual pprof files. TLS record and crypto details are subsets of the TLS
+bucket. The memmove view is a cross-cutting view of the same sampled CPU.
+Allocation deltas are statistical estimates. Clean process allocation counts
+and byte volumes come from independent MemStats snapshots.
