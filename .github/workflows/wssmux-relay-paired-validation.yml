@@ -57,6 +57,7 @@ jobs:
                   "${launcher[@]}" GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$label" \
                     BP_IO_SAMPLE="$sample" BP_IO_DIR="$dir" BP_IO_FRAME=32768 \
                     "$RUNNER_TEMP/io-$label.test" -test.run='^TestWSSMuxIOBenchmark$' -test.v -test.timeout=3m 2>&1 | tee "$dir/test.log"
+                  if [[ "$mode" == trace ]]; then sudo chown -R "$(id -u):$(id -g)" "$dir"; fi
                 done
               done
             done
