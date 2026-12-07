@@ -231,8 +231,14 @@ func waitWSSMuxRecoveryCondition(t *testing.T, timeout time.Duration, label stri
 	t.Fatalf("timed out waiting for %s", label)
 }
 
+const wssmuxEchoTimeout = 2 * time.Second
+
 func wssmuxRecoveryEcho(conn net.Conn, payload []byte) error {
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	return wssmuxEchoWithin(conn, payload, wssmuxEchoTimeout)
+}
+
+func wssmuxEchoWithin(conn net.Conn, payload []byte, timeout time.Duration) error {
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	if _, err := io.Copy(conn, bytes.NewReader(payload)); err != nil {

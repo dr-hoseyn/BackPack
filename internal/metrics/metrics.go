@@ -363,7 +363,18 @@ func CountedConn(c net.Conn) net.Conn { return &countedConn{Conn: c} }
 type countedConn struct{ net.Conn }
 
 func (c *countedConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
+	return countRead(c.Conn.Read(b))
+}
+
+// ReadCoalesced keeps tunnel-side accounting on the mux relay's bulk reads.
+func (c *countedConn) ReadCoalesced(b []byte) (int, error) {
+	if reader, ok := c.Conn.(interface{ ReadCoalesced([]byte) (int, error) }); ok {
+		return countRead(reader.ReadCoalesced(b))
+	}
+	return c.Read(b)
+}
+
+func countRead(n int, err error) (int, error) {
 	if n > 0 {
 		bytesIn.Add(uint64(n))
 	}

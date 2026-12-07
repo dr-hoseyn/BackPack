@@ -569,7 +569,7 @@ func TestStreamWaitReadFinWithBufferedData(t *testing.T) {
 	}
 
 	readBuf := make([]byte, 3)
-	n, err := s.tryReadV1(readBuf)
+	n, err := s.tryReadV1(readBuf, false)
 	if err != nil {
 		t.Fatalf("read failed: %v", err)
 	}
@@ -578,6 +578,88 @@ func TestStreamWaitReadFinWithBufferedData(t *testing.T) {
 	}
 	if !bytes.Equal(readBuf, []byte("abc")) {
 		t.Fatalf("read mismatch: %q", readBuf)
+	}
+}
+
+func TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			s := newUnitTestStream()
+			s.sess.config.Version = version
+			s.numRead = 1                     // The regular first-read window update has already run.
+			s.windowUpdateThreshold = 1 << 20 // The unit fixture has no send loop.
+			const piece = 32752
+			want := bytes.Repeat([]byte{1}, piece)
+			want = append(want, bytes.Repeat([]byte{2}, piece)...)
+			for _, data := range [][]byte{want[:piece], want[piece:], {3}} {
+				buf := defaultAllocator.Get(len(data))
+				copy(*buf, data)
+				s.pushBytes(buf)
+			}
+			s.fin()
+
+			buf := make([]byte, 64<<10)
+			n, err := s.ReadCoalesced(buf)
+			if err != nil || n != len(want) || !bytes.Equal(buf[:n], want) {
+				t.Fatalf("coalesced read = %d bytes, %v; want two queued pieces in order", n, err)
+			}
+			if got := atomic.LoadInt32(&s.sess.bucket); int(got) != n {
+				t.Fatalf("receive credit returned = %d; want %d", got, n)
+			}
+			if n, err := s.ReadCoalesced(buf); n != 1 || err != nil || buf[0] != 3 {
+				t.Fatalf("third piece = %d bytes, %v; want one final byte before EOF", n, err)
+			}
+			if n, err := s.ReadCoalesced(buf); n != 0 || err != io.EOF {
+				t.Fatalf("read after draining FIN = %d, %v; want EOF", n, err)
+			}
+		})
+	}
+}
+
+func TestStreamReadCoalescedLeavesShortSecondPieceQueued(t *testing.T) {
+	s := newUnitTestStream()
+	s.pushBytes(defaultAllocator.Get(32752))
+	s.pushBytes(defaultAllocator.Get(128))
+	s.fin()
+	buf := make([]byte, 64<<10)
+	if n, err := s.ReadCoalesced(buf); n != 32752 || err != nil {
+		t.Fatalf("read = %d bytes, %v; want only the first piece", n, err)
+	}
+	if n, err := s.ReadCoalesced(buf); n != 128 || err != nil {
+		t.Fatalf("read = %d bytes, %v; want the queued short piece", n, err)
+	}
+}
+
+func TestStreamReadCoalescedDoesNotWaitForAnotherBuffer(t *testing.T) {
+	s := newUnitTestStream()
+	piece := defaultAllocator.Get(32752)
+	s.pushBytes(piece)
+	if err := s.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ReadCoalesced(make([]byte, 64<<10)); n != 32752 || err != nil {
+		t.Fatalf("single ready buffer = %d bytes, %v; want immediate read", n, err)
+	}
+}
+
+func TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate(t *testing.T) {
+	s := newUnitTestStreamV2()
+	const piece = 32 << 10
+	s.numRead = 1
+	s.windowUpdateThreshold = 2 * piece
+	for range 2 {
+		s.pushBytes(defaultAllocator.Get(piece))
+	}
+	// This fixture has no sender to complete a window update.
+	if err := s.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2*piece)
+	if n, err := s.ReadCoalesced(buf); n != piece || err != nil {
+		t.Fatalf("read before window update = %d bytes, %v; want one ready piece", n, err)
+	}
+	if n, err := s.ReadCoalesced(buf); n != piece || err != ErrTimeout {
+		t.Fatalf("read at window update = %d bytes, %v; want one piece and timeout", n, err)
 	}
 }
 
