@@ -196,12 +196,15 @@ func (r *bufferRing) consumeFront(b []byte) (n int, recycled *[]byte) {
 
 // consumeRead copies the first piece and, for a bulk reader with room,
 // one more whole, already queued piece. The caller holds bufferLock.
-func (r *bufferRing) consumeRead(b []byte, coalesce bool) (n int, first, second *[]byte) {
+func (r *bufferRing) consumeRead(b []byte, coalesce bool, updateAt int) (n int, first, second *[]byte) {
 	n, first = r.consumeFront(b)
 	if coalesce && n > 0 && n >= len(b)/4 && r.size > 0 {
 		// Keep short queued pieces on the normal read path as well.
 		next := len(r.bufs[r.head])
-		if next >= len(b)/4 && next <= len(b)-n {
+		// If consuming the second piece would trigger a synchronous
+		// window update, let the caller forward the first piece now.
+		advancesUpdate := n < updateAt && next >= updateAt-n
+		if next >= len(b)/4 && next <= len(b)-n && !advancesUpdate {
 			var more int
 			more, second = r.consumeFront(b[n:])
 			n += more
@@ -295,7 +298,7 @@ func (s *stream) tryReadV1(b []byte, coalesce bool) (n int, err error) {
 	// Protect the ring while copying the next available data into b.
 	var first, second *[]byte
 	s.bufferLock.Lock()
-	n, first, second = s.bufferRing.consumeRead(b, coalesce)
+	n, first, second = s.bufferRing.consumeRead(b, coalesce, 0)
 	s.bufferLock.Unlock()
 
 	if first != nil {
@@ -335,7 +338,11 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	var notifyConsumed uint32
 	var first, second *[]byte
 	s.bufferLock.Lock()
-	n, first, second = s.bufferRing.consumeRead(b, coalesce)
+	var updateAt int
+	if coalesce && s.numRead != 0 && s.incr < s.windowUpdateThreshold {
+		updateAt = int(s.windowUpdateThreshold - s.incr)
+	}
+	n, first, second = s.bufferRing.consumeRead(b, coalesce, updateAt)
 
 	// Track consumed bytes and send periodic window updates. Updating after
 	// roughly half the window is consumed helps prevent a continuous reader

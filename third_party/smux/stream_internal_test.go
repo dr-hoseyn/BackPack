@@ -642,6 +642,27 @@ func TestStreamReadCoalescedDoesNotWaitForAnotherBuffer(t *testing.T) {
 	}
 }
 
+func TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate(t *testing.T) {
+	s := newUnitTestStreamV2()
+	const piece = 32 << 10
+	s.numRead = 1
+	s.windowUpdateThreshold = 2 * piece
+	for range 2 {
+		s.pushBytes(defaultAllocator.Get(piece))
+	}
+	// This fixture has no sender to complete a window update.
+	if err := s.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2*piece)
+	if n, err := s.ReadCoalesced(buf); n != piece || err != nil {
+		t.Fatalf("read before window update = %d bytes, %v; want one ready piece", n, err)
+	}
+	if n, err := s.ReadCoalesced(buf); n != piece || err != ErrTimeout {
+		t.Fatalf("read at window update = %d bytes, %v; want one piece and timeout", n, err)
+	}
+}
+
 func TestStreamWaitReadHalfCloseWithBufferedData(t *testing.T) {
 	s := newUnitTestStream()
 	buf := []byte("abc")

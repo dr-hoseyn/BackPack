@@ -52,6 +52,9 @@ jobs:
           -run '^(TestWSS|TestWSMux|TestWebSocket|TestAWSS|TestMuxUpgrade|TestTLSTransports|TestMuxCapacityGrows|TestMuxSessionFailure)'
           -count=1 -timeout 4m
 
+      - name: Verify ready relay reads and receive-window updates
+        run: go test -race github.com/xtaci/smux -run '^TestStreamReadCoalesced' -count=20 -timeout 1m
+
       - name: Forward a real UDP datagram over WSSMux
         run: go test -race ./internal/e2e -run '^TestForwardedUDPWorksOnEveryTransport$/^wssmux$' -count=1 -timeout 2m
       - name: Verify adaptive backlog tuning and short writes on a shared carrier
