@@ -429,6 +429,7 @@ func TestTheWholeFormReachesTheFarServer(t *testing.T) {
 			TunnelPort: "4600", ServerAddr: "198.51.100.7", Token: "s3cret",
 			Ports: "9100=9100,5353=53", Preset: "balanced",
 			IPv6: true, ProxyProtocol: true,
+			FallbackTransports: []string{"wssmux", "tcp"}, FallbackDwell: 12,
 		},
 	}
 
@@ -451,7 +452,7 @@ func TestTheWholeFormReachesTheFarServer(t *testing.T) {
 	if arrived.Tunnel == nil {
 		t.Fatal("the tunnel form did not arrive at all")
 	}
-	if *arrived.Tunnel != *sent.Tunnel {
+	if !reflect.DeepEqual(arrived.Tunnel, sent.Tunnel) {
 		t.Errorf("the form changed on the way:\n sent %+v\n got  %+v", *sent.Tunnel, *arrived.Tunnel)
 	}
 }

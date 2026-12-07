@@ -42,8 +42,10 @@ For an existing tunnel use **Edit → Automatic Address Failover**. On WS, WSS,
 WSMux and WSSMux, the preferred path is used when the client opens a new data
 connection. An existing stream or mux session keeps its original socket.
 The control channel stays on its current address until it fails, at which point
-the client reconnects using the configured addresses. On other supported TCP
-carriers, a health-based switch reconnects the control channel and pool.
+the client reconnects using the configured addresses. Reconnecting cancels
+address probes started under the previous control connection. On other
+supported TCP carriers, a health-based switch reconnects the control channel
+and pool.
 It is the multi-exit setup for gaming, and it **replaces** load balancing — one
 picks the single best exit, the other spreads across all of them, so only one can
 be on at a time.

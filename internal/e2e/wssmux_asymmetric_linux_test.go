@@ -104,10 +104,11 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		// Use a common measurement window to sample more loss events.
 		probeDuration = 35 * time.Second
 	case "queue":
-		// In the first run the same probe quota lasted 25–28 seconds on
-		// main and about 8 seconds on the candidate. Keep the measurement
-		// window comparable before evaluating bulk-goodput regression.
-		probeDuration = 35 * time.Second
+		// Use the same fixed window in both arms so bulk goodput is
+		// comparable. The 35-second window produced as few as 360 probes
+		// on the queued baseline; allow a full minute to clear the existing
+		// 400-probe floor with headroom without changing offered load.
+		probeDuration = time.Minute
 	case "steady32":
 		poolSize, probeDuration = 32, time.Minute
 	case "steady64":

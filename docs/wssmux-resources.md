@@ -146,7 +146,10 @@ can cap throughput on a high-RTT route. Existing explicit window sizes are
 preserved. Choose a matching preset on both ends or size the window from the
 needed per-stream rate and round-trip time; do not shrink all mux/socket
 windows just to obtain a smaller RAM figure. Leave `so_pin_tcp = false` unless
-measurements justify fixed TCP buffers.
+measurements justify fixed TCP buffers. When enabled, positive `so_rcvbuf` and
+`so_sndbuf` values apply to the client's data connections and to connections
+accepted on the server's WSSMux port. Zero leaves the corresponding buffer to
+the kernel. Size these options independently on each host.
 
 ## Measure before tuning the garbage collector
 

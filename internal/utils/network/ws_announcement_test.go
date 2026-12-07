@@ -256,6 +256,46 @@ func TestWSSMuxRecentBulkObservesBothDirectionsAndExpires(t *testing.T) {
 	}
 }
 
+func TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection(t *testing.T) {
+	for _, direction := range []string{"incoming", "outgoing"} {
+		t.Run(direction, func(t *testing.T) {
+			server, client, _ := announcementPair(t, true, true)
+			wire := WSMuxAnnouncementStream(server)
+			bulk := WSMuxRecentBulk(wire)
+			sender, receiver := WebSocketStream(client), wire
+			if direction == "outgoing" {
+				sender, receiver = receiver, sender
+			}
+			frame := make([]byte, wsMuxBulkReadWrite/2)
+			readback := make([]byte, len(frame))
+			for i := 1; i <= 2; i++ {
+				if _, err := sender.Write(frame); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadFull(receiver, readback); err != nil {
+					t.Fatal(err)
+				}
+				if got := bulk(); got != (i == 2) {
+					t.Fatalf("recent bulk after %d small frames = %t", i, got)
+				}
+			}
+		})
+	}
+}
+
+func TestWSSMuxRecentBulkDoesNotAccumulateAcrossIdlePeriods(t *testing.T) {
+	var sample wsMuxBulkSample
+	start := time.Second
+	afterIdle := start + 2*wsMuxBulkActivityWindow
+	half := wsMuxBulkReadWrite / 2
+	if sample.add(start, half) || sample.add(afterIdle, half) {
+		t.Fatal("two small transfers separated by an idle period counted as recent bulk")
+	}
+	if !sample.add(afterIdle+time.Millisecond, half) {
+		t.Fatal("the second burst did not retain its fresh bytes")
+	}
+}
+
 func BenchmarkWSMuxStreamAnnouncement(b *testing.B) {
 	for _, coalesce := range []bool{false, true} {
 		b.Run(fmt.Sprint("combined=", coalesce), func(b *testing.B) {

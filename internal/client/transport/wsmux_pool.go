@@ -63,7 +63,9 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 
 func retryableWSMuxUpgrade(err error) bool {
 	const wsaConnectionReset = syscall.Errno(10054)
-	return errors.Is(err, network.ErrWSMuxUnavailable) || errors.Is(err, io.EOF) ||
+	// A dial can exhaust its own timeout before the capacity request expires.
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, network.ErrWSMuxUnavailable) ||
+		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
 		(runtime.GOOS == "windows" && errors.Is(err, wsaConnectionReset))
 }

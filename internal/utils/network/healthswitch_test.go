@@ -181,6 +181,7 @@ func TestWebSocketHealthBatchStartedBeforeControlReconnect(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				endpoints := NewEndpoints(primary, backup)
 				started := make(chan struct{}, 2)
+				cancelled := make(chan struct{}, 2)
 				release := make(chan struct{})
 				ctx, cancel := context.WithCancel(t.Context())
 				endpoints.SetHealthRouting(ctx, func(ctx context.Context, addr string, _ int) EndpointScore {
@@ -191,6 +192,7 @@ func TestWebSocketHealthBatchStartedBeforeControlReconnect(t *testing.T) {
 					select {
 					case <-release:
 					case <-ctx.Done():
+						cancelled <- struct{}{}
 					}
 					return EndpointScore{Addr: addr, Reachable: addr != connected, Score: 1}
 				}, nil, true)
@@ -202,6 +204,13 @@ func TestWebSocketHealthBatchStartedBeforeControlReconnect(t *testing.T) {
 
 				// WSSMux pins the data route once its control upgrade succeeds.
 				endpoints.Prefer(connected)
+				synctest.Wait()
+				if got := len(cancelled); got != 2 {
+					t.Fatalf("reconnecting control cancelled %d/2 probes", got)
+				}
+				for range 2 {
+					<-cancelled
+				}
 				close(release)
 				synctest.Wait()
 				if got := endpoints.Next(); got != connected {
