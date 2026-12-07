@@ -427,7 +427,9 @@ Ordinary listeners use ordinary carriers even when they are congested. When
 all ordinary carriers are full or opening streams, ordinary requests wait
 within their pairing deadline and interactive requests can still use the
 reserve. Ordinary listeners can borrow the reserve when it is the only
-eligible carrier. The two request classes share the local user queue, with
+eligible carrier. A slow ordinary stream opening stays on its current
+carrier while the only ready sibling is a reserve that it cannot borrow.
+The two request classes share the local user queue, with
 one slot reserved for interactive requests. A configured queue size of one
 gets one additional interactive slot. Bulk gets a turn after at most three
 interactive admissions when a carrier can serve it. Leave the variable
