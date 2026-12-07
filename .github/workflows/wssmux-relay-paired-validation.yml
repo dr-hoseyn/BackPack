@@ -29,8 +29,8 @@ jobs:
           go version
           uname -a
           fixture="$PWD/tools/relay-validation/wssmux_fixture.go.txt"
-          candidate=$(git rev-parse HEAD^)
-          baseline=$(git rev-parse "$candidate^")
+          candidate=d557b2b9ce28be96e8fce4e2836e4a49f7ea28c8
+          baseline=2e22b041c895f1663eaf1e758871699190654051
           results="$RUNNER_TEMP/wssmux-relay"
           mkdir -p "$results"
           printf '%s\t%s\n' "$baseline" "$candidate" | tee "$results/revisions.tsv"
