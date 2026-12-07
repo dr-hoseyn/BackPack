@@ -1,0 +1,29 @@
+name: WSSMux short live-heap investigation
+
+on:
+  push:
+    branches: [codex/wssmux-live-heap]
+    paths:
+      - '.github/workflows/wssmux-live-heap.yml'
+      - 'tools/wssmuxheap/**'
+
+permissions:
+  contents: read
+
+jobs:
+  snapshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Capture short, paired heap snapshots
+        run: bash tools/wssmuxheap/run.sh "$RUNNER_TEMP/wssmux-live-heap"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-live-heap
+          path: ${{ runner.temp }}/wssmux-live-heap/
