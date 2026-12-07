@@ -812,8 +812,7 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 	f := portForwarder{
 		expireQueued: s.session(g, g.ctx).dropLocal,
 		ctx:          g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP,
-		batchUDPReads: s.config.Mode == config.WSSMUX && s.config.BandwidthMbps <= 0,
-		muxQueue:      g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
+		muxQueue: g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
 		tune:         nodelayTune(s.config.Nodelay, s.logger),
 		tcpKeepAlive: s.config.KeepAlive,
 	}
@@ -823,6 +822,8 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 		f.queuedMuxDemand = func(created int64) { s.queueCapacityRequest(g, created) }
 	}
 	if s.config.Mode == config.WSSMUX {
+		f.batchUDPReads = s.config.BandwidthMbps <= 0
+		f.udpQueueBytes = wssMuxUDPQueueBytes
 		drop := f.expireQueued
 		f.expireQueued = func(local LocalTCPConn) {
 			g.queueTimeouts.Add(1)
