@@ -362,6 +362,9 @@ type NewTunnel struct {
 	Ports          string                `json:"ports"` // server only: comma-separated forwarded ports
 	Preset         string                `json:"preset"`
 
+	FallbackTransports []string `json:"fallbackTransports,omitempty"`
+	FallbackDwell      int      `json:"fallbackDwell,omitempty"`
+
 	IPv6          bool `json:"ipv6"`          // server only: bind :: instead of 0.0.0.0
 	ProxyProtocol bool `json:"proxyProtocol"` // server only
 
@@ -465,6 +468,13 @@ func specFromNew(n NewTunnel) (TunnelSpec, error) {
 	if !validTransport(s.Transport) {
 		return s, fmt.Errorf("unknown transport %q", n.Transport)
 	}
+	if len(n.FallbackTransports) > 0 {
+		chain, err := cleanChain(s.Transport, n.FallbackTransports)
+		if err != nil {
+			return s, err
+		}
+		s.FallbackTransports, s.FallbackDwell = chain, n.FallbackDwell
+	}
 
 	s.Name = strings.TrimSpace(n.Name)
 	if !validName(s.Name) {
@@ -548,10 +558,9 @@ func specFromNew(n NewTunnel) (TunnelSpec, error) {
 		n.Tune.apply(&s)
 	}
 
-	// A WSS server terminates TLS and cannot start without a certificate. The
-	// wizard offers three ways to get one; the panel takes the one that always
-	// works, and Edit → Certificate can move it to Let's Encrypt afterwards.
-	if s.Role == "server" && needsTLS(s.Transport) {
+	// A server using TLS in its primary or fallback transport needs a
+	// certificate. The setup form provisions a local certificate.
+	if s.Role == "server" && s.UsesTLS() {
 		cert, key, err := EnsureSelfSignedCert(s.Name, "")
 		if err != nil {
 			return s, fmt.Errorf("could not generate a TLS certificate: %w", err)

@@ -42,9 +42,9 @@ func resetTestALPN(t *testing.T, key string) {
 }
 
 func TestWSSCustomCAWaitHonorsDialContext(t *testing.T) {
-	options := &WSSClientOptions{CAFile: "test-ca.pem"}
 	// Model an in-progress load without depending on filesystem timing.
-	options.once.Do(func() { options.rootsReady = make(chan struct{}) })
+	load := &wssCALoad{done: make(chan struct{})}
+	options := &WSSClientOptions{CAFile: "test-ca.pem", caPending: load}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
@@ -59,13 +59,13 @@ func TestWSSCustomCAWaitHonorsDialContext(t *testing.T) {
 			t.Fatalf("CA wait returned %v, want the dial deadline error", err)
 		}
 	case <-time.After(time.Second):
-		close(options.rootsReady)
+		close(load.done)
 		t.Fatal("CA wait outlived the dial")
 	}
 
-	options.roots = x509.NewCertPool()
-	close(options.rootsReady)
-	if roots, err := options.rootCAs(t.Context()); err != nil || roots != options.roots {
+	load.roots = x509.NewCertPool()
+	close(load.done)
+	if roots, err := options.rootCAs(t.Context()); err != nil || roots != load.roots {
 		t.Fatalf("later dial could not use the CA snapshot: %v", err)
 	}
 }
@@ -156,6 +156,73 @@ func TestWSSBearerTokenRequiresVerifiedCertificate(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Fatal("credential sent to wrong hostname")
+	}
+}
+
+func TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears(t *testing.T) {
+	var requests atomic.Int32
+	upgrader := websocket.Upgrader{Subprotocols: []string{WSMuxBinaryProtocol}}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer private-test-token" {
+			t.Error("missing bearer token")
+		}
+		if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
+			conn.Close()
+		}
+	}))
+	defer srv.Close()
+
+	options := trustTestWSS(t, srv)
+	bundle, err := os.ReadFile(options.CAFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(options.CAFile); err != nil {
+		t.Fatal(err)
+	}
+	dial := func(path string) error {
+		conn, err := WebSocketDialer(t.Context(), nil, srv.Listener.Addr().String(), "", path,
+			2*time.Second, time.Second, true, "private-test-token", config.WSSMUX, true, 1, 0, 0, 0, options)
+		if conn != nil {
+			conn.Close()
+		}
+		return err
+	}
+	if err := dial("/channel"); err == nil {
+		t.Fatal("missing CA permitted a TLS connection")
+	}
+	if err := os.WriteFile(options.CAFile, []byte("incomplete PEM"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dial("/channel"); err == nil {
+		t.Fatal("incomplete CA permitted a TLS connection")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("credential was sent without verified TLS")
+	}
+	if err := os.WriteFile(options.CAFile, bundle, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := []string{"/channel", "/tunnel", "/tunnel", "/tunnel"}
+	dials := make(chan error, len(paths))
+	for _, path := range paths {
+		go func() { dials <- dial(path) }()
+	}
+	for range paths {
+		if err := <-dials; err != nil {
+			t.Errorf("dial after CA was restored: %v", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	if err := os.Remove(options.CAFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := dial("/tunnel"); err != nil {
+		t.Fatalf("transport did not retain the successfully loaded roots: %v", err)
 	}
 }
 
@@ -421,19 +488,50 @@ func TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The logical hostname and fallback IP deliberately cannot reach the TLS fixture.
+	// The logical endpoint and the global edge IP cannot reach the TLS fixture.
 	endpoint := net.JoinHostPort("unroutable.invalid", port)
-	trust := trustTestWSS(t, server)
-	trust.ServerName = "wrong.example"
-	trust.Routes = map[string]config.WSSMuxRoute{endpoint: {EdgeIP: host, ServerName: "example.com"}}
-	conn, err := WebSocketDialer(t.Context(), nil, endpoint, "127.0.0.2", "/channel",
-		time.Second, time.Second, true, token, config.WSSMUX, true, 1, 0, 0, 0, trust)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	WebSocketHealthProbe(nil, "127.0.0.2", token, config.WSSMUX, true, 0, trust)(t.Context(), endpoint, 1)
-	if observed.Load() != 2 {
-		t.Fatalf("expected dial and probe to reach the same custom edge, saw %d requests", observed.Load())
+	spaced := " " + endpoint + " "
+	ipv6 := net.JoinHostPort("2001:db8::1", port)
+	for _, tt := range []struct {
+		name, primary, route, dial string
+		backups                    []string
+	}{
+		{name: "exact endpoint", primary: endpoint, route: endpoint, dial: endpoint},
+		{name: "spaces on primary and route", primary: spaced, route: spaced, dial: endpoint},
+		{name: "mixed-case primary", primary: strings.ToUpper(endpoint), route: endpoint, dial: strings.ToUpper(endpoint)},
+		{name: "expanded IPv6 backup key", primary: endpoint, backups: []string{"2001:db8::1"},
+			route: net.JoinHostPort("2001:0db8:0:0::1", port), dial: ipv6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.ClientConfig{
+				RemoteAddr: tt.primary, FallbackAddrs: tt.backups,
+				WSSMuxRoutes: map[string]config.WSSMuxRoute{tt.route: {EdgeIP: host, ServerName: "example.com"}},
+			}
+			if err := cfg.NormalizeEndpoints(); err != nil {
+				t.Fatal(err)
+			}
+			endpoints := NewEndpoints(cfg.RemoteAddr, cfg.FallbackAddrs...)
+			endpoints.Prefer(tt.dial)
+			addr := endpoints.Current()
+			if addr != tt.dial {
+				t.Fatalf("dial endpoint = %q, want %q", addr, tt.dial)
+			}
+			trust := trustTestWSS(t, server)
+			trust.ServerName = "wrong.example"
+			trust.Routes = cfg.WSSMuxRoutes
+			before := observed.Load()
+			for _, path := range []string{"/channel", "/tunnel"} {
+				conn, err := WebSocketDialer(t.Context(), nil, addr, "127.0.0.2", path,
+					time.Second, time.Second, true, token, config.WSSMUX, true, 1, 0, 0, 0, trust)
+				if err != nil {
+					t.Fatalf("%s: %v", path, err)
+				}
+				conn.Close()
+			}
+			WebSocketHealthProbe(nil, "127.0.0.2", token, config.WSSMUX, true, 0, trust)(t.Context(), addr, 1)
+			if got := observed.Load() - before; got != 3 {
+				t.Fatalf("expected control, data and probe to reach the same custom edge, saw %d requests", got)
+			}
+		})
 	}
 }

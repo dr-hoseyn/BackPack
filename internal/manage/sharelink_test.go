@@ -2,12 +2,17 @@ package manage
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/backpack/backpack/config"
 )
@@ -49,6 +54,58 @@ func TestShareLinkRoundTripsEverySetting(t *testing.T) {
 	want.V = 1 // set by Encode
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the link did not survive the trip:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestWSSMuxSetupLinkRejectsAnOverflowingFallbackDwell(t *testing.T) {
+	maxSeconds := int64(math.MaxInt64 / int64(time.Second))
+	if maxSeconds >= int64(math.MaxInt) {
+		t.Skip("int cannot represent a dwell that overflows time.Duration")
+	}
+	link := ShareLink{Kind: "reverse", From: "iran", Tr: "wssmux", Tok: "private-test-token", Port: "443",
+		Fallbacks: []string{"tcp"}, Dwell: int(maxSeconds)}
+	raw, err := link.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecodeShareLink(raw); err != nil || got.Dwell != link.Dwell {
+		t.Fatalf("largest supported dwell changed to %d: %v", got.Dwell, err)
+	}
+	link.Dwell++
+	if _, err := link.Encode(); err == nil || !strings.Contains(err.Error(), "fallback_dwell") {
+		t.Fatalf("encoding returned %v, want a fallback_dwell error", err)
+	}
+	// Older releases encoded this without checking its duration.
+	raw, err = encodeShareLinkV2(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeShareLink(raw); err == nil || !strings.Contains(err.Error(), "fallback_dwell") {
+		t.Fatalf("decoding returned %v, want a fallback_dwell error", err)
+	}
+}
+
+func TestWSSMuxSetupLinkRejectsDwellBeyondTheLocalIntegerRange(t *testing.T) {
+	if strconv.IntSize != 32 {
+		t.Skip("the link's signed integers already fit on this architecture")
+	}
+	raw, err := (ShareLink{Kind: "reverse", From: "iran", Tr: "wssmux", Tok: "private-test-token", Port: "443",
+		Fallbacks: []string{"tcp"}}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := shareScheme + shareVersion2 + "."
+	packet, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(raw, prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This dwell fits the link format and a 64-bit sender.
+	body := append(packet[:len(packet)-3], byte(slices.Index(shareFieldIDs, "fw")))
+	body = binary.AppendVarint(body, int64(math.MaxInt32)+1)
+	sum := crc32.ChecksumIEEE(body)
+	packet = append(body, byte(sum>>16), byte(sum>>8), byte(sum))
+	if got, err := DecodeShareLink(prefix + base64.RawURLEncoding.EncodeToString(packet)); err == nil {
+		t.Fatalf("the oversized integer was read as %d seconds", got.Dwell)
 	}
 }
 

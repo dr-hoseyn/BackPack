@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/backpack/backpack/config"
 )
@@ -29,10 +30,15 @@ type WSSClientOptions struct {
 	AllowLegacyServer bool
 	HTTP11Only        bool
 	Routes            map[string]config.WSSMuxRoute
-	once              sync.Once
-	rootsReady        chan struct{}
-	roots             *x509.CertPool
-	err               error
+	caMu              sync.Mutex
+	caPending         *wssCALoad
+	roots             atomic.Pointer[x509.CertPool]
+}
+
+type wssCALoad struct {
+	done  chan struct{}
+	roots *x509.CertPool
+	err   error
 }
 
 func (o *WSSClientOptions) applyWS(s *wsDialSettings) {
@@ -49,32 +55,53 @@ func (o *WSSClientOptions) rootCAs(ctx context.Context) (*x509.CertPool, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// The file and system trust store are loaded once per configuration.
-	// Callers can stop waiting for filesystem I/O when their dial ends.
-	o.once.Do(func() {
-		o.rootsReady = make(chan struct{})
-		go o.loadRootCAs()
-	})
+	if roots := o.roots.Load(); roots != nil {
+		return roots, nil
+	}
+	o.caMu.Lock()
+	if roots := o.roots.Load(); roots != nil {
+		o.caMu.Unlock()
+		return roots, nil
+	}
+	// Share filesystem work, but let each dial stop waiting at its own deadline.
+	load := o.caPending
+	if load == nil {
+		load = &wssCALoad{done: make(chan struct{})}
+		o.caPending = load
+		go o.loadRootCAs(load)
+	}
+	o.caMu.Unlock()
 	select {
+	case <-load.done:
+		return load.roots, load.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-o.rootsReady:
-		return o.roots, o.err
 	}
 }
 
-func (o *WSSClientOptions) loadRootCAs() {
-	defer close(o.rootsReady)
-	pem, err := os.ReadFile(o.CAFile)
+func (o *WSSClientOptions) loadRootCAs(load *wssCALoad) {
+	load.roots, load.err = readWSSRootCAs(o.CAFile)
+	o.caMu.Lock()
+	defer o.caMu.Unlock()
+	// Cache only a validated pool. Later dials can retry provisioning failures.
+	if load.err == nil {
+		o.roots.Store(load.roots)
+	}
+	o.caPending = nil
+	close(load.done)
+}
+
+func readWSSRootCAs(path string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(path)
 	if err != nil {
-		o.err = fmt.Errorf("wss: read trusted CA file: %w", err)
-		return
+		return nil, fmt.Errorf("wss: read trusted CA file: %w", err)
 	}
-	o.roots, err = x509.SystemCertPool()
+	roots, err := x509.SystemCertPool()
 	if err != nil {
-		o.roots = x509.NewCertPool()
+		roots = x509.NewCertPool()
 	}
-	if !o.roots.AppendCertsFromPEM(pem) {
-		o.err = errors.New("wss: trusted CA file contains no certificates")
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, errors.New("wss: trusted CA file contains no certificates")
 	}
+	return roots, nil
 }

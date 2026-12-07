@@ -34,10 +34,11 @@ command after changing the service inventory.
 
 Configured and explicit reservations are saved for boot. TCP ports discovered
 only from live listeners are refreshed whenever the profile is applied again
-and are reclaimed once the listener disappears. Reserve fixed services
-explicitly if they need protection while stopped or before Backpack starts.
-Existing reservations from older profiles are retained because those profiles
-recorded both kinds together.
+and are reclaimed within the same boot once the listener disappears. Reserve
+fixed services explicitly if they need protection while stopped or before
+Backpack starts. After a reboot, the current kernel reservation list supplies
+the baseline for live ports. Existing reservations are preserved when an
+older profile lacks a boot ID or the current boot ID is unavailable.
 
 On kernels supporting busy polling, the profile also sets `net.core.busy_read`
 and `net.core.busy_poll` to zero. This avoids spinning for packets on busy VPS
