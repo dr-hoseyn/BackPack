@@ -279,7 +279,9 @@ The asymmetric workflow uses identical traffic on main and the candidate,
 with RTT disabled and enabled on the same candidate binary. It verifies
 payload integrity and checks paired p99, CPU/GiB and goodput under healthy
 and asymmetric conditions. It resolves both revisions once for the full
-seed matrix. To replay a comparison, dispatch
+seed matrix. In both asymmetric WAN cases, the candidate with RTT preference
+disabled must stay within 10% of baseline p99 independently of the RTT
+experiment. To replay a comparison, dispatch
 `wssmux-asymmetric-bench.yml` at the candidate ref with the recorded
 `baseline_ref` SHA.
 
@@ -335,7 +337,11 @@ availability and shows recent data-route results. When WSSMux is active,
 Health uses the engine's pool counters even if WSSMux is a fallback transport
 or the control channel uses a backup port. The metrics JSON includes
 `wsmux_data` on the client and `wsmux_admission` on the server. The latter
-counts queue timeouts and successful retries of slow opens. An idle carrier
+counts queue timeouts and successful retries of slow opens. Its `queue`
+object and the Health admission queue report waiting connections, interactive
+waiters, the queue limit, unassigned ready carriers and capacity rejections.
+Queue rejections count offers refused by the forwarded-connection queue,
+independently of rejected physical carrier upgrades. An idle carrier
 count describes carriers without an open stream. It can differ from the number
 ready to take a user at an exact instant. The authenticated address probe checks
 the Upgrade; Connection Test sends a verified echo through the forwarded TCP
@@ -429,11 +435,12 @@ Ordinary listeners use ordinary carriers even when they are congested. When
 all ordinary carriers are full or opening streams, ordinary requests wait
 within their pairing deadline and interactive requests can still use the
 reserve. Ordinary listeners can borrow the reserve when it is the only
-eligible carrier. A slow ordinary stream opening stays on its current
-carrier while the only ready sibling is a reserve that it cannot borrow.
-The two request classes share the local user queue, with
-one slot reserved for interactive requests. A configured queue size of one
-gets one additional interactive slot. Bulk gets a turn after at most three
+eligible carrier. A slow ordinary stream opening stays on its current carrier
+while the only ready sibling is a reserve that it cannot borrow.
+The two request classes share the local user queue. Each class leaves one slot
+available to the other, including when one class fills the queue before the
+other arrives. A configured queue size of one gets a second slot so each class
+can wait. Bulk gets a turn after at most three
 interactive admissions when a carrier can serve it. Leave the variable
 unset for the default FIFO scheduler. Compare
 fresh p95/p99 and sustained verified goodput on your path.
