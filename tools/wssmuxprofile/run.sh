@@ -11,8 +11,7 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 export GOMAXPROCS=4
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.11}"
-privileged=()
-if [[ $(id -u) != 0 ]]; then privileged=(sudo -n); fi
+export BP_IO_CAPTURE_USER="$(id -un)"
 
 uname -a
 go version
@@ -52,25 +51,10 @@ for mode in clean trace profile alloc; do
       if (( sample % 2 == 0 )); then order="head base"; fi
       for role in $order; do
         dir="$out/$mode-$traffic-$role-$sample"
-        mkdir "$dir"
-        if [[ "$mode" == trace ]]; then
-          # Capture only IPv4 loopback packets whose payload starts with a
-          # TLS handshake record. Measure latency on a separate clean pass.
-          "${privileged[@]}" timeout -s INT 8s tcpdump -Z root -i lo -U -s4096 \
-            -w "$dir/handshake.pcap" \
-            'ip and tcp and tcp[((tcp[12] & 0xf0) >> 2)] = 0x16' > "$dir/capture.log" 2>&1 &
-          capture=$!
-          sleep .3
-        fi
+        mkdir -m 700 "$dir"
         env GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$role" \
           BP_IO_SAMPLE="$sample" BP_IO_DIR="$dir" BP_IO_FRAME=32768 \
           "$work/io-$role.test" -test.run='^TestWSSMuxIOBenchmark$' -test.v -test.timeout=3m 2>&1 | tee "$dir/test.log"
-        if [[ "$mode" == trace ]]; then
-          rc=0
-          wait "$capture" || rc=$?
-          if [[ "$rc" != 0 && "$rc" != 124 ]]; then exit "$rc"; fi
-          if [[ $(id -u) != 0 ]]; then sudo -n chown "$(id -u):$(id -g)" "$dir/handshake.pcap"; fi
-        fi
         if [[ "$mode" == profile || "$mode" == alloc ]]; then
           kind=cpu
           if [[ "$mode" == alloc ]]; then kind=alloc; fi

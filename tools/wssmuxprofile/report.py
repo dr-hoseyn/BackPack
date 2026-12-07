@@ -119,6 +119,8 @@ def main():
             traced = root / f"trace-{tag}-1"
             run = read(traced / "run.json")
             negotiation = tls_negotiation(traced / "handshake.pcap", run["tunnel_port"])
+            if not negotiation:
+                raise ValueError(f"{traced}: no TLS ServerHello captured from tunnel port {run['tunnel_port']}")
             rows = tables["trace"][tag]
             writes = [r for r in rows if r["layer"] == "carrier" and r["direction"] == "write"]
             raw = sum(w["complete_outer_record_bytes"] for w in writes)
@@ -127,8 +129,8 @@ def main():
             # Controlled Go TLS 1.3 AES-GCM application writes use the
             # five-byte header, inner content type and 16-byte tag, with no
             # TLS padding. TLS 1.2 and unknown negotiations have no estimate.
-            measured = negotiation and all(h["version"] == "0x0304" and h["suite"] in ("0x1301", "0x1302")
-                                           for h in negotiation)
+            measured = all(h["version"] == "0x0304" and h["suite"] in ("0x1301", "0x1302")
+                           for h in negotiation)
             out["cases"][tag] = {
                 "clean": tables["clean"][tag],
                 "trace_gib": payload_gib(run),

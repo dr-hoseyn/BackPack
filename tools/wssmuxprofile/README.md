@@ -10,6 +10,8 @@ Run on Linux with Go 1.26.11, Git, Python 3, strace and tcpdump:
     bash tools/wssmuxprofile/run.sh ./carrier-study-results
 
 The script accepts full baseline and candidate SHAs as optional arguments.
+Its defaults reproduce the revisions in the report. CI exercises the same
+fixture against the follow-up revision of PR #274.
 It separates untraced timing, traced I/O, CPU sampling and allocation sampling.
 Profiling is performed in the two BackPack processes. The fixture generates and
 verifies the traffic in a separate process. The five clean pairs alternate
@@ -26,6 +28,10 @@ Each disposable trace peer uses `PR_SET_PTRACER` for its own benchmark
 parent, allowing its sibling strace process under Linux Yama mode 1. The
 runner uses sudo for handshake capture only. It does not write Yama settings.
 [Yama documentation](https://docs.kernel.org/admin-guide/LSM/Yama.html)
+
+The tunnel, forwarded entry and echo backend bind to IPv4 loopback. The
+capture filter records only handshake packets from the fixture's tunnel
+listener. The report requires a ServerHello in every trace case.
 
 Both timing and I/O counts use application payload in both directions.
 Traced syscall duration is elapsed time

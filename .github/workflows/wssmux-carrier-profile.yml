@@ -25,7 +25,10 @@ jobs:
           python3 -B -m unittest discover -s tools/wssmuxprofile -p test_trace.py -v
           (cd tools/wssmuxprofile/split && go test ./...)
       - name: Profile both pinned revisions with the same fixture
-        run: bash tools/wssmuxprofile/run.sh "$RUNNER_TEMP/wssmux-carrier-study"
+        run: >-
+          bash tools/wssmuxprofile/run.sh "$RUNNER_TEMP/wssmux-carrier-study"
+          2e22b041c895f1663eaf1e758871699190654051
+          92387e3b169c484ec65fe56374000c67b9fb00eb
       - uses: actions/upload-artifact@v7
         if: always()
         with:
