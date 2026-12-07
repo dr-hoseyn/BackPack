@@ -1,0 +1,32 @@
+name: WSSMux Carrier ready writes study
+on:
+  push:
+    branches: [codex/wssmux-carrier-ready-write]
+    paths:
+      - '.github/workflows/wssmux-carrier-ready-study.yml'
+      - 'tools/carrierready/**'
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq strace
+      - name: Measure clean, syscall and CPU passes
+        run: |
+          mode=baseline
+          if [[ -f tools/carrierready/prototype.sh ]]; then mode=paired; fi
+          bash tools/carrierready/run.sh "$RUNNER_TEMP/carrier-ready" "$mode"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: carrier-ready
+          path: ${{ runner.temp }}/carrier-ready/
