@@ -49,3 +49,9 @@ insert('"bulk_p99_ms": ioPercentile(bulk, 99),', '''"bulk_p50_ms": ioPercentile(
 		"existing_probe_p50_ms": ioPercentile(existing.duringBulk, 50), "existing_probe_p95_ms": ioPercentile(existing.duringBulk, 95),
 		"fresh_probe_p50_ms": ioPercentile(fresh.duringBulk, 50), "fresh_probe_p95_ms": ioPercentile(fresh.duringBulk, 95),''')
 path.write_text(src)
+splitter = path.parent / "split" / "main.go"
+split = splitter.read_text()
+anchor = '"syscall.write", "syscall.Write", "syscall.sendto", "syscall.Sendto"'
+if split.count(anchor) != 1:
+    raise ValueError("the Carrier stack classifier changed")
+splitter.write_text(split.replace(anchor, anchor + ', "internal/poll.(*FD).Writev", "unix.Writev"'))

@@ -1,0 +1,60 @@
+// This code is appended to immutable TLS sources in a scratch Go build overlay.
+// The production module and toolchain are not modified.
+var readyWriteMode = os.Getenv("BP_READY_WRITE")
+
+// readyWriteTail only takes a small record from the plaintext already owned by
+// this call. The normal TLS record builder sets both headers and sequence
+// numbers. Reuse spare capacity in the same pooled output array, or fall back.
+func (c *Conn) readyWriteTail(typ recordType, first, tail []byte) (joined []byte, ok bool) {
+	if readyWriteMode != "contiguous" && readyWriteMode != "vector" {
+		return first, false
+	}
+	if typ != recordTypeApplicationData || c.vers != VersionTLS13 || c.buffering ||
+		!(c.config.DynamicRecordSizingDisabled || c.bytesSent >= recordSizeBoostThreshold) ||
+		len(tail) == 0 || len(tail) > 512 {
+		return first, false
+	}
+	cipher, ok := c.out.cipher.(aead)
+	if !ok || c.out.explicitNonceLen() != 0 ||
+		cap(first)-len(first) < recordHeaderLen+len(tail)+1+cipher.Overhead() {
+		return first, false
+	}
+	if _, tcp := c.conn.(*net.TCPConn); readyWriteMode == "vector" && !tcp {
+		return first, false
+	}
+	second := first[len(first):len(first)+recordHeaderLen]
+	copy(second, first[:recordHeaderLen])
+	// TLS 1.3 AEAD with an implicit nonce cannot return a random-reader error.
+	// The guarded capacity also prevents reallocating and invalidating first.
+	second, err := c.out.encrypt(second, tail, c.config.rand())
+	if err != nil {
+		return first, false
+	}
+	return first[:len(first)+len(second)], true
+}
+
+func (c *Conn) readySubmit(firstLen int, records []byte) (n int, err error) {
+	if readyWriteMode == "vector" {
+		tcp := c.conn.(*net.TCPConn) // checked by readyWriteTail
+		parts := net.Buffers{records[:firstLen], records[firstLen:]}
+		sent, writeErr := parts.WriteTo(tcp)
+		n, err = int(sent), writeErr
+		c.bytesSent += sent
+	} else {
+		n, err = c.write(records)
+	}
+	if err == nil && n != len(records) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func readyPlaintextAccepted(wireBytes, firstWire, totalWire, firstData, tailData int) int {
+	if wireBytes == totalWire {
+		return firstData + tailData
+	}
+	if wireBytes >= firstWire {
+		return firstData
+	}
+	return 0
+}

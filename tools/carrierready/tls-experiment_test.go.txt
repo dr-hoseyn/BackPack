@@ -1,0 +1,165 @@
+package tls
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+func backpackReadyConn(raw net.Conn) *Conn {
+	c := &Conn{conn: raw, config: &Config{}, vers: VersionTLS13, bytesSent: recordSizeBoostThreshold}
+	c.out.version = VersionTLS13
+	c.out.setTrafficSecret(cipherSuiteTLS13ByID(TLS_AES_128_GCM_SHA256), QUICEncryptionLevelApplication, make([]byte, 32))
+	return c
+}
+
+func backpackReadyRecord(t *testing.T, c *Conn, data []byte) []byte {
+	t.Helper()
+	record := make([]byte, recordHeaderLen, 18<<10)
+	record[0] = byte(recordTypeApplicationData)
+	record[1], record[2] = 3, 3
+	record[3], record[4] = byte(len(data)>>8), byte(len(data))
+	record, err := c.out.encrypt(record, data, c.config.rand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func backpackReadyTCPPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	sender, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sender.Close() })
+	receiver, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = receiver.Close() })
+	return sender, receiver
+}
+
+func TestBackpackReadyWire(t *testing.T) {
+	old := readyWriteMode
+	defer func() { readyWriteMode = old }()
+	full := bytes.Repeat([]byte{0x21}, maxPlaintext)
+	tail := bytes.Repeat([]byte{0x42}, 131)
+	ref := backpackReadyConn(nil)
+	want := append(backpackReadyRecord(t, ref, full), backpackReadyRecord(t, ref, tail)...)
+	for _, mode := range []string{"contiguous", "vector"} {
+		t.Run(mode, func(t *testing.T) {
+			readyWriteMode = mode
+			sender, receiver := backpackReadyTCPPair(t)
+			_ = sender.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = receiver.SetReadDeadline(time.Now().Add(2 * time.Second))
+			conn := backpackReadyConn(sender)
+			first := backpackReadyRecord(t, conn, full)
+			firstWire := len(first)
+			joined, ok := conn.readyWriteTail(recordTypeApplicationData, first, tail)
+			if !ok || &joined[0] != &first[0] || !bytes.Equal(joined, want) || conn.out.seq != ref.out.seq {
+				t.Fatal("wire, sequence or scratch ownership differs")
+			}
+			n, err := conn.readySubmit(firstWire, joined)
+			if n != len(want) || err != nil {
+				t.Fatalf("submit got %d %v", n, err)
+			}
+			got := make([]byte, len(want))
+			if _, err := io.ReadFull(receiver, got); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("wire read: %v", err)
+			}
+		})
+	}
+}
+
+type backpackShortWriter struct {
+	net.Conn
+	n   int
+	err error
+}
+
+func (s backpackShortWriter) Write([]byte) (int, error) { return s.n, s.err }
+
+func TestBackpackReadyFallbackAndShortWrite(t *testing.T) {
+	old := readyWriteMode
+	defer func() { readyWriteMode = old }()
+	readyWriteMode = "contiguous"
+	payload := make([]byte, maxPlaintext)
+	tail := make([]byte, 32)
+	conn := backpackReadyConn(nil)
+	first := backpackReadyRecord(t, conn, payload)
+	seq := conn.out.seq
+	conn.bytesSent = 0
+	if _, ok := conn.readyWriteTail(recordTypeApplicationData, first, tail); ok {
+		t.Fatal("early dynamic sizing must use the single-record path")
+	}
+	conn.bytesSent = recordSizeBoostThreshold
+	if _, ok := conn.readyWriteTail(recordTypeApplicationData, first[:len(first):len(first)], tail); ok {
+		t.Fatal("insufficient scratch capacity must use the single-record path")
+	}
+	if _, ok := conn.readyWriteTail(recordTypeApplicationData, first, nil); ok || conn.out.seq != seq {
+		t.Fatal("a single record must leave sequence handling unchanged")
+	}
+	failed := errors.New("injected partial write")
+	for _, tc := range []struct {
+		sent, accepted int
+		injected, want error
+	}{
+		{99, 0, failed, failed}, {100, 90, failed, failed},
+		{101, 90, nil, io.ErrShortWrite}, {135, 120, nil, nil},
+	} {
+		conn.conn = backpackShortWriter{n: tc.sent, err: tc.injected}
+		sent, err := conn.readySubmit(100, make([]byte, 135))
+		n := readyPlaintextAccepted(sent, 100, 135, 90, 30)
+		if !errors.Is(err, tc.want) || n != tc.accepted {
+			t.Fatalf("wire %d: got (%d, %v), want (%d, %v)", sent, n, err, tc.accepted, tc.want)
+		}
+	}
+}
+
+func TestBackpackReadyDeadlineAndCancellation(t *testing.T) {
+	old := readyWriteMode
+	defer func() { readyWriteMode = old }()
+	for _, mode := range []string{"contiguous", "vector"} {
+		for _, action := range []string{"deadline", "local-cancel", "peer-reset"} {
+			t.Run(mode+"/"+action, func(t *testing.T) {
+				readyWriteMode = mode
+				sender, receiver := backpackReadyTCPPair(t)
+				switch action {
+				case "deadline":
+					_ = sender.SetWriteDeadline(time.Now().Add(-time.Second))
+				case "local-cancel":
+					_ = sender.Close()
+				case "peer-reset":
+					_ = receiver.SetLinger(0)
+					_ = receiver.Close()
+					_ = sender.SetReadDeadline(time.Now().Add(time.Second))
+					var b [1]byte
+					if _, err := sender.Read(b[:]); err == nil {
+						t.Fatal("expected peer reset")
+					}
+				}
+				conn := backpackReadyConn(sender)
+				_, err := conn.readySubmit(16, make([]byte, 32))
+				if err == nil {
+					t.Fatal("expected failure on interrupted socket")
+				}
+				if action == "deadline" {
+					var e net.Error
+					if !errors.As(err, &e) || !e.Timeout() {
+						t.Fatalf("deadline: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
