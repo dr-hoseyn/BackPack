@@ -15,7 +15,6 @@ PORT = re.compile(r'sin6?_port=htons\((\d+)\)')
 DURATION = re.compile(r'<([0-9.]+)>\s*$')
 TLS = re.compile(r'"\\x17\\x03\\x03\\x([0-9a-f]{2})\\x([0-9a-f]{2})')
 READS = {'read', 'readv', 'recvfrom', 'recvmsg'}
-PROFILE_DIVIDER = '-----------+-------------------------------------------------------'
 
 def pct(values, p):
     if not values:
@@ -44,16 +43,21 @@ def sizes(values):
 def trace_summary(run, directory):
     groups = collections.defaultdict(list)
     unmatched = collections.Counter()
-    for role in ('server', 'client'):
-        relay_port = run['entry_port'] if role == 'server' else run['backend_port']
-        carrier_port = run['tunnel_port']
-        def classify(ports):
-            if carrier_port in ports and relay_port not in ports: return 'carrier'
-            if relay_port in ports and carrier_port not in ports: return 'relay'
-            if relay_port in ports and carrier_port in ports:
-                raise RuntimeError(f'Ambiguous TCP ports: {ports}')
-            return None
+    port_sites = {
+        run['tunnel_port']: 'carrier',
+        run['entry_port']: 'entry',
+        run['backend_port']: 'backend',
+    }
+    if len(port_sites) != 3:
+        raise RuntimeError(f'{directory}: measurement ports must be distinct')
 
+    def classify(ports):
+        sites = {port_sites[p] for p in ports if p in port_sites}
+        if len(sites) > 1:
+            raise RuntimeError(f'{directory}: ambiguous TCP endpoints {ports}')
+        return next(iter(sites), None)
+
+    for role in ('server', 'client'):
         snapshot = json.loads((directory / f'{role}.strace.initial.json').read_text())
         by_inode = {}
         for net_table in ('tcp','tcp6'):
@@ -67,8 +71,8 @@ def trace_summary(run, directory):
         for fd, description in snapshot['fds'].items():
             if description.startswith('socket:['):
                 number += 1
-                layer = by_inode.get(description.removeprefix('socket:[').removesuffix(']'))
-                if layer is not None: known[int(fd)] = (layer, number)
+                site = by_inode.get(description.removeprefix('socket:[').removesuffix(']'))
+                if site is not None: known[int(fd)] = (site, number)
                 else: unknown.add(int(fd))
 
         lifecycle = {'accept', 'accept4', 'connect', 'close', 'dup', 'dup2', 'dup3'}
@@ -101,11 +105,11 @@ def trace_summary(run, directory):
                 continue
             if op == 'connect':
                 p = PORT.search(args)
-                layer = classify({int(p[1])}) if p else None
-                if layer:
+                site = classify({int(p[1])}) if p else None
+                if site:
                     number += 1
                     unknown.discard(fd)
-                    known[fd] = (layer,number)
+                    known[fd] = (site,number)
                 elif p:
                     unknown.add(fd)
                 continue
@@ -122,21 +126,22 @@ def trace_summary(run, directory):
             if fd not in known:
                 if fd in unknown and returned > 0: unmatched[role+'_unknown_socket_positive'] += 1
                 continue
-            layer, stream = known[fd]
+            site, stream = known[fd]
             direction = 'read' if op in READS else 'write'
             if op == 'splice':
                 raise RuntimeError('Unexpected splice on TCP endpoint: direction needs explicit attribution')
             vector_lengths = re.findall(r'iov_len=(\d+)', args)
             requested_match = re.search(r', (\d+)$', args) if op in ('read', 'write') else None
             requested = sum(map(int, vector_lengths)) if vector_lengths else int(requested_match[1]) if requested_match else None
-            header = TLS.search(args) if layer == 'carrier' and op == 'write' else None
+            header = TLS.search(args) if site == 'carrier' and op == 'write' else None
             record = bool(header and int(''.join(header.groups()), 16) + 5 == returned == requested)
-            groups[(role, layer, direction)].append((stamp, stream, op, returned, errno, requested, record, seconds))
-    if len(groups) != 8 or any(unmatched.values()):
-        raise RuntimeError(f'{directory}: expected 8 unambiguous groups, got {list(groups)}; {unmatched}')
+            groups[(role, site, direction)].append((stamp, stream, op, returned, errno, requested, record, seconds))
+    if unmatched:
+        raise RuntimeError(f'{directory}: could not attribute socket events: {unmatched}')
     mb = (run['bulk_round_trip_bytes'] + run['probe_round_trip_bytes']) / 1e6
     rows = []
-    for (role, layer, direction), events in sorted(groups.items()):
+    for (role, site, direction), events in sorted(groups.items()):
+        layer = 'carrier' if site == 'carrier' else 'relay'
         successful = [e[3] for e in events if e[3] > 0]
         requested = [e[5] for e in events if e[5] is not None]
         record_writes = [e for e in events if e[-2]]
@@ -158,7 +163,7 @@ def trace_summary(run, directory):
                         size_eligible += 1
                         pair_end = index+1
         rows.append({
-            'role':role,'layer':layer,'direction':direction,'attempts':len(events),
+            'role':role,'layer':layer,'endpoint':site,'direction':direction,'attempts':len(events),
             'positive':len(successful),'eof':sum(e[3] == 0 for e in events),
             'errors':dict(collections.Counter(e[4] or 'UNKNOWN' for e in events if e[3]<0)),
             'operations':dict(collections.Counter(e[2] for e in events)),
@@ -178,14 +183,17 @@ def trace_summary(run, directory):
             'small_adjacent_tls_within_500us_strace':paired_small,
         })
     expected = (run['bulk_round_trip_bytes']+run['probe_round_trip_bytes'])//2
-    for row in rows:
-        if row['layer']=='relay' and row['bytes_returned'] != expected:
-            raise RuntimeError(f"{directory}: {row['role']} relay {row['direction']} counted {row['bytes_returned']} bytes; expected {expected}")
-    for direction,other in (('read','write'),('write','read')):
-        first=next(r for r in rows if r['layer']=='carrier' and r['role']=='server' and r['direction']==direction)
-        second=next(r for r in rows if r['layer']=='carrier' and r['role']=='client' and r['direction']==other)
-        if abs(first['bytes_returned']-second['bytes_returned']) > 0.002*expected:
-            raise RuntimeError(f"{directory}: carrier data did not reconcile across peers")
+    for site in ('entry', 'backend'):
+        for direction in ('read', 'write'):
+            total = sum(row['bytes_returned'] for row in rows if row['endpoint'] == site and row['direction'] == direction)
+            if total != expected:
+                raise RuntimeError(f'{directory}: {site} relay {direction} counted {total} bytes; expected {expected}')
+    carrier = {(r['role'], r['direction']): r['bytes_returned'] for r in rows if r['layer'] == 'carrier'}
+    for direction, opposite in (('read', 'write'), ('write', 'read')):
+        first = carrier.get(('server', direction), 0)
+        second = carrier.get(('client', opposite), 0)
+        if not first or not second or abs(first - second) > 0.002 * expected:
+            raise RuntimeError(f'{directory}: carrier data did not reconcile across peers')
     return rows
 
 def clean_record(run):

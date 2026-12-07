@@ -30,7 +30,7 @@ type total struct {
 	ByDetail  map[string]map[string]int64 `json:"by_detail"`
 }
 
-var components = []string{"relay", "carrier", "tls", "websocket", "smux", "other", "instrumentation"}
+var components = []string{"relay", "carrier", "tls", "websocket", "smux", "runtime", "unclassified", "instrumentation"}
 
 func frames(s *profile.Sample) []location {
 	var out []location
@@ -56,7 +56,7 @@ func has(stack []location, pieces ...string) bool {
 
 func classify(stack []location) (component, detail string, owner location) {
 	if len(stack) == 0 {
-		return "other", "unknown", location{}
+		return "unclassified", "unknown", location{}
 	}
 	leaf := stack[0]
 	if has(stack, "runtime/pprof.", "net/http/pprof.", "TestWSSMuxIOPeer.func") {
@@ -80,7 +80,7 @@ func classify(stack []location) (component, detail string, owner location) {
 				}
 			}
 		}
-		return "other", "unassigned_syscall", leaf
+		return "unclassified", "unassigned_syscall", leaf
 	}
 	if has(stack[:1], "gcmAesEnc", "gcmAesDec", "gcmAesGCM", "gcmAesX", "gcmEnc", "gcmDec") {
 		detail := "aes_gcm_other"
@@ -99,7 +99,7 @@ func classify(stack []location) (component, detail string, owner location) {
 	// component was higher in the same stack. Copies and allocations inherit
 	// from the nearest recognizable caller.
 	if strings.HasPrefix(leaf.Function, "runtime.") && !has(stack[:1], "runtime.memmove", "runtime.slicecopy", "runtime.memclrNoHeapPointers", "runtime.mallocgc", "runtime.newobject", "runtime.growslice", "runtime.makeslice", "runtime.convT") {
-		return "other", "runtime", leaf
+		return "runtime", "runtime", leaf
 	}
 	for _, f := range stack {
 		name := f.Function
@@ -139,7 +139,7 @@ func classify(stack []location) (component, detail string, owner location) {
 			return "carrier", "io_adapter", f
 		}
 	}
-	return "other", "unassigned", leaf
+	return "unclassified", "unassigned", leaf
 }
 func parse(name string) *profile.Profile {
 	f, err := os.Open(name)

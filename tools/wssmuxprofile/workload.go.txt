@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -37,13 +38,13 @@ const ioProfileProbeWorkers = 4
 const ioProfileProbeBytes = 64
 
 type ioProfileResult struct {
-	Role    string  `json:"role"`
-	UserCPU float64 `json:"user_cpu_seconds"`
-	SysCPU  float64 `json:"system_cpu_seconds"`
-	Allocs  uint64  `json:"allocs"`
-	Bytes   uint64  `json:"allocated_bytes"`
-	PeakRSSKiB int64 `json:"peak_rss_kib"`
-	HeapInuse uint64 `json:"heap_inuse_bytes"`
+	Role       string  `json:"role"`
+	UserCPU    float64 `json:"user_cpu_seconds"`
+	SysCPU     float64 `json:"system_cpu_seconds"`
+	Allocs     uint64  `json:"allocs"`
+	Bytes      uint64  `json:"allocated_bytes"`
+	PeakRSSKiB int64   `json:"peak_rss_kib"`
+	HeapInuse  uint64  `json:"heap_inuse_bytes"`
 }
 
 func TestWSSMuxIOPeer(t *testing.T) {
@@ -52,6 +53,14 @@ func TestWSSMuxIOPeer(t *testing.T) {
 		t.SkipNow()
 	}
 	mode, dir := os.Getenv("BP_IO_MODE"), os.Getenv("BP_IO_DIR")
+	if mode == "trace" {
+		// In Yama mode 1 the harness can authorize its own test peer to be
+		// traced by strace, which is another child of that harness.
+		if err := unix.Prctl(unix.PR_SET_PTRACER, uintptr(os.Getppid()), 0, 0, 0); err != nil && !errors.Is(err, unix.EINVAL) {
+			t.Fatalf("authorize the test harness to trace this peer: %v", err)
+		}
+	}
+
 	var tunnelPort, entryPort int
 	if _, err := fmt.Sscan(os.Getenv("BP_IO_PORTS"), &tunnelPort, &entryPort); err != nil {
 		t.Fatal(err)
@@ -141,7 +150,7 @@ func TestWSSMuxIOPeer(t *testing.T) {
 	cpu := func(a, b unix.Timeval) float64 { return float64(b.Nano()-a.Nano()) / 1e9 }
 	data, err := json.Marshal(ioProfileResult{
 		Role: role, UserCPU: cpu(r1.Utime, r2.Utime), SysCPU: cpu(r1.Stime, r2.Stime),
-		Allocs: after.Mallocs - before.Mallocs, Bytes: after.TotalAlloc - before.TotalAlloc, PeakRSSKiB:r2.Maxrss, HeapInuse:after.HeapInuse,
+		Allocs: after.Mallocs - before.Mallocs, Bytes: after.TotalAlloc - before.TotalAlloc, PeakRSSKiB: r2.Maxrss, HeapInuse: after.HeapInuse,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -284,9 +293,9 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 	for entryPort == tunnelPort {
 		entryPort = freePort(t)
 	}
-	relay := launchIOPeer(t, "server", backend.addr, tunnelPort, entryPort)
+	serverPeer := launchIOPeer(t, "server", backend.addr, tunnelPort, entryPort)
 	time.Sleep(300 * time.Millisecond)
-	carrier := launchIOPeer(t, "client", backend.addr, tunnelPort, entryPort)
+	clientPeer := launchIOPeer(t, "client", backend.addr, tunnelPort, entryPort)
 	entry := fmt.Sprintf("127.0.0.1:%d", entryPort)
 	tun := &tunnel{Entry: entry}
 	if err := tun.waitReady(25 * time.Second); err != nil {
@@ -418,13 +427,13 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 
 	stops := []func(){}
 	if mode == "trace" {
-		stops = append(stops, traceIOPeer(t, relay, filepath.Join(dir, "server.strace")))
-		stops = append(stops, traceIOPeer(t, carrier, filepath.Join(dir, "client.strace")))
+		stops = append(stops, traceIOPeer(t, serverPeer, filepath.Join(dir, "server.strace")))
+		stops = append(stops, traceIOPeer(t, clientPeer, filepath.Join(dir, "client.strace")))
 	}
-	relay.send(t, "begin")
-	carrier.send(t, "begin")
-	relay.next(t, "IO_BEGIN")
-	carrier.next(t, "IO_BEGIN")
+	serverPeer.send(t, "begin")
+	clientPeer.send(t, "begin")
+	serverPeer.next(t, "IO_BEGIN")
+	clientPeer.next(t, "IO_BEGIN")
 	start := time.Now()
 	releaseOnce.Do(func() { close(release) })
 	var bulk []int64
@@ -457,10 +466,10 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 	}
 
 	elapsed := time.Since(start)
-	relay.send(t, "end")
-	carrier.send(t, "end")
+	serverPeer.send(t, "end")
+	clientPeer.send(t, "end")
 	peerData := []ioProfileResult{}
-	for _, p := range []ioProfilingPeer{relay, carrier} {
+	for _, p := range []ioProfilingPeer{serverPeer, clientPeer} {
 		var res ioProfileResult
 		if err := json.Unmarshal([]byte(p.next(t, "IO_PEER ")), &res); err != nil {
 			t.Fatal(err)
@@ -470,8 +479,8 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 	for _, stop := range stops {
 		stop()
 	}
-	relay.send(t, "exit")
-	carrier.send(t, "exit")
+	serverPeer.send(t, "exit")
+	clientPeer.send(t, "exit")
 	_, backendPortText, _ := net.SplitHostPort(backend.addr)
 	backendPort, _ := strconv.Atoi(backendPortText)
 	report := map[string]any{

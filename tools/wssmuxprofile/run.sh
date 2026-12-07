@@ -19,7 +19,17 @@ go version
 strace -V
 tcpdump --version
 printf '%s\t%s\n' "$baseline" "$candidate" > "$out/revisions.tsv"
-{ uname -a; go version; lscpu; strace -V; tcpdump --version; } > "$out/environment.txt" 2>&1
+{
+  uname -a
+  go version
+  lscpu
+  strace -V
+  tcpdump --version
+  printf 'Trace UID: %s\n' "$(id -u)"
+  if [[ -r /proc/sys/kernel/yama/ptrace_scope ]]; then
+    printf 'Yama ptrace_scope: %s\n' "$(cat /proc/sys/kernel/yama/ptrace_scope)"
+  fi
+} > "$out/environment.txt" 2>&1
 
 for role in base head; do
   sha="$baseline"
@@ -43,9 +53,7 @@ for mode in clean trace profile alloc; do
       for role in $order; do
         dir="$out/$mode-$traffic-$role-$sample"
         mkdir "$dir"
-        launch=(env)
         if [[ "$mode" == trace ]]; then
-          launch=("${privileged[@]}" env)
           # Capture only IPv4 loopback packets whose payload starts with a
           # TLS handshake record. Measure latency on a separate clean pass.
           "${privileged[@]}" timeout -s INT 8s tcpdump -Z root -i lo -U -s4096 \
@@ -54,14 +62,14 @@ for mode in clean trace profile alloc; do
           capture=$!
           sleep .3
         fi
-        "${launch[@]}" GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$role" \
+        env GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$role" \
           BP_IO_SAMPLE="$sample" BP_IO_DIR="$dir" BP_IO_FRAME=32768 \
           "$work/io-$role.test" -test.run='^TestWSSMuxIOBenchmark$' -test.v -test.timeout=3m 2>&1 | tee "$dir/test.log"
         if [[ "$mode" == trace ]]; then
           rc=0
           wait "$capture" || rc=$?
           if [[ "$rc" != 0 && "$rc" != 124 ]]; then exit "$rc"; fi
-          if [[ $(id -u) != 0 ]]; then sudo -n chown -R "$(id -u):$(id -g)" "$dir"; fi
+          if [[ $(id -u) != 0 ]]; then sudo -n chown "$(id -u):$(id -g)" "$dir/handshake.pcap"; fi
         fi
         if [[ "$mode" == profile || "$mode" == alloc ]]; then
           kind=cpu
@@ -73,3 +81,4 @@ for mode in clean trace profile alloc; do
   done
 done
 python3 "$here/trace.py" "$out" > "$out/summary.json"
+python3 "$here/report.py" "$out" > "$out/study.json"
