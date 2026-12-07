@@ -1,0 +1,491 @@
+//go:build linux
+
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/backpack/backpack/internal/client"
+	"github.com/backpack/backpack/internal/server"
+	"golang.org/x/sys/unix"
+)
+
+const ioProfileToken = "wssmux-local-benchmark-only-0123456789"
+const ioProfileWorkers = 8
+const ioProfileOps = 32
+const ioProfileChunk = 256 << 10
+const ioProfileProbes = 64
+const ioProfileProbeWorkers = 4
+const ioProfileProbeBytes = 64
+
+type ioProfileResult struct {
+	Role    string  `json:"role"`
+	UserCPU float64 `json:"user_cpu_seconds"`
+	SysCPU  float64 `json:"system_cpu_seconds"`
+	Allocs  uint64  `json:"allocs"`
+	Bytes   uint64  `json:"allocated_bytes"`
+	PeakRSSKiB int64 `json:"peak_rss_kib"`
+	HeapInuse uint64 `json:"heap_inuse_bytes"`
+}
+
+func TestWSSMuxIOPeer(t *testing.T) {
+	role := os.Getenv("BP_IO_PEER")
+	if role == "" {
+		t.SkipNow()
+	}
+	mode, dir := os.Getenv("BP_IO_MODE"), os.Getenv("BP_IO_DIR")
+	var tunnelPort, entryPort int
+	if _, err := fmt.Sscan(os.Getenv("BP_IO_PORTS"), &tunnelPort, &entryPort); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "profile" {
+		runtime.MemProfileRate = 64 << 10
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const tr = "wssmux"
+	frame := 32768
+	if os.Getenv("BP_IO_FRAME") == "65535" {
+		frame = 65535
+	}
+	if role == "server" {
+		c := baseServerConfig(tr, tunnelPort, entryPort, os.Getenv("BP_IO_BACKEND"), ioProfileToken)
+		c.MaxReceiveBuffer, c.MaxStreamBuffer = 16<<20, 8<<20
+		c.MaxFrameSize = frame
+		c.MuxCon = 32
+		go server.NewServer(c, ctx).Start()
+	} else {
+		c := baseClientConfig(tr, fmt.Sprintf("127.0.0.1:%d", tunnelPort), ioProfileToken, nil)
+		c.MaxReceiveBuffer, c.MaxStreamBuffer = 16<<20, 8<<20
+		c.MaxFrameSize = frame
+		c.AggressivePool = false
+		go client.NewClient(c, ctx).Start()
+	}
+
+	var cpuFile *os.File
+	var before, after runtime.MemStats
+	var r1, r2 unix.Rusage
+	profileSnapshot := func(name string) {
+		t.Helper()
+		runtime.GC()
+		runtime.GC()
+		f, err := os.Create(filepath.Join(dir, role+"-"+name+".pb"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = pprof.Lookup("allocs").WriteTo(f, 0)
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("profile snapshot: %v / %v", err, closeErr)
+		}
+	}
+	next := func(in *bufio.Scanner, value string) {
+		t.Helper()
+		if !in.Scan() || in.Text() != value {
+			t.Fatalf("expected command %s, got %s: %v", value, in.Text(), in.Err())
+		}
+	}
+	in := bufio.NewScanner(os.Stdin)
+	fmt.Println("IO_READY")
+	next(in, "begin")
+	if mode == "profile" {
+		profileSnapshot("alloc-start")
+		var err error
+		cpuFile, err = os.Create(filepath.Join(dir, role+"-cpu.pb"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pprof.StartCPUProfile(cpuFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.ReadMemStats(&before)
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &r1); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("IO_BEGIN")
+	next(in, "end")
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &r2); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if mode == "profile" {
+		pprof.StopCPUProfile()
+		if err := cpuFile.Close(); err != nil {
+			t.Fatal(err)
+		}
+		profileSnapshot("alloc-end")
+	}
+	cpu := func(a, b unix.Timeval) float64 { return float64(b.Nano()-a.Nano()) / 1e9 }
+	data, err := json.Marshal(ioProfileResult{
+		Role: role, UserCPU: cpu(r1.Utime, r2.Utime), SysCPU: cpu(r1.Stime, r2.Stime),
+		Allocs: after.Mallocs - before.Mallocs, Bytes: after.TotalAlloc - before.TotalAlloc, PeakRSSKiB:r2.Maxrss, HeapInuse:after.HeapInuse,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("IO_PEER %s\n", data)
+	next(in, "exit")
+}
+
+type ioProfilingPeer struct {
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output *bufio.Scanner
+}
+
+func (p ioProfilingPeer) next(t *testing.T, prefix string) string {
+	t.Helper()
+	for p.output.Scan() {
+		s := p.output.Text()
+		if strings.HasPrefix(s, prefix) {
+			return strings.TrimPrefix(s, prefix)
+		}
+		t.Log(s)
+	}
+	t.Fatalf("peer did not produce %q: %v", prefix, p.output.Err())
+	return ""
+}
+func (p ioProfilingPeer) send(t *testing.T, msg string) {
+	t.Helper()
+	if _, err := fmt.Fprintln(p.input, msg); err != nil {
+		t.Fatal(err)
+	}
+}
+func launchIOPeer(t *testing.T, role, backend string, tunnelPort, entryPort int) ioProfilingPeer {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWSSMuxIOPeer$", "-test.timeout=4m")
+	cmd.Env = append(os.Environ(), "BP_IO_PEER="+role, "BP_IO_BACKEND="+backend,
+		fmt.Sprintf("BP_IO_PORTS=%d %d", tunnelPort, entryPort))
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = input.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	p := ioProfilingPeer{cmd, input, bufio.NewScanner(output)}
+	p.next(t, "IO_READY")
+	return p
+}
+func traceIOPeer(t *testing.T, p ioProfilingPeer, prefix string) func() {
+	t.Helper()
+	cmd := exec.Command("strace", "-ff", "-qq", "-ttt", "-T", "-xx", "-s", "5", "-e",
+		"trace=read,write,readv,writev,recvfrom,sendto,recvmsg,sendmsg,splice,accept,accept4,connect,close,dup,dup2,dup3",
+		"-o", prefix, "-p", strconv.Itoa(p.cmd.Process.Pid))
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
+	t.Cleanup(stop)
+	expected := "TracerPid:\t" + strconv.Itoa(cmd.Process.Pid) + "\n"
+	target := fmt.Sprintf("/proc/%d/status", p.cmd.Process.Pid)
+	until := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(target)
+		if strings.Contains(string(data), expected) {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("strace failed to attach %s", prefix)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	pid := p.cmd.Process.Pid
+	snapshot := map[string]any{}
+	for _, network := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, network))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		snapshot[network] = string(data)
+	}
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{}
+	for _, entry := range entries {
+		if name, err := os.Readlink(filepath.Join(dir, entry.Name())); err == nil {
+			links[entry.Name()] = name
+		}
+	}
+	snapshot["fds"] = links
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prefix+".initial.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return stop
+}
+
+type ioSeries struct {
+	ns         []int64
+	duringBulk []int64
+	fresh      bool
+	err        error
+}
+
+func ioPercentile(values []int64, pct int) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	slices.Sort(values)
+	return float64(values[(len(values)*pct+99)/100-1]) / 1e6
+}
+
+func TestWSSMuxIOBenchmark(t *testing.T) {
+	mode, traffic, dir := os.Getenv("BP_IO_MODE"), os.Getenv("BP_IO_TRAFFIC"), os.Getenv("BP_IO_DIR")
+	if dir == "" || (traffic != "bulk" && traffic != "mixed") || (mode != "clean" && mode != "trace" && mode != "profile") {
+		t.SkipNow()
+	}
+	ops := 256
+	if mode == "trace" {
+		ops = 16
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	backend := startEchoBackend(t)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	// freePort closes its test listener. Keep the two requested roles distinct.
+	for entryPort == tunnelPort {
+		entryPort = freePort(t)
+	}
+	relay := launchIOPeer(t, "server", backend.addr, tunnelPort, entryPort)
+	time.Sleep(300 * time.Millisecond)
+	carrier := launchIOPeer(t, "client", backend.addr, tunnelPort, entryPort)
+	entry := fmt.Sprintf("127.0.0.1:%d", entryPort)
+	tun := &tunnel{Entry: entry}
+	if err := tun.waitReady(25 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	payload := randomPayload(t, ioProfileChunk)
+	probePayload := payload[:ioProfileProbeBytes]
+	var wg sync.WaitGroup
+	release := make(chan struct{})
+	ready := make(chan error, ioProfileWorkers)
+	done := make(chan ioSeries, ioProfileWorkers)
+	probeDone := make(chan ioSeries, 2*ioProfileProbeWorkers)
+	var releaseOnce sync.Once
+	var bulkDone atomic.Bool
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }); wg.Wait() })
+	exchange := func(c net.Conn, data, got []byte) error {
+		w := make(chan error, 1)
+		go func() {
+			n, err := c.Write(data)
+			if err == nil && n != len(data) {
+				err = io.ErrShortWrite
+			}
+			w <- err
+		}()
+		_, err := io.ReadFull(c, got)
+		if werr := <-w; werr != nil {
+			return werr
+		}
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(data, got) {
+			return fmt.Errorf("payload mismatch")
+		}
+		return nil
+	}
+	for range ioProfileWorkers {
+		c, err := net.DialTimeout("tcp", entry, 4*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			defer c.Close()
+			got := make([]byte, len(payload))
+			_ = c.SetDeadline(time.Now().Add(130 * time.Second))
+			for range 4 {
+				if err := exchange(c, payload, got); err != nil {
+					ready <- err
+					return
+				}
+			}
+			ready <- nil
+			<-release
+			s := ioSeries{ns: make([]int64, 0, ops)}
+			for range ops {
+				start := time.Now()
+				if err := exchange(c, payload, got); err != nil {
+					s.err = err
+					break
+				}
+				s.ns = append(s.ns, time.Since(start).Nanoseconds())
+			}
+			done <- s
+		})
+	}
+	for range ioProfileWorkers {
+		if err := <-ready; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if traffic == "mixed" {
+		for _, fresh := range []bool{false, true} {
+			for range ioProfileProbeWorkers {
+				var established net.Conn
+				if !fresh {
+					var err error
+					established, err = net.DialTimeout("tcp", entry, 4*time.Second)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var warm [ioProfileProbeBytes]byte
+					_ = established.SetDeadline(time.Now().Add(130 * time.Second))
+					if err := exchange(established, probePayload, warm[:]); err != nil {
+						established.Close()
+						t.Fatal(err)
+					}
+				}
+				wg.Go(func() {
+					if established != nil {
+						defer established.Close()
+					}
+					<-release
+					s := ioSeries{ns: make([]int64, 0, ioProfileProbes), fresh: fresh}
+					var response [ioProfileProbeBytes]byte
+					for range ioProfileProbes {
+						underLoad := !bulkDone.Load()
+						start := time.Now()
+						c := established
+						if fresh {
+							var err error
+							c, err = net.DialTimeout("tcp", entry, 8*time.Second)
+							if err != nil {
+								s.err = err
+								break
+							}
+							_ = c.SetDeadline(time.Now().Add(8 * time.Second))
+						}
+						err := exchange(c, probePayload, response[:])
+						if fresh {
+							c.Close()
+						}
+						if err != nil {
+							s.err = err
+							break
+						}
+						measured := time.Since(start).Nanoseconds()
+						if underLoad && !bulkDone.Load() {
+							s.duringBulk = append(s.duringBulk, measured)
+						}
+						s.ns = append(s.ns, measured)
+						time.Sleep(time.Millisecond)
+					}
+					probeDone <- s
+				})
+			}
+		}
+	}
+
+	stops := []func(){}
+	if mode == "trace" {
+		stops = append(stops, traceIOPeer(t, relay, filepath.Join(dir, "server.strace")))
+		stops = append(stops, traceIOPeer(t, carrier, filepath.Join(dir, "client.strace")))
+	}
+	relay.send(t, "begin")
+	carrier.send(t, "begin")
+	relay.next(t, "IO_BEGIN")
+	carrier.next(t, "IO_BEGIN")
+	start := time.Now()
+	releaseOnce.Do(func() { close(release) })
+	var bulk []int64
+	for range ioProfileWorkers {
+		result := <-done
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		bulk = append(bulk, result.ns...)
+	}
+	bulkDone.Store(true)
+	bulkElapsed := time.Since(start)
+	var existing, fresh ioSeries
+	if traffic == "mixed" {
+		for range 2 * ioProfileProbeWorkers {
+			sample := <-probeDone
+			if sample.err != nil {
+				t.Fatal(sample.err)
+			}
+			series := &existing
+			if sample.fresh {
+				series = &fresh
+			}
+			series.ns = append(series.ns, sample.ns...)
+			series.duringBulk = append(series.duringBulk, sample.duringBulk...)
+		}
+		if len(existing.duringBulk) == 0 || len(fresh.duringBulk) == 0 {
+			t.Fatal("mixed probes did not overlap bulk")
+		}
+	}
+
+	elapsed := time.Since(start)
+	relay.send(t, "end")
+	carrier.send(t, "end")
+	peerData := []ioProfileResult{}
+	for _, p := range []ioProfilingPeer{relay, carrier} {
+		var res ioProfileResult
+		if err := json.Unmarshal([]byte(p.next(t, "IO_PEER ")), &res); err != nil {
+			t.Fatal(err)
+		}
+		peerData = append(peerData, res)
+	}
+	for _, stop := range stops {
+		stop()
+	}
+	relay.send(t, "exit")
+	carrier.send(t, "exit")
+	_, backendPortText, _ := net.SplitHostPort(backend.addr)
+	backendPort, _ := strconv.Atoi(backendPortText)
+	report := map[string]any{
+		"mode": mode, "traffic": traffic, "rev": os.Getenv("BP_IO_REV"), "sample": os.Getenv("BP_IO_SAMPLE"),
+		"entry_port": entryPort, "tunnel_port": tunnelPort, "backend_port": backendPort,
+		"bulk_operations": len(bulk), "bulk_round_trip_bytes": 2 * len(bulk) * ioProfileChunk,
+		"probe_round_trip_bytes": 2 * (len(existing.ns) + len(fresh.ns)) * ioProfileProbeBytes,
+		"seconds":                elapsed.Seconds(), "bulk_seconds": bulkElapsed.Seconds(), "bulk_p99_ms": ioPercentile(bulk, 99),
+		"existing_probe_p99_ms": ioPercentile(existing.duringBulk, 99), "fresh_probe_p99_ms": ioPercentile(fresh.duringBulk, 99),
+		"existing_probes_during_bulk": len(existing.duringBulk), "fresh_probes_during_bulk": len(fresh.duringBulk),
+		"peers": peerData,
+	}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("WSSMUX_IO %s\n", data)
+}

@@ -1,0 +1,88 @@
+name: WSSMux relay coalescing validation
+on:
+  push:
+    branches: [codex/wssmux-relay-io-validation]
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Alternate production relay baseline and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq strace
+          fi
+          go version
+          uname -a
+          fixture="$PWD/tools/relay-validation/wssmux_fixture.go.txt"
+          candidate=$(git rev-parse HEAD^)
+          baseline=$(git rev-parse "$candidate^")
+          results="$RUNNER_TEMP/wssmux-relay"
+          mkdir -p "$results"
+          printf '%s\t%s\n' "$baseline" "$candidate" | tee "$results/revisions.tsv"
+          for label in base head; do
+            sha="$baseline"
+            if [[ "$label" == head ]]; then sha="$candidate"; fi
+            tree="$RUNNER_TEMP/relay-$label"
+            git worktree add --detach "$tree" "$sha"
+            cp "$fixture" "$tree/internal/e2e/local_wssmux_io_bench_test.go"
+            (cd "$tree" && go test -c -o "$RUNNER_TEMP/io-$label.test" ./internal/e2e)
+          done
+          for mode in clean trace; do
+            for traffic in bulk mixed; do
+              samples="1 2 3 4 5"
+              if [[ "$mode" == trace ]]; then samples=1; fi
+              for sample in $samples; do
+                order="base head"
+                if (( sample % 2 == 0 )); then order="head base"; fi
+                for label in $order; do
+                  dir="$results/$mode-$traffic-$label-$sample"
+                  mkdir "$dir"
+                  launcher=(env)
+                  if [[ "$mode" == trace ]]; then launcher=(sudo env); fi
+                  "${launcher[@]}" GOMAXPROCS=4 BP_IO_MODE="$mode" BP_IO_TRAFFIC="$traffic" BP_IO_REV="$label" \
+                    BP_IO_SAMPLE="$sample" BP_IO_DIR="$dir" BP_IO_FRAME=32768 \
+                    "$RUNNER_TEMP/io-$label.test" -test.run='^TestWSSMuxIOBenchmark$' -test.v -test.timeout=3m 2>&1 | tee "$dir/test.log"
+                done
+              done
+            done
+          done
+          python3 tools/relay-validation/summarize.py "$results" > "$results/summary.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-relay-native
+          path: ${{ runner.temp }}/wssmux-relay/
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Race-test relay, metrics and vendored smux
+        run: |
+          go test -race ./internal/utils/handlers ./internal/metrics -count=3 -timeout=4m
+          go test -race github.com/xtaci/smux -run '^Test(StreamReadCoalesced|StreamWaitRead|StreamRecycleTokens|HalfClose)' -count=5 -timeout=2m -v
+      - name: Race-test forwarding, FIN, carrier loss and mixed connections
+        run: |
+          go test -race ./internal/e2e -run '^(TestWSMuxNegotiatedVersionsCarryRealTraffic|TestWSMuxHalfCloseTimeoutClosesIdleForward|TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic|TestWSSMuxSteersFreshTrafficAwayFromAnOpenBulkStream)$' -count=2 -v -timeout=5m
+          go test -race ./internal/e2e -run '^TestTransportConcurrentConnections$/^wssmux$' -count=5 -v -timeout=3m
