@@ -305,7 +305,9 @@ addresses as well as fallbacks. A quick timeout and its continuation count
 as one failure for backoff. An explicit admission-limit response uses its
 own short cooldown. Other available routes can continue to serve the pool.
 Established carriers use smux keepalives to detect a silent peer. The client
-reconciles lost capacity with the current pool target.
+reconciles lost capacity with the current pool target. As replacement carriers
+become ready, the client can use the freed upgrade slots to restore the
+configured warm pool before the next sizing tick. A new loss stops that refill.
 
 The WSS Mux client increases that target after three consecutive one-second
 samples with all installed carriers in use and CPU headroom. It looks for
@@ -317,9 +319,10 @@ still open carriers for queued users within the configured session and
 in-flight upgrade limits.
 During a short cooldown, the client can coalesce a burst of server requests
 into one dial when a route becomes eligible within the pairing window.
-An interrupted connection during upgrade or an HTTP 503 without a
-capacity-limit indication can give a pending request one recovery round
-within that window, subject to route cooldown and upgrade limits.
+An interrupted connection during upgrade, including while reading a negotiated
+admission confirmation, or an HTTP 503 without a capacity-limit indication can
+give a pending request one recovery round within that window, subject to route
+cooldown and upgrade limits.
 
 Updated peers negotiate per-carrier idle retirement. After a peak, an unused
 carrier can retire even while a different carrier still carries a long-lived
@@ -430,10 +433,12 @@ Ordinary listeners use ordinary carriers even when they are congested. When
 all ordinary carriers are full or opening streams, ordinary requests wait
 within their pairing deadline and interactive requests can still use the
 reserve. Ordinary listeners can borrow the reserve when it is the only
-eligible carrier. The two request classes share the local user queue. Each
-class leaves one slot available to the other, including when one class
-fills the queue before the other arrives. A configured queue size of one
-gets a second slot so each class can wait. Bulk gets a turn after at most three
+eligible carrier. A slow ordinary stream opening stays on its current carrier
+while the only ready sibling is a reserve that it cannot borrow.
+The two request classes share the local user queue. Each class leaves one slot
+available to the other, including when one class fills the queue before the
+other arrives. A configured queue size of one gets a second slot so each class
+can wait. Bulk gets a turn after at most three
 interactive admissions when a carrier can serve it. Leave the variable
 unset for the default FIFO scheduler. Compare
 fresh p95/p99 and sustained verified goodput on your path.

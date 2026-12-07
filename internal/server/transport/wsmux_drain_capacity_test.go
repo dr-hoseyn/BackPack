@@ -218,7 +218,7 @@ func newDrainTestGeneration(t *testing.T) (*WsMuxTransport, *wsMuxGen) {
 	}
 	go s.reconcileDrainCapacity(g)
 	if !g.seat.sit(g.ctx, func() {}, func() {
-		g.carrierRepairs = make(chan struct{}, 1)
+		g.carrierRepairs = make(chan int64, 1)
 	}, func(context.Context, func()) {}) {
 		t.Fatal("could not install the control owner")
 	}

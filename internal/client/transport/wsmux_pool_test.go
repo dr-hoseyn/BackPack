@@ -94,6 +94,81 @@ func TestWSSMuxCarrierFlappingCannotKeepWarmupDialing(t *testing.T) {
 	})
 }
 
+func TestWSSMuxRefillsTheWarmPoolAsReplacementCarriersBecomeReady(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		anotherLoss bool
+	}{
+		{name: "healthy replacements"},
+		{name: "replacement drops", anotherLoss: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const floor, pendingLimit = 4, 2
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: floor}, silentLogger())
+				atomic.StoreInt32(&client.poolConnections, floor)
+				var taken, attempts int32
+				dials := make(chan func(), floor)
+				go poolSizer{
+					ctx: ctx, log: silentLogger(), size: floor, maxSize: floor, maxPending: pendingLimit, mux: true,
+					adaptiveWS: true, open: &client.poolConnections, pending: &client.dialingConnections, taken: &taken,
+					sessionLost: client.poolLost, sessionReady: client.poolReady, dialSlotReleased: client.poolDialReleased,
+					startReservedDial: func(target int) bool {
+						finish, ok := client.beginPoolDial(target, pendingLimit)
+						if ok {
+							atomic.AddInt32(&attempts, 1)
+							dials <- finish
+						}
+						return ok
+					},
+				}.maintain()
+				synctest.Wait()
+				atomic.StoreInt32(&client.poolConnections, 0)
+				client.poolLost <- struct{}{}
+				synctest.Wait()
+				if got := len(dials); got != pendingLimit {
+					t.Fatalf("initial repair started %d dials, want %d", got, pendingLimit)
+				}
+				promote := func() {
+					t.Helper()
+					select {
+					case finish := <-dials:
+						atomic.AddInt32(&client.poolConnections, 1)
+						finish()
+						client.poolReady <- struct{}{}
+						synctest.Wait()
+					default:
+						t.Fatal("repair left no pending dial before reaching the floor")
+					}
+				}
+				promote()
+				if got := atomic.LoadInt32(&attempts); got != 3 {
+					t.Fatalf("after the first replacement became ready, got %d attempts, want 3 before the next tick", got)
+				}
+				if tt.anotherLoss {
+					atomic.AddInt32(&client.poolConnections, -1)
+					client.poolLost <- struct{}{}
+					synctest.Wait()
+					promote()
+					promote()
+					if got := atomic.LoadInt32(&attempts); got != 3 {
+						t.Fatalf("an unstable replacement wave started %d attempts, want 3", got)
+					}
+					return
+				}
+				for range floor - 1 {
+					promote()
+				}
+				if open, pending := atomic.LoadInt32(&client.poolConnections), atomic.LoadInt32(&client.dialingConnections); open != floor || pending != 0 {
+					t.Fatalf("before the next sizing tick: %d carriers and %d pending, want %d and 0", open, pending, floor)
+				}
+			})
+		})
+	}
+}
+
 func TestWSSMuxReadyCarrierResumesARepairBlockedByPendingDials(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

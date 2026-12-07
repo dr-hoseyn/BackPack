@@ -221,9 +221,8 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	// Either class can fill the queue up to the other class's reserved slot.
 	// The dequeue burst limit only protects requests that can enter the queue.
 	full := q.depth() >= q.limit || (q.interactive != nil && q.limit > 1 && entries.Len() >= q.limit-1)
-	// A WSSMux opener is off the ready list until OpenStream returns.
 	if q.closed || full ||
-		(requireWaiter && !slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool { return !w.unavailable() })) {
+		(requireWaiter && !q.hasRetryCarrier(entries == &q.entries)) {
 		if !q.closed && full {
 			q.capacityRejected++
 		}
@@ -260,6 +259,22 @@ func (q *muxLocalQueue) pushLocal(local LocalTCPConn, queued func(), requireWait
 	q.notify()
 	q.mu.Unlock()
 	return true
+}
+
+// A WSSMux opener stays off the ready list until it finishes opening. For
+// ordinary traffic, the interactive reserve counts only if it can be borrowed.
+// The caller holds the queue lock.
+func (q *muxLocalQueue) hasRetryCarrier(ordinary bool) bool {
+	var reserved *muxQueueWaiter
+	if i := q.interactive; ordinary && i != nil {
+		q.reserveInteractiveCarrier(i)
+		if i.hasOrdinaryCarrier() {
+			reserved = i.reserved
+		}
+	}
+	return slices.ContainsFunc(q.readyWaiters, func(w *muxQueueWaiter) bool {
+		return w != reserved && !w.unavailable()
+	})
 }
 
 // notify wakes one worker. A pop passes the wake to another worker when

@@ -28,6 +28,7 @@ type portForwarder struct {
 	ports         []string
 	acceptUDP     bool
 	batchUDPReads bool
+	udpQueueBytes int
 	queue         chan LocalTCPConn
 	muxQueue      *muxLocalQueue
 	limits        *limiter
@@ -130,7 +131,7 @@ func (f portForwarder) listen(localAddr, remoteAddr string) {
 
 	if f.acceptUDP {
 		// Keep listener ownership until the UDP socket and flows have closed.
-		startUDPForward(f.ctx, f.log, localAddr, remoteAddr, f.batchUDPReads, f.admitUDP)
+		startUDPForward(f.ctx, f.log, localAddr, remoteAddr, f.batchUDPReads, f.udpQueueBytes, f.admitUDP)
 	}
 	if listener != nil {
 		// TCP continues serving if the UDP side could not start.

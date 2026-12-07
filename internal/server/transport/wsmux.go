@@ -49,7 +49,7 @@ type wsMuxGen struct {
 	seat    clientSeat
 	serving sync.Once
 	// carrierRepairs belongs to the current WSSMux seat. Access it under the seat lock.
-	carrierRepairs chan struct{}
+	carrierRepairs chan int64
 	// replayDemand marks a vacated seat without a carrier to replay user
 	// demand after cleanup. Access it under the seat lock.
 	replayDemand bool
@@ -286,13 +286,13 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
-	var carrierRepairs chan struct{}
+	var carrierRepairs chan int64
 	var replayDemand bool
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
 			if s.config.Mode == config.WSSMUX {
-				carrierRepairs = make(chan struct{}, max(1, s.config.ChannelSize))
+				carrierRepairs = make(chan int64, max(1, s.config.ChannelSize))
 			}
 			replayDemand, g.replayDemand = g.replayDemand, false
 			g.carrierRepairs = carrierRepairs
@@ -781,6 +781,7 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
 	requests := g.reqNewConnChan
+	var carrierRepairs chan<- int64
 	var retryAfterOwnerLoss func(<-chan struct{})
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
@@ -790,7 +791,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		requests = nil
 		if owner != g.ctx {
 			g.seat.admitFor(g.ctx, owner, func(context.Context) bool {
-				requests = g.carrierRepairs
+				carrierRepairs = g.carrierRepairs
 				return true
 			})
 		}
@@ -813,6 +814,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		count: func(counter *int32, delta int32) {
 			s.countGeneration(g.ctx, counter, delta)
 		},
+		carrierRepairs:      carrierRepairs,
 		retryAfterOwnerLoss: retryAfterOwnerLoss,
 	}
 	if s.config.Mode == config.WSSMUX {
@@ -826,8 +828,7 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 	f := portForwarder{
 		expireQueued: s.session(g, g.ctx).dropLocal,
 		ctx:          g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP,
-		batchUDPReads: s.config.Mode == config.WSSMUX && s.config.BandwidthMbps <= 0,
-		muxQueue:      g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
+		muxQueue: g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
 		tune:         nodelayTune(s.config.Nodelay, s.logger),
 		tcpKeepAlive: s.config.KeepAlive,
 	}
@@ -837,6 +838,8 @@ func (s *WsMuxTransport) forwarder(g *wsMuxGen) portForwarder {
 		f.queuedMuxDemand = func(created int64) { s.queueCapacityRequest(g, created) }
 	}
 	if s.config.Mode == config.WSSMUX {
+		f.batchUDPReads = s.config.BandwidthMbps <= 0
+		f.udpQueueBytes = wssMuxUDPQueueBytes
 		drop := f.expireQueued
 		f.expireQueued = func(local LocalTCPConn) {
 			g.queueTimeouts.Add(1)

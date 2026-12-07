@@ -257,6 +257,23 @@ func TestWSSMuxInteractiveReserveReassignsOrdinaryUserWhenCarrierArrives(t *test
 	takeScheduledWSMux(t, q, ordinary, 1)
 }
 
+func TestWSSMuxSlowOpenCanRetryOnTheReserveWhenTheOrdinaryCarrierDrains(t *testing.T) {
+	q := newBalancedMuxLocalQueue(4)
+	q.interactive = &muxInteractiveQueue{port: 9001}
+	reserve, ordinary := wsMuxWaiter(0, nil), wsMuxWaiter(0, nil)
+	var draining atomic.Bool
+	ordinary.draining = draining.Load
+	q.wait(reserve)
+	q.wait(ordinary)
+	q.unwait(ordinary)
+	q.applyDrain(func() { draining.Store(true) })
+
+	if !q.pushLocal(LocalTCPConn{conn: wsMuxEntryConn{port: 9002}, timeCreated: 1}, nil, true) {
+		t.Fatal("retry could not borrow the remaining carrier")
+	}
+	takeScheduledWSMux(t, q, reserve, 1)
+}
+
 func TestWSSMuxInteractiveReserveRecoversAfterSharingTheOnlyCarrier(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

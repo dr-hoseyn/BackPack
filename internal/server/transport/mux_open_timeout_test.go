@@ -37,6 +37,94 @@ func TestWSMuxSlowOpenWithoutASiblingKeepsTheOriginalDeadline(t *testing.T) {
 	testMuxPairingExpiresWhileSenderIsBlocked(t, queue)
 }
 
+func TestWSSMuxSlowOpenKeepsAnOrdinaryUserWhenOnlyTheReserveIsReady(t *testing.T) {
+	queue := newBalancedMuxLocalQueue(4)
+	queue.retrySlowOpen = true
+	queue.interactive = &muxInteractiveQueue{port: 9001}
+
+	raw, remote := net.Pipe()
+	defer remote.Close()
+	wire := &muxWriteObserved{Conn: raw, started: make(chan struct{})}
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveDisabled = true
+	session, err := smux.Client(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	local, user := net.Pipe()
+	defer local.Close()
+	defer user.Close()
+	limits := newLimiter(Limits{MaxConnections: 1})
+	if !limits.acquire() {
+		t.Fatal("could not reserve the test connection")
+	}
+	streams, sessions := int32(1), int32(2)
+	loop := muxSession{ctx: t.Context(), local: queue, muxCon: 1,
+		limits: limits, log: quietLogger(), streams: &streams, sessions: &sessions}
+	forward := portForwarder{muxQueue: queue, expireQueued: loop.dropLocal}
+	var worker sync.WaitGroup
+	defer func() { session.Close(); worker.Wait() }()
+
+	const target = "127.0.0.1:8081"
+	if !forward.offer(LocalTCPConn{conn: wsMuxEntryConn{Conn: local, port: 9002},
+		remoteAddr: target, timeCreated: nowMillis()}) {
+		t.Fatal("ordinary request was rejected")
+	}
+	queue.mu.Lock()
+	pairing := queue.entries.Front().Value.(LocalTCPConn).pairing
+	queue.mu.Unlock()
+	worker.Go(func() { loop.run(session) })
+	select {
+	case <-wire.started:
+	case <-time.After(time.Second):
+		t.Fatal("ordinary carrier did not start opening a stream")
+	}
+	// The idle sibling now takes the interactive reserve. Let the
+	// ordinary carrier look for a replacement before it can recover.
+	reserved := wsMuxWaiter(0, nil)
+	queue.wait(reserved)
+	defer queue.leave(reserved)
+	deadline := time.Now().Add(time.Second)
+	for {
+		pairing.mu.Lock()
+		checked := !pairing.checkSlowOpen
+		pairing.mu.Unlock()
+		if checked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ordinary carrier did not check for a sibling")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	peer, err := smux.Server(remote, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	_ = peer.SetDeadline(time.Now().Add(time.Second))
+	stream, err := peer.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	_ = stream.SetReadDeadline(time.Now().Add(time.Second))
+	if got, err := utils.ReceiveBinaryString(stream); err != nil || got != target {
+		t.Fatalf("recovered carrier received target %q, err = %v", got, err)
+	}
+	if _, err := stream.Write([]byte("ready")); err != nil {
+		t.Fatal(err)
+	}
+	_ = user.SetReadDeadline(time.Now().Add(time.Second))
+	var reply [5]byte
+	if _, err := io.ReadFull(user, reply[:]); err != nil || string(reply[:]) != "ready" {
+		t.Fatalf("ordinary user received %q, err = %v", reply, err)
+	}
+}
+
 type muxProxyHeaderGate struct {
 	net.Conn
 	started func()

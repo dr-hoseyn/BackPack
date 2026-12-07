@@ -2,8 +2,12 @@ package network
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestWSMuxNegotiationAndLegacyFallback(t *testing.T) {
@@ -98,6 +102,59 @@ func TestWSMuxLocalIdleRequiresMutualSupport(t *testing.T) {
 			}
 			if err := options.accept(reply); err != nil || options.LocalIdle != tc.want {
 				t.Fatalf("local idle = %v, want %v, error = %v", options.LocalIdle, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestWSMuxAdmissionMessage(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		kind    int
+		payload []byte
+		valid   bool
+	}{
+		{name: "one-byte confirmation", kind: websocket.BinaryMessage, payload: []byte{wsMuxAdmitted}, valid: true},
+		{name: "empty", kind: websocket.BinaryMessage},
+		{name: "wrong byte", kind: websocket.BinaryMessage, payload: []byte{0}},
+		{name: "extra byte", kind: websocket.BinaryMessage, payload: []byte{wsMuxAdmitted, 0}},
+		{name: "text", kind: websocket.TextMessage, payload: []byte{wsMuxAdmitted}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			done := make(chan struct{})
+			upgrader := websocket.Upgrader{}
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				if err := conn.WriteMessage(tt.kind, tt.payload); err != nil {
+					t.Error(err)
+					return
+				}
+				// Keep TCP open while the client reads the end of the WebSocket message.
+				<-done
+			}))
+			defer peer.Close()
+			defer close(done)
+
+			conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws://"+peer.Listener.Addr().String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			err = readWSMuxAdmission(conn)
+			if tt.valid {
+				if err != nil {
+					t.Fatalf("readWSMuxAdmission: %v", err)
+				}
+			} else if err == nil || err.Error() != "websocket mux: invalid admission confirmation" {
+				t.Fatalf("readWSMuxAdmission = %v, want invalid admission confirmation", err)
 			}
 		})
 	}

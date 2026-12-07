@@ -13,6 +13,7 @@ import (
 
 	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/utils/network"
+	"github.com/gorilla/websocket"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -63,11 +64,14 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 
 func retryableWSMuxUpgrade(err error) bool {
 	const wsaConnectionReset = syscall.Errno(10054)
+	// Gorilla reports an EOF on the WebSocket as abnormal closure once
+	// the HTTP upgrade has finished and admission is still pending.
+	var closed *websocket.CloseError
 	// A dial can exhaust its own timeout before the capacity request expires.
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, network.ErrWSMuxUnavailable) ||
-		errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
-		(runtime.GOOS == "windows" && errors.Is(err, wsaConnectionReset))
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		(runtime.GOOS == "windows" && errors.Is(err, wsaConnectionReset)) ||
+		(errors.As(err, &closed) && closed.Code == websocket.CloseAbnormalClosure)
 }
 
 type wssMuxCapacityWaiter struct {

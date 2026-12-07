@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
 	"net/http"
 	"strconv"
 	"strings"
@@ -121,10 +120,24 @@ func readWSMuxAdmission(conn *websocket.Conn) error {
 		}
 		return fmt.Errorf("websocket mux admission: %w", err)
 	}
-	var frame [2]byte
-	n, err := io.ReadFull(reader, frame[:])
-	if kind != websocket.BinaryMessage || n != 1 || err != io.ErrUnexpectedEOF || frame[0] != wsMuxAdmitted {
-		return fmt.Errorf("websocket mux: invalid admission confirmation")
+	if kind == websocket.BinaryMessage {
+		var frame [2]byte
+		// The message reader returns io.EOF at the end of a complete message.
+		// ReadFull would turn that EOF into io.ErrUnexpectedEOF after one byte.
+		n := 0
+		for n < len(frame) {
+			read, err := reader.Read(frame[n:])
+			n += read
+			if err == io.EOF {
+				if n == 1 && frame[0] == wsMuxAdmitted {
+					return nil
+				}
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("websocket mux admission: %w", err)
+			}
+		}
 	}
-	return nil
+	return errors.New("websocket mux: invalid admission confirmation")
 }
