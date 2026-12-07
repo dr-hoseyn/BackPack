@@ -23,72 +23,83 @@
 package smux
 
 import (
-	"container/heap"
-	"container/list"
 	"sync"
 	"sync/atomic"
 )
-
-// _itimediff returns the signed 32-bit difference between two uint32 values,
-// treating later as the newer value and earlier as the older value.
-func _itimediff(later, earlier uint32) int32 {
-	return (int32)(later - earlier)
-}
 
 // shaperHeap is a min-heap of writeRequests ordered by class, then by sequence
 // number within each class.
 type shaperHeap []writeRequest
 
-// Len returns the number of requests in the heap.
-func (h shaperHeap) Len() int { return len(h) }
-
-// Less reports whether the request at i has higher priority than the request at j.
-// Requests are ordered by class, then by sequence number within each class.
-func (h shaperHeap) Less(i, j int) bool {
+func (h shaperHeap) less(i, j int) bool {
 	if h[i].class != h[j].class {
 		return h[i].class < h[j].class
 	}
-	return _itimediff(h[j].seq, h[i].seq) > 0
+	// Compare sequence numbers across uint32 wraparound.
+	return int32(h[j].seq-h[i].seq) > 0
 }
 
-// Swap exchanges the requests at indices i and j.
-func (h shaperHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *shaperHeap) push(req writeRequest) {
+	items := append(*h, req)
+	*h = items
+	for i := len(items) - 1; i > 0; {
+		parent := (i - 1) / 2
+		if !items.less(i, parent) {
+			break
+		}
+		items[i], items[parent] = items[parent], items[i]
+		i = parent
+	}
+}
 
-// Push adds a write request to the heap.
-func (h *shaperHeap) Push(x any) { *h = append(*h, x.(writeRequest)) }
+// pop removes the highest-priority request from a nonempty heap.
+func (h *shaperHeap) pop() writeRequest {
+	items := *h
+	req := items[0]
+	last := len(items) - 1
+	items[0] = items[last]
+	items[last] = writeRequest{} // release the payload and result channel
+	items = items[:last]
+	*h = items
+	for i := 0; i < len(items)/2; {
+		child := 2*i + 1
+		if right := child + 1; right < len(items) && items.less(right, child) {
+			child = right
+		}
+		if !items.less(child, i) {
+			break
+		}
+		items[i], items[child] = items[child], items[i]
+		i = child
+	}
+	return req
+}
 
-// Pop removes and returns the request with the highest priority.
-func (h *shaperHeap) Pop() any {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	old[n-1] = writeRequest{} // avoid memory leak
-	*h = old[0 : n-1]
-	return x
+// shaperStream holds one active stream's requests and circular list link.
+type shaperStream struct {
+	requests shaperHeap
+	next     *shaperStream
 }
 
 // shaperQueue schedules writeRequests from multiple streams in round-robin order.
 type shaperQueue struct {
-	count   atomic.Int64 // atomic counter for fast Len() and IsEmpty()
-	streams map[uint32]*shaperHeap
-	rrList  *list.List    // list of sid (RR queue)
-	next    *list.Element // next node to pop
-	mu      sync.Mutex
+	count      atomic.Int64 // atomic counter for fast Len() and IsEmpty()
+	streams    map[uint32]*shaperStream
+	tail       *shaperStream // newly active streams are inserted after tail
+	beforeNext *shaperStream // predecessor of the next stream to schedule
+	mu         sync.Mutex
 }
 
-// shaperHeapPool reduces allocation of shaperHeap objects
-var shaperHeapPool = sync.Pool{
+var shaperStreamPool = sync.Pool{
 	New: func() any {
-		h := make(shaperHeap, 0, 16) // pre-allocate capacity
-		return &h
+		return &shaperStream{requests: make(shaperHeap, 0, 16)}
 	},
 }
 
 // NewShaperQueue creates an empty queue for fairly scheduling stream writes.
 func NewShaperQueue() *shaperQueue {
 	return &shaperQueue{
-		streams: make(map[uint32]*shaperHeap),
-		rrList:  list.New(),
+		streams: make(map[uint32]*shaperStream),
 	}
 }
 
@@ -97,83 +108,58 @@ func (sq *shaperQueue) Push(req writeRequest) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
-	// create heap for the stream if not exists.
 	sid := req.frame.sid
-	if _, ok := sq.streams[sid]; !ok {
-		// get heap from pool
-		h := shaperHeapPool.Get().(*shaperHeap)
-		*h = (*h)[:0] // reset while keeping capacity
-		sq.streams[sid] = h
-		elem := sq.rrList.PushBack(sid)
-		if sq.next == nil {
-			sq.next = elem
+	stream := sq.streams[sid]
+	if stream == nil {
+		stream = shaperStreamPool.Get().(*shaperStream)
+		sq.streams[sid] = stream
+		if sq.tail == nil {
+			stream.next = stream
+			sq.beforeNext = stream
+		} else {
+			stream.next = sq.tail.next
+			sq.tail.next = stream
+			if sq.beforeNext == sq.tail {
+				// Keep the same next stream after appending before it.
+				sq.beforeNext = stream
+			}
 		}
+		sq.tail = stream
 	}
 
-	// push the request into the corresponding stream heap.
-	h := sq.streams[sid]
-	heap.Push(h, req)
+	stream.requests.push(req)
 	sq.count.Add(1)
 }
 
 // Pop returns the next request in round-robin stream order, or false if empty.
-func (sq *shaperQueue) Pop() (req writeRequest, ok bool) {
+func (sq *shaperQueue) Pop() (writeRequest, bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
-	// if there are no streams, return false
-	if sq.next == nil || sq.count.Load() == 0 {
+	prev := sq.beforeNext
+	if prev == nil {
 		return writeRequest{}, false
 	}
 
-	// get the starting index for round-robin.
-	start := sq.next
-	current := start
-
-	// loop through all streams in a round-robin manner
-	for {
-		sid := current.Value.(uint32)
-		h := sq.streams[sid]
-
-		if h.Len() > 0 {
-			// pop the top request from the heap
-			req := heap.Pop(h).(writeRequest)
-			sq.count.Add(-1)
-
-			// update next pointer for round-robin
-			next := current.Next()
-			if next == nil {
-				next = sq.rrList.Front()
+	stream := prev.next
+	req := stream.requests.pop()
+	sq.count.Add(-1)
+	if len(stream.requests) > 0 {
+		sq.beforeNext = stream
+	} else {
+		delete(sq.streams, req.frame.sid)
+		if prev == stream {
+			sq.tail, sq.beforeNext = nil, nil
+		} else {
+			prev.next = stream.next
+			if sq.tail == stream {
+				sq.tail = prev
 			}
-			sq.next = next
-
-			// If the heap is empty after popping, delete it.
-			if h.Len() == 0 {
-				delete(sq.streams, sid)
-				sq.rrList.Remove(current)
-				// return heap to pool
-				shaperHeapPool.Put(h)
-				// if a list has only one element, then current->next will point to itself,
-				// so after removing current, we need to set next to nil.
-				if sq.rrList.Len() == 0 {
-					sq.next = nil
-				}
-			}
-			return req, true
 		}
-
-		// move to next
-		current = current.Next()
-		if current == nil {
-			current = sq.rrList.Front()
-		}
-		if current == start { // full loop: no packets
-			break
-		}
+		stream.next = nil
+		shaperStreamPool.Put(stream)
 	}
-
-	// no requests found in any stream
-	return writeRequest{}, false
+	return req, true
 }
 
 // IsEmpty reports whether the queue contains any write requests.
