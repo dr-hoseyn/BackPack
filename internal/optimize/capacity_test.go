@@ -60,12 +60,15 @@ func TestCapacityPropagatesReadFailure(t *testing.T) {
 func capacityFixture(t *testing.T) (*capacityState, *[]string) {
 	t.Helper()
 	oldFile, oldBackup, oldNet, oldIPv4, oldCore, oldSet, oldLock := capacityFile, capacityBackup, procNetDir, procIPv4Dir, procCoreDir, capacitySysctl, capacityLockFile
+	oldBoot := capacityBootFile
 	t.Cleanup(func() {
 		capacityFile, capacityBackup, procNetDir, procIPv4Dir, capacitySysctl, capacityLockFile = oldFile, oldBackup, oldNet, oldIPv4, oldSet, oldLock
 		procCoreDir = oldCore
+		capacityBootFile = oldBoot
 	})
 	dir := t.TempDir()
 	capacityLockFile = filepath.Join(dir, "kernel-policy.lock")
+	capacityBootFile = filepath.Join(dir, "boot_id")
 	capacityFile, capacityBackup = filepath.Join(dir, "sysctl.d", "capacity.conf"), filepath.Join(dir, "config", "backup.json")
 	procNetDir, procIPv4Dir = filepath.Join(dir, "net"), filepath.Join(dir, "ipv4")
 	procCoreDir = filepath.Join(dir, "core")
@@ -81,6 +84,7 @@ func capacityFixture(t *testing.T) (*capacityState, *[]string) {
 			t.Fatal(err)
 		}
 	}
+	write(capacityBootFile, "10000000-0000-4000-8000-000000000001\n")
 	write(filepath.Join(procIPv4Dir, "ip_local_port_range"), s.Range)
 	write(filepath.Join(procIPv4Dir, "ip_local_reserved_ports"), s.Reserved)
 	write(filepath.Join(procNetDir, "tcp"), "  sl local_address rem_address st\n 0: 0100007F:4BB8 00000000:0000 0A\n 1: 0100007F:9C40 0100007F:01BB 01\n")              // backend 19384, connected socket 40000
@@ -395,6 +399,77 @@ func TestCapacityRetainsLegacyReservationsWithUnknownOwnership(t *testing.T) {
 	}
 	if state.Reserved != "9000,19384,41000,62050-62051" {
 		t.Fatal(state.Reserved)
+	}
+}
+
+func TestCapacityPreservesManualPortsThatMatchAnOlderBootsListeners(t *testing.T) {
+	state, _ := capacityFixture(t)
+	if _, err := enableHighConcurrency([]int{41000}); err != nil {
+		t.Fatal(err)
+	}
+	// Boot sysctls reserve the stable ports. The operator also chooses a
+	// port that happened to be used by a TCP listener in the previous boot.
+	const afterBoot = "9000,19384,41000,62050-62051"
+	if err := capacitySysctl(reservedPortsKey, afterBoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(capacityBootFile, []byte("10000000-0000-4000-8000-000000000002\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	table := filepath.Join(procNetDir, "tcp")
+	if err := os.WriteFile(table, []byte("0: 0100007F:9C40 00000000:0000 0A\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enableHighConcurrency(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := state.Reserved, "9000,19384,40000,41000,62050-62051"; got != want {
+		t.Fatalf("reservations after reboot = %q, want %q", got, want)
+	}
+
+	if err := os.WriteFile(table, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enableHighConcurrency(nil); err != nil {
+		t.Fatal(err)
+	}
+	if state.Reserved != afterBoot {
+		t.Fatalf("after the new listener stopped = %q, want %q", state.Reserved, afterBoot)
+	}
+	if err := restoreHighConcurrency(); err != nil {
+		t.Fatal(err)
+	}
+	if state.Range != "32768 60999" || state.Reserved != "9000,62050-62051" {
+		t.Fatalf("restore did not use the original snapshot: %+v", state)
+	}
+}
+
+func TestCapacityPreservesLivePortsWhenReservationBootIsUnknown(t *testing.T) {
+	for _, missing := range []string{"saved boot ID", "current boot ID"} {
+		t.Run(missing, func(t *testing.T) {
+			state, _ := capacityFixture(t)
+			if _, err := enableHighConcurrency(nil); err != nil {
+				t.Fatal(err)
+			}
+			if missing == "saved boot ID" {
+				older := capacityHeader + capacityAutoPrefix + "19384\n" +
+					capacityReservedPrefix + "9000,62050-62051\n"
+				if err := os.WriteFile(capacityFile, []byte(older), 0644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Remove(capacityBootFile); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(procNetDir, "tcp"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := enableHighConcurrency(nil); err != nil {
+				t.Fatal(err)
+			}
+			if state.Reserved != "9000,19384,62050-62051" {
+				t.Fatalf("reservation with ambiguous ownership changed: %q", state.Reserved)
+			}
+		})
 	}
 }
 
