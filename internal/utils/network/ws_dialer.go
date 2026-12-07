@@ -24,23 +24,40 @@ var ErrWSMuxCapacity = errors.New("wssmux data capacity unavailable")
 var ErrWSMuxUnavailable = errors.New("wssmux data upgrade unavailable (HTTP 503)")
 
 func WebSocketDialer(ctx context.Context, out *Outbound, addr string, edgeIP string, path string, timeout time.Duration, keepalive time.Duration, nodelay bool, token string, mode config.TransportType, simpleAuth bool, retry int, SO_RCVBUF int, SO_SNDBUF int, mss int, options ...WSDialOption) (*websocket.Conn, error) {
-	var tunnelWSConn *websocket.Conn
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+	controlRound := mode == config.WSSMUX && path == "/channel"
+	if controlRound {
+		// Reuse a deadline already assigned by endpoint failover.
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > timeout {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+	}
+	deadline, _ := ctx.Deadline()
+
 	var err error
 
 	retries := max(retry, 1)   // Always make at least one attempt
 	backoff := 1 * time.Second // Initial backoff duration
 
 	for i := 0; i < retries; i++ {
-		// Attempt to dial the WebSocket
-		tunnelWSConn, err = attemptDialWebSocket(ctx, out, addr, edgeIP, path, timeout, keepalive, nodelay, token, mode, simpleAuth, SO_RCVBUF, SO_SNDBUF, mss, options...)
-		if err == nil {
-			// If successful, return the connection
-			if ctx.Err() != nil {
-				tunnelWSConn.Close()
-				return nil, ctx.Err()
-			}
-			return tunnelWSConn, nil
+		if err := dialContextError(ctx, nil); err != nil {
+			return nil, err
 		}
+		attemptCtx := ctx
+		cancel := func() {}
+		if !controlRound {
+			attemptCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		conn, attemptErr := attemptDialWebSocket(attemptCtx, out, addr, edgeIP, path, keepalive, nodelay, token, mode, simpleAuth, SO_RCVBUF, SO_SNDBUF, mss, options...)
+		cancel()
+		if attemptErr == nil {
+			return conn, nil
+		}
+		err = dialContextError(ctx, attemptErr)
 		// Let the owning reconnect/failover loop handle a rejected proof or
 		// an oversized response instead of repeating it at this endpoint.
 		if errors.Is(err, errWSSServerUnproven) || errors.Is(err, errWSUpgradeHeadersTooLarge) || errors.Is(err, ErrWSMuxCapacity) {
@@ -52,8 +69,15 @@ func WebSocketDialer(ctx context.Context, out *Outbound, addr string, edgeIP str
 			break
 		}
 
-		// Log the retry attempt and wait before retrying
-		timer := time.NewTimer(backoff)
+		wait := backoff
+		if controlRound {
+			// Leave time for the next attempt when the usual backoff would
+			// consume most of the remaining budget.
+			if halfRemaining := time.Until(deadline) / 2; wait > halfRemaining {
+				wait = halfRemaining
+			}
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -66,16 +90,11 @@ func WebSocketDialer(ctx context.Context, out *Outbound, addr string, edgeIP str
 	return nil, err
 }
 
-func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeIP string, path string, timeout time.Duration, keepalive time.Duration, nodelay bool, token string, mode config.TransportType, simpleAuth bool, SO_RCVBUF int, SO_SNDBUF int, mss int, options ...WSDialOption) (result *websocket.Conn, resultErr error) {
+func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeIP string, path string, keepalive time.Duration, nodelay bool, token string, mode config.TransportType, simpleAuth bool, SO_RCVBUF int, SO_SNDBUF int, mss int, options ...WSDialOption) (result *websocket.Conn, resultErr error) {
 	// Socket setup, both possible TLS handshakes and HTTP Upgrade share one
 	// budget. gorilla applies a deadline to Upgrade I/O but does not interrupt
 	// that I/O when a context without a deadline is cancelled.
-	if timeout <= 0 {
-		timeout = 45 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
+	if err := dialContextError(ctx, nil); err != nil {
 		return nil, err
 	}
 	var owned net.Conn
@@ -101,7 +120,7 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 	}
 	defer func() {
 		// Detach and join the cancellation callback before handing ownership
-		// to the transport or cancelling this setup-only context.
+		// to the transport.
 		stopWatching()
 		resultErr = dialContextError(ctx, resultErr)
 		if resultErr != nil {
@@ -189,7 +208,7 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 			WriteBufferSize: wsWriteBufferSize,
 			WriteBufferPool: wsWriteBuffers,
 			NetDialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-				conn, err := TcpDialerVia(dialCtx, out, edgeIP, timeout, keepalive, nodelay, 1, SO_RCVBUF, SO_SNDBUF, mss)
+				conn, err := TcpDialerVia(dialCtx, out, edgeIP, 0, keepalive, nodelay, 1, SO_RCVBUF, SO_SNDBUF, mss)
 				if err != nil {
 					return nil, err
 				}
@@ -215,7 +234,7 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 		if verify && sni == "" {
 			sni, _, _ = net.SplitHostPort(addr)
 		}
-		roots, err := settings.tls.rootCAs()
+		roots, err := settings.tls.rootCAs(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -225,12 +244,12 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 		// handed the finished connection and only writes the HTTP upgrade over
 		// it — it does no TLS of its own, and TLSClientConfig is not consulted.
 		tlsAttempt := func(http11Only bool) (*utls.UConn, error) {
-			rawConn, err := TcpDialerVia(ctx, out, edgeIP, timeout, keepalive, nodelay, 1, SO_RCVBUF, SO_SNDBUF, mss)
+			rawConn, err := TcpDialerVia(ctx, out, edgeIP, 0, keepalive, nodelay, 1, SO_RCVBUF, SO_SNDBUF, mss)
 			if err != nil {
 				return nil, err
 			}
 			own(rawConn)
-			return uTLSClientConn(ctx, rawConn, sni, timeout, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
+			return uTLSClientConn(ctx, rawConn, sni, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
 		}
 
 		// Cache only ALPN capability, never credentials or trust.

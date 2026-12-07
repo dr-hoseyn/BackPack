@@ -59,7 +59,9 @@ func TestWSSHandshakeWearsABrowserFingerprint(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_, _ = uTLSClientConn(context.Background(), raw, "example.com", time.Second, false)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, _ = uTLSClientConn(ctx, raw, "example.com", false)
 	})
 
 	if hello[0] != 0x16 {
