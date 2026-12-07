@@ -31,20 +31,61 @@ import (
 
 const ioProfileToken = "wssmux-local-benchmark-only-0123456789"
 const ioProfileWorkers = 8
-const ioProfileOps = 32
 const ioProfileChunk = 256 << 10
 const ioProfileProbes = 64
 const ioProfileProbeWorkers = 4
 const ioProfileProbeBytes = 64
 
 type ioProfileResult struct {
-	Role       string  `json:"role"`
-	UserCPU    float64 `json:"user_cpu_seconds"`
-	SysCPU     float64 `json:"system_cpu_seconds"`
-	Allocs     uint64  `json:"allocs"`
-	Bytes      uint64  `json:"allocated_bytes"`
-	PeakRSSKiB int64   `json:"peak_rss_kib"`
-	HeapInuse  uint64  `json:"heap_inuse_bytes"`
+	Role         string         `json:"role"`
+	UserCPU      float64        `json:"user_cpu_seconds"`
+	SysCPU       float64        `json:"system_cpu_seconds"`
+	Allocs       uint64         `json:"allocs"`
+	Bytes        uint64         `json:"allocated_bytes"`
+	PeakRSSKiB   int64          `json:"peak_rss_kib"`
+	HeapInuse    uint64         `json:"heap_inuse_bytes"`
+	HeapAfterGC1 uint64         `json:"heap_after_gc1_bytes,omitempty"`
+	HeapAfterGC2 uint64         `json:"heap_after_gc2_bytes,omitempty"`
+	HeapSamples  []ioHeapSample `json:"heap_samples,omitempty"`
+}
+
+type ioHeapSample struct {
+	ElapsedSeconds float64 `json:"elapsed_seconds"`
+	HeapAlloc      uint64  `json:"heap_alloc_bytes"`
+	HeapInuse      uint64  `json:"heap_inuse_bytes"`
+	NumGC          uint32  `json:"num_gc"`
+}
+
+func sampleIOHeap() func() []ioHeapSample {
+	started := time.Now()
+	stop := make(chan struct{})
+	done := make(chan []ioHeapSample, 1)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		var stats runtime.MemStats
+		var samples []ioHeapSample
+		for {
+			select {
+			case <-ticker.C:
+				runtime.ReadMemStats(&stats)
+				samples = append(samples, ioHeapSample{
+					time.Since(started).Seconds(), stats.HeapAlloc, stats.HeapInuse, stats.NumGC,
+				})
+			case <-stop:
+				done <- samples
+				return
+			}
+		}
+	}()
+	return func() []ioHeapSample {
+		close(stop)
+		return <-done
+	}
+}
+
+func measurePostGCHeap(mode string) bool {
+	return mode == "sustained" || mode == "clean" && os.Getenv("BP_IO_MEASURE_HEAP") == "1"
 }
 
 func TestWSSMuxIOPeer(t *testing.T) {
@@ -134,6 +175,10 @@ func TestWSSMuxIOPeer(t *testing.T) {
 	if err := unix.Getrusage(unix.RUSAGE_SELF, &r1); err != nil {
 		t.Fatal(err)
 	}
+	var finishSampling func() []ioHeapSample
+	if mode == "sustained" {
+		finishSampling = sampleIOHeap()
+	}
 	fmt.Println("IO_BEGIN")
 	next(in, "end")
 	if err := unix.Getrusage(unix.RUSAGE_SELF, &r2); err != nil {
@@ -149,10 +194,26 @@ func TestWSSMuxIOPeer(t *testing.T) {
 	if mode == "alloc" {
 		profileSnapshot("alloc-end")
 	}
+	var heapSamples []ioHeapSample
+	if finishSampling != nil {
+		heapSamples = finishSampling()
+	}
+	var gc1, gc2 uint64
+	if measurePostGCHeap(mode) {
+		fmt.Println("IO_MEASURED")
+		next(in, "collect")
+		for _, snapshot := range []*uint64{&gc1, &gc2} {
+			runtime.GC()
+			var stats runtime.MemStats
+			runtime.ReadMemStats(&stats)
+			*snapshot = stats.HeapAlloc
+		}
+	}
 	cpu := func(a, b unix.Timeval) float64 { return float64(b.Nano()-a.Nano()) / 1e9 }
 	data, err := json.Marshal(ioProfileResult{
 		Role: role, UserCPU: cpu(r1.Utime, r2.Utime), SysCPU: cpu(r1.Stime, r2.Stime),
 		Allocs: after.Mallocs - before.Mallocs, Bytes: after.TotalAlloc - before.TotalAlloc, PeakRSSKiB: r2.Maxrss, HeapInuse: after.HeapInuse,
+		HeapAfterGC1: gc1, HeapAfterGC2: gc2, HeapSamples: heapSamples,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -323,12 +384,22 @@ func ioPercentile(values []int64, pct int) float64 {
 
 func TestWSSMuxIOBenchmark(t *testing.T) {
 	mode, traffic, dir := os.Getenv("BP_IO_MODE"), os.Getenv("BP_IO_TRAFFIC"), os.Getenv("BP_IO_DIR")
-	if dir == "" || (traffic != "bulk" && traffic != "mixed") || (mode != "clean" && mode != "trace" && mode != "profile" && mode != "alloc") {
+	if dir == "" || (traffic != "bulk" && traffic != "mixed") {
 		t.SkipNow()
 	}
 	ops := 256
-	if mode == "trace" {
+	sustained := mode == "sustained"
+	switch mode {
+	case "clean", "profile", "alloc":
+	case "trace":
 		ops = 16
+	case "sustained":
+		if traffic != "mixed" {
+			t.Fatal("sustained runs require mixed traffic")
+		}
+		ops = 4096
+	default:
+		t.SkipNow()
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -359,7 +430,11 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 	probeDone := make(chan ioSeries, 2*ioProfileProbeWorkers)
 	var releaseOnce sync.Once
 	var bulkDone atomic.Bool
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }); wg.Wait() })
+	t.Cleanup(func() {
+		bulkDone.Store(true)
+		releaseOnce.Do(func() { close(release) })
+		wg.Wait()
+	})
 	exchange := func(c net.Conn, data, got []byte) error {
 		w := make(chan error, 1)
 		go func() {
@@ -399,7 +474,7 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 			ready <- nil
 			<-release
 			s := ioSeries{ns: make([]int64, 0, ops)}
-			for range ops {
+			for i := 0; i < ops && (!sustained || !bulkDone.Load()); i++ {
 				start := time.Now()
 				if err := exchange(c, payload, got); err != nil {
 					s.err = err
@@ -440,7 +515,10 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 					<-release
 					s := ioSeries{ns: make([]int64, 0, ioProfileProbes), fresh: fresh}
 					var response [ioProfileProbeBytes]byte
-					for range ioProfileProbes {
+					for i := 0; ; i++ {
+						if (sustained && bulkDone.Load()) || (!sustained && i == ioProfileProbes) {
+							break
+						}
 						underLoad := !bulkDone.Load()
 						start := time.Now()
 						c := established
@@ -517,6 +595,12 @@ func TestWSSMuxIOBenchmark(t *testing.T) {
 	elapsed := time.Since(start)
 	serverPeer.send(t, "end")
 	clientPeer.send(t, "end")
+	if measurePostGCHeap(mode) {
+		serverPeer.next(t, "IO_MEASURED")
+		clientPeer.next(t, "IO_MEASURED")
+		serverPeer.send(t, "collect")
+		clientPeer.send(t, "collect")
+	}
 	peerData := []ioProfileResult{}
 	for _, p := range []ioProfilingPeer{serverPeer, clientPeer} {
 		var res ioProfileResult

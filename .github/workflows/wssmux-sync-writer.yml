@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/wssmux-sync-writer.yml'
       - 'tools/wssmuxwriter/**'
+      - 'tools/wssmuxprofile/**'
       - 'third_party/websocket/**'
       - 'internal/utils/network/ws_stream.go'
       - 'go.mod'
@@ -31,7 +32,7 @@ jobs:
       - name: Frame parity, short writes and active cancellation
         run: |
           mkdir -p "$RUNNER_TEMP/writer-tests"
-          go test -race -v -count=1 -timeout=3m -skip '^TestProxy(Dial|AuthorizationDial)$' \
+          go test -race -v -count=1 -timeout=3m \
             github.com/gorilla/websocket | tee "$RUNNER_TEMP/writer-tests/gorilla-race.log"
       - name: WSSMux network, relay and end-to-end race tests
         run: |
@@ -50,29 +51,6 @@ jobs:
             "$RUNNER_TEMP/writer.test" > "$evidence/disassembly.txt"
           go test -run '^$' -bench '^BenchmarkWriteUncompressedBinaryBuffers$' -benchmem -count=5 \
             github.com/gorilla/websocket | tee "$evidence/microbenchmark.log"
-      - name: Compare legacy Gorilla proxy cases on both revisions
-        if: always()
-        run: |
-          mkdir -p "$RUNNER_TEMP/writer-tests"
-          evidence="$RUNNER_TEMP/writer-tests"
-          upstream="$(mktemp -d)"
-          git -C "$upstream" init -q
-          git -C "$upstream" fetch -q --depth=1 https://github.com/dr-hoseyn/BackPack.git a759598d0153d8537786ed7e07c806b60b5f38c3
-          git -C "$upstream" checkout -q --detach FETCH_HEAD
-          proxy='^TestProxy(Dial|AuthorizationDial)$'
-          base=0
-          head=0
-          (cd "$upstream" && go test -race -v -count=1 -run "$proxy" github.com/gorilla/websocket) > "$evidence/proxy-base.log" 2>&1 || base=$?
-          go test -race -v -count=1 -run "$proxy" github.com/gorilla/websocket > "$evidence/proxy-head.log" 2>&1 || head=$?
-          cat "$evidence/proxy-base.log" "$evidence/proxy-head.log"
-          if [[ "$base" == 0 && "$head" == 0 ]]; then exit 0; fi
-          for role in base head; do
-            test "$(grep -c 'Dial: unexpected EOF' "$evidence/proxy-$role.log")" -eq 2
-            if grep -Eq 'WARNING: DATA RACE|panic:|^#' "$evidence/proxy-$role.log"; then exit 1; fi
-            diff -u <(printf '%s\n' TestProxyAuthorizationDial TestProxyDial) \
-              <(sed -nE 's/^--- FAIL: ([^ ]+).*/\1/p' "$evidence/proxy-$role.log" | sort)
-          done
-          echo '::notice::The pinned upstream proxy cases both return unexpected EOF on baseline and candidate.'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -81,7 +59,7 @@ jobs:
 
   paired-profile:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,7 +72,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq strace tcpdump
-      - name: Alternate ten clean pairs per workload
+      - name: Measure clean pairs and sustained mixed traffic
         run: |
           bash tools/wssmuxwriter/run.sh "$RUNNER_TEMP/wssmux-writer"
           cat "$RUNNER_TEMP/wssmux-writer/comparison.md" >> "$GITHUB_STEP_SUMMARY"

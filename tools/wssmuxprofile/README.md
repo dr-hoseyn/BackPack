@@ -18,6 +18,12 @@ Profiling is performed in the two BackPack processes. The fixture generates and
 verifies the traffic in a separate process. The clean pairs alternate
 revision order for Bulk and Mixed independently.
 
+`BP_IO_MEASURE_HEAP=1` adds HeapAlloc snapshots after one and two forced
+collections, after both peers finish timing. `BP_IO_SUSTAINED_PAIRS` adds
+paired 16 GiB Mixed runs with fresh and open-stream probes throughout the
+bulk transfer. The peers sample heap usage once per second during those
+runs and take both post-GC snapshots at the end.
+
 The trace analyzer classifies TCP descriptors from the known entry, backend
 and tunnel endpoints. It attributes entry and backend independently even if
 one process owns both. In this reverse-tunnel fixture the server accepts the

@@ -6,6 +6,10 @@ The source and upstream tests are from the pinned module
 writer local to a single call and uses Gorilla's existing buffer pool and
 frame construction. The WSMux data path negotiates no message compression.
 
+The vendored package documentation uses the repository's gofmt format. The
+HTTP CONNECT tests use a dedicated loopback proxy that takes ownership of the
+tunnel socket after CONNECT.
+
 Run the upstream and extension tests with:
 
 ```sh
