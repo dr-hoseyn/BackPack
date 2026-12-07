@@ -19,7 +19,9 @@ func (c *Conn) readyWriteTail(typ recordType, first, tail []byte) (joined []byte
 		cap(first)-len(first) < recordHeaderLen+len(tail)+1+cipher.Overhead() {
 		return first, false
 	}
-	if _, tcp := c.conn.(*net.TCPConn); readyWriteMode == "vector" && !tcp {
+	// Only the direct TCP path is under test. Other wrappers may have their
+	// own per-write completion or record accounting contracts.
+	if _, tcp := c.conn.(*net.TCPConn); !tcp {
 		return first, false
 	}
 	second := first[len(first):len(first)+recordHeaderLen]

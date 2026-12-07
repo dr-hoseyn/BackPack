@@ -95,7 +95,8 @@ func TestBackpackReadyFallbackAndShortWrite(t *testing.T) {
 	readyWriteMode = "contiguous"
 	payload := make([]byte, maxPlaintext)
 	tail := make([]byte, 32)
-	conn := backpackReadyConn(nil)
+	sender, _ := backpackReadyTCPPair(t)
+	conn := backpackReadyConn(sender)
 	first := backpackReadyRecord(t, conn, payload)
 	seq := conn.out.seq
 	conn.bytesSent = 0
@@ -108,6 +109,10 @@ func TestBackpackReadyFallbackAndShortWrite(t *testing.T) {
 	}
 	if _, ok := conn.readyWriteTail(recordTypeApplicationData, first, nil); ok || conn.out.seq != seq {
 		t.Fatal("a single record must leave sequence handling unchanged")
+	}
+	conn.conn = backpackShortWriter{}
+	if _, ok := conn.readyWriteTail(recordTypeApplicationData, first, tail); ok || conn.out.seq != seq {
+		t.Fatal("a connection wrapper must preserve the single-record path")
 	}
 	failed := errors.New("injected partial write")
 	for _, tc := range []struct {
