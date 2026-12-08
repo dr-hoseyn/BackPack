@@ -291,6 +291,7 @@ func (s *stream) tryReadV1(b []byte, coalesce bool) (n int, err error) {
 	var first, second *[]byte
 	s.bufferLock.Lock()
 	n, first, second = s.bufferRing.consumeRead(b, coalesce, 0)
+	s.wakeupReaderIfBuffered()
 	s.bufferLock.Unlock()
 
 	if first != nil {
@@ -335,6 +336,7 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		updateAt = int(s.windowUpdateThreshold - s.incr)
 	}
 	n, first, second = s.bufferRing.consumeRead(b, coalesce, updateAt)
+	s.wakeupReaderIfBuffered()
 
 	// Track consumed bytes and send periodic window updates. Updating after
 	// roughly half the window is consumed helps prevent a continuous reader
@@ -407,6 +409,7 @@ func (s *stream) writeToV1(w io.Writer) (n int64, err error) {
 		s.bufferLock.Lock()
 		if s.bufferRing.len() > 0 {
 			buf, head, _ = s.bufferRing.pop()
+			s.wakeupReaderIfBuffered()
 		}
 		s.bufferLock.Unlock()
 
@@ -455,6 +458,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		s.bufferLock.Lock()
 		if s.bufferRing.len() > 0 {
 			buf, head, _ = s.bufferRing.pop()
+			s.wakeupReaderIfBuffered()
 		}
 
 		// Account for bytes consumed by WriteTo for version 2 flow control.
@@ -843,6 +847,14 @@ func (s *stream) recycleTokens() (n int) {
 		defaultAllocator.Put(head)
 	}
 	return
+}
+
+// Pass the wakeup to another reader when this read leaves buffered data.
+// The caller holds bufferLock.
+func (s *stream) wakeupReaderIfBuffered() {
+	if s.bufferRing.len() > 0 {
+		s.wakeupReader()
+	}
 }
 
 // wakeupReader signals a blocked reader that stream state may have changed.
