@@ -123,3 +123,61 @@ func TestWSMuxReceivePressureAcrossStreams(t *testing.T) {
 		})
 	}
 }
+
+func TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket(t *testing.T) {
+	const capacity = 1024
+	cfg := WSMuxSessionConfig(2, MuxSettings{
+		MaxFrameSize: capacity, MaxReceiveBuffer: capacity, MaxStreamBuffer: capacity,
+	}, true)
+	cfg.KeepAliveInterval = 30 * time.Millisecond
+	cfg.KeepAliveTimeout = 150 * time.Millisecond
+	peerCfg := *cfg
+	peerCfg.KeepAliveDisabled = true // Receive normally and stop sending after the last SYN.
+	server, client, _ := announcementPair(t, true, true)
+	sender, err := NewWatchedWSMuxSession(WSMuxStream(server), server.NetConn(), &peerCfg, smux.Client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sender.Close() })
+	released := make(chan struct{})
+	receiver, err := NewWatchedWSMuxSession(WSMuxStream(client), client.NetConn(), cfg, smux.Server,
+		func() { close(released) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { receiver.Close() })
+
+	deadline := time.Now().Add(2 * time.Second)
+	_ = receiver.SetDeadline(deadline)
+	out, err := sender.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiver.AcceptStream(); err != nil {
+		t.Fatal(err)
+	}
+	_ = out.SetWriteDeadline(deadline)
+	if n, err := out.Write(bytes.Repeat([]byte{0x42}, capacity)); err != nil || n != capacity {
+		t.Fatalf("fill receiver: wrote %d bytes: %v", n, err)
+	}
+	// Processing the second SYN proves the first payload filled the bucket.
+	if _, err := sender.OpenStream(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiver.AcceptStream(); err != nil {
+		t.Fatal(err)
+	}
+
+	started := time.Now()
+	select {
+	case <-released:
+		t.Logf("released the silent WSSMux carrier after %v", time.Since(started))
+	case <-time.After(5 * cfg.KeepAliveTimeout):
+		t.Fatal("silent carrier did not return its physical admission slot")
+	}
+	select {
+	case <-sender.CloseChan():
+	case <-time.After(time.Second):
+		t.Fatal("peer did not observe carrier closure")
+	}
+}
