@@ -89,6 +89,8 @@ type webSocketStream struct {
 	writeMu        sync.Mutex
 	closed         atomic.Bool
 	writeErr       error // accessed only under writeMu
+	closeOnce      sync.Once
+	muxOwned       atomic.Bool
 	// Only the writeMu owner reuses this scratch. It is small enough to
 	// stage announcements and interactive frames without copying bulk data.
 	smallMessage [wsMuxSmallMessageSize]byte
@@ -157,12 +159,12 @@ func (c *webSocketStream) Read(p []byte) (int, error) {
 			kind, err := c.conn.NextMessage()
 			if err != nil {
 				c.readErr = err
-				c.Close()
+				c.closeOnFailure()
 				return 0, err
 			}
 			if kind != websocket.BinaryMessage {
 				c.readErr = &net.OpError{Op: "read", Net: "websocket", Err: errWSBinaryRequired}
-				c.Close()
+				c.closeOnFailure()
 				return 0, c.readErr
 			}
 			c.readingMessage = true
@@ -181,7 +183,7 @@ func (c *webSocketStream) Read(p []byte) (int, error) {
 		if err != nil {
 			c.readingMessage = false
 			c.readErr = err
-			c.Close()
+			c.closeOnFailure()
 		}
 		return n, err
 	}
@@ -263,13 +265,26 @@ func (c *webSocketStream) writeSmallMessage(message []byte, n int) (int, error) 
 
 func (c *webSocketStream) failWrite(n int, err error) (int, error) {
 	c.writeErr = err
-	c.Close()
+	c.closeOnFailure()
 	return n, err
+}
+
+// The mux watcher must receive the I/O error before starting physical close.
+// Standalone streams still close immediately to interrupt their other direction.
+func (c *webSocketStream) closeOnFailure() {
+	if c.muxOwned.Load() {
+		c.closed.Store(true)
+		return
+	}
+	c.Close()
 }
 
 func (c *webSocketStream) Close() error {
 	c.closed.Store(true)
-	return c.conn.Close()
+	err := net.ErrClosed
+	// Concurrent callers wait for the physical close to finish before returning.
+	c.closeOnce.Do(func() { err = c.conn.Close() })
+	return err
 }
 func (c *webSocketStream) LocalAddr() net.Addr  { return c.conn.LocalAddr() }
 func (c *webSocketStream) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }

@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +47,63 @@ func (c *wsControlError) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func (c *wsControlError) Close() error { c.closed = true; return nil }
+
+type heldWSControlClose struct {
+	wsControlSink
+	calls   atomic.Int32
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (c *heldWSControlClose) Close() error {
+	if c.calls.Add(1) == 1 {
+		close(c.started)
+		<-c.resume
+	}
+	return nil
+}
+
+func TestWSMuxConcurrentCloseJoinsPhysicalClose(t *testing.T) {
+	raw := &heldWSControlClose{started: make(chan struct{}), resume: make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(raw.resume) })
+	defer resume()
+	stream := controlServerStream(t, raw)
+	first := make(chan error, 1)
+	go func() { first <- stream.Close() }()
+	select {
+	case <-raw.started:
+	case <-time.After(time.Second):
+		t.Fatal("physical close did not start")
+	}
+
+	second := make(chan error, 1)
+	go func() { second <- stream.Close() }()
+	select {
+	case err := <-second:
+		t.Fatalf("second close returned before the physical close: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	resume()
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("physical close did not return")
+	}
+	select {
+	case err := <-second:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("second close returned %v, want net.ErrClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second close did not join the physical close")
+	}
+	if got := raw.calls.Load(); got != 1 {
+		t.Fatalf("physical close called %d times, want one", got)
+	}
+}
 
 func TestWSMuxHeaderOnlyFailureClosesItsCarrier(t *testing.T) {
 	raw := &wsControlError{}
