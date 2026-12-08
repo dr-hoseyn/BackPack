@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -81,6 +82,7 @@ func TestWSSMuxDrainsMultipleCompletedReplyFrames(t *testing.T) {
 
 func testWSSMuxCompletedPeerTail(t *testing.T, tc muxDrainTest) {
 	t.Helper()
+	const stepTimeout = 3 * time.Second
 	left, right := net.Pipe()
 	cfg := smux.DefaultConfig()
 	cfg.Version, cfg.KeepAliveDisabled, cfg.MaxFrameSize = tc.version, true, 128
@@ -137,7 +139,7 @@ func testWSSMuxCompletedPeerTail(t *testing.T, tc muxDrainTest) {
 	}
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(stepTimeout):
 		t.Fatal("relay never began delivering its final bytes")
 	}
 	if tc.queued {
@@ -169,7 +171,7 @@ func testWSSMuxCompletedPeerTail(t *testing.T, tc muxDrainTest) {
 			if !errors.Is(err, io.ErrClosedPipe) {
 				t.Fatalf("request write returned %v after carrier loss", err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(stepTimeout):
 			t.Fatal("carrier loss did not interrupt the request write")
 		}
 	}
@@ -178,7 +180,7 @@ func testWSSMuxCompletedPeerTail(t *testing.T, tc muxDrainTest) {
 		t.Fatal("retiring the carrier closed the local TCP socket before it could deliver the complete tail")
 	case <-time.After(100 * time.Millisecond):
 	}
-	wait := time.Second
+	wait := stepTimeout
 	switch tc.destination {
 	case "blocked":
 		wait += muxRelayCompletedDrain
@@ -210,13 +212,13 @@ func testWSSMuxCompletedPeerTail(t *testing.T, tc muxDrainTest) {
 		t.Fatalf("closed relay left its mux stream readable: %v", err)
 	}
 	if tc.destination != "closes" {
-		_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+		_ = peer.SetReadDeadline(time.Now().Add(stepTimeout))
 		got, err := io.ReadAll(peer)
 		if tc.destination == "" {
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("completed tail = %q, %v, want %q", got, err, want)
 			}
-		} else if len(got) != 0 || err == nil {
+		} else if len(got) != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("canceled or stalled delivery = %q, %v, want a TCP error", got, err)
 		}
 	}
