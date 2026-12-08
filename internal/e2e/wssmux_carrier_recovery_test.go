@@ -51,6 +51,16 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 		}
 	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
+	quietUsers := min(32, poolSize*server.MuxCon/2)
+	if raw := os.Getenv("BP_WSSMUX_RECOVERY_QUIET_USERS"); cuts > 1 && raw != "" {
+		var err error
+		quietUsers, err = strconv.Atoi(raw)
+		if err != nil || quietUsers < 32 || quietUsers > 1000 {
+			t.Fatalf("BP_WSSMUX_RECOVERY_QUIET_USERS must be in [32,1000], got %q", raw)
+		}
+		// Keep half the stream capacity free for traffic during recovery.
+		server.MuxCon = max(server.MuxCon, (2*quietUsers+poolSize-1)/poolSize)
+	}
 	tun := runPair(t, server, client, entryPort, tunnelPort)
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)
@@ -87,7 +97,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	if cuts > 1 {
 		// Leave room for the original streams and new admissions during
 		// recovery. Attribute each quiet user before starting the bulk copy.
-		for range min(32, poolSize*server.MuxCon/2) {
+		for range quietUsers {
 			user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
 			if err != nil {
 				t.Fatal(err)
