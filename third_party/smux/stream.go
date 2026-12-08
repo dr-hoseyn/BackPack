@@ -54,9 +54,11 @@ type stream struct {
 	chWriterWakeup chan struct{}
 
 	// stream closing
-	die         chan struct{}
-	dieOnce     sync.Once     // Ensures die channel is closed only once
-	forcedClose atomic.Uint32 // Set when Close or Session.Close aborts the stream.
+	die            chan struct{}
+	dieOnce        sync.Once
+	forcedClose    atomic.Uint32 // Set when Close or Session.Close aborts the stream.
+	chWriteAborted chan struct{} // Explicit stream Close interrupts admitted writes.
+	abortWriteOnce sync.Once
 
 	v2WriteLock sync.Mutex // Serializes v2 window reservations between writers.
 	dataWriteMu sync.Mutex // Orders data admission before the local FIN.
@@ -221,6 +223,7 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.frameSize = frameSize
 	s.sess = sess
 	s.die = make(chan struct{})
+	s.chWriteAborted = make(chan struct{})
 	s.chFinEvent = make(chan struct{})
 	s.chWriteClosed = make(chan struct{})                             // Signals local write-side closure.
 	s.peerWindow = initialPeerWindow                                  // Initial peer receive window.
@@ -787,7 +790,9 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{})
+	// A forced close releases the writer without taking the admitted frame
+	// out of the send queue. Graceful FIN must let that frame finish in order.
+	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{local: s.chWriteAborted})
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
@@ -844,6 +849,7 @@ func (s *stream) Close() error {
 		close(s.die)
 		once = true
 	})
+	s.abortWriteOnce.Do(func() { close(s.chWriteAborted) })
 
 	if !once {
 		// Half-close cleanup may have closed die while unread data kept the
