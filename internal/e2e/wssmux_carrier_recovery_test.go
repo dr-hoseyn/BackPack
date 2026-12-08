@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -39,17 +40,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	const token = "wssmux-data-carrier-recovery-test-token"
 	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
 	path := newControlledPath(t, server.BindAddr)
-	if os.Getenv("BP_WSSMUX_RECOVERY_NETEM") == "1" {
-		_, rawPort, err := net.SplitHostPort(path.addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pathPort, err := strconv.Atoi(rawPort)
-		if err != nil {
-			t.Fatal(err)
-		}
-		setupWSMuxNetem(t, pathPort)
-	}
+	setupWSSMuxRecoveryPath(t, path.addr)
 	client := baseClientConfig("wssmux", path.addr, token, nil)
 	poolSize := 8
 	if raw := os.Getenv("BP_WSSMUX_RECOVERY_POOL"); raw != "" {
@@ -170,12 +161,86 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	}
 }
 
+func setupWSSMuxRecoveryPath(t *testing.T, proxyAddr string) {
+	t.Helper()
+	if os.Getenv("BP_WSSMUX_RECOVERY_NETEM") == "1" {
+		_, rawPort, err := net.SplitHostPort(proxyAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pathPort, err := strconv.Atoi(rawPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setupWSMuxNetem(t, pathPort)
+	}
+}
+
+func TestWSSMuxRecoversAfterFullPathCut(t *testing.T) {
+	backend := startEchoBackend(t)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	const token = "wssmux-full-path-recovery-test-token"
+	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+	path := newControlledPath(t, server.BindAddr)
+	setupWSSMuxRecoveryPath(t, path.addr)
+	client := baseClientConfig("wssmux", path.addr, token, nil)
+	const pool = 4
+	client.ConnectionPool, client.WSMuxMaxSessions = pool, pool
+	tun := runPair(t, server, client, entryPort, tunnelPort)
+	collector := &metrics.Collector{}
+	waitForPool := func() {
+		waitWSSMuxRecoveryCondition(t, 12*time.Second, "WSSMux control and data pool", func() bool {
+			admission := collector.Snapshot().WSMuxAdmission
+			return admission != nil && admission.Carriers == pool && len(path.transferred()) == pool+1
+		})
+	}
+	waitForPool()
+
+	for cycle := range 2 {
+		payload := randomPayload(t, 64<<10)
+		user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = user.Close() })
+		if err := wssmuxRecoveryEcho(user, payload); err != nil {
+			t.Fatalf("partition %d: established stream before path loss: %v", cycle+1, err)
+		}
+		path.cut()
+		waitWSSMuxRecoveryCondition(t, 5*time.Second, "old WSSMux carriers to close", func() bool {
+			admission := collector.Snapshot().WSMuxAdmission
+			return admission != nil && admission.Carriers == 0 && len(path.transferred()) == 0
+		})
+		if err := user.SetReadDeadline(time.Now().Add(wssmuxEchoTimeout)); err != nil {
+			t.Fatal(err)
+		}
+		var scratch [1]byte
+		_, readErr := user.Read(scratch[:])
+		var timeout net.Error
+		if readErr == nil || (errors.As(readErr, &timeout) && timeout.Timeout()) {
+			t.Fatalf("partition %d: stream on the old path did not close: %v", cycle+1, readErr)
+		}
+		_ = user.Close()
+
+		restored := time.Now()
+		path.mu.Lock()
+		path.blocked = false
+		path.mu.Unlock()
+		waitForPool()
+		if err := tun.roundTrip(payload); err != nil {
+			t.Fatalf("partition %d: new stream could not carry traffic after recovery: %v", cycle+1, err)
+		}
+		t.Logf("partition %d: restored the pool and verified fresh traffic in %s", cycle+1, time.Since(restored).Round(time.Millisecond))
+	}
+}
+
 func TestWSSMuxSteersFreshTrafficAwayFromAnOpenBulkStream(t *testing.T) {
 	backend := startEchoBackend(t)
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "wssmux-open-bulk-stream-steering-token"
 	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
 	path := newControlledPath(t, server.BindAddr)
+	setupWSSMuxRecoveryPath(t, path.addr)
 	client := baseClientConfig("wssmux", path.addr, token, nil)
 	client.ConnectionPool, client.WSMuxMaxSessions = 2, 2
 	tun := runPair(t, server, client, entryPort, tunnelPort)

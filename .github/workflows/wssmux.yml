@@ -30,7 +30,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Replace a failed carrier under delay and loss
+      - name: Recover carriers and the full path under delay and loss
         run: |
           go test -c -o "$RUNNER_TEMP/wssmux-recovery" ./internal/e2e
           if ! command -v ethtool >/dev/null; then
@@ -38,8 +38,10 @@ jobs:
             sudo apt-get install -y -qq ethtool
           fi
           sudo modprobe ifb
-          sudo env BP_WSSMUX_RECOVERY_NETEM=1 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
-            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplaces(OneFailedDataCarrierDuringTraffic|FailedDataCarriersRepeatedly)$" -test.v -test.timeout 1m'
+          for recovery_test in TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic TestWSSMuxReplacesFailedDataCarriersRepeatedly TestWSSMuxRecoversAfterFullPathCut; do
+            sudo env BP_WSSMUX_RECOVERY_NETEM=1 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" RECOVERY_TEST="$recovery_test" \
+              unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^$RECOVERY_TEST$" -test.v -test.timeout 1m'
+          done
       - name: Bound control messages and recover silent peers
         run: >-
           go test -race ./internal/controlwire ./internal/server/transport ./internal/utils/network
