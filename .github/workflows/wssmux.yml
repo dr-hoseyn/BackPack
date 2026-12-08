@@ -14,15 +14,28 @@ on:
         default: false
         type: boolean
       large_recovery:
-        description: Verify 1,000 quiet users under delay and loss after five carrier cuts
+        description: Verify 1,000 quiet users under delay and optional loss
         default: false
         type: boolean
       large_recovery_seed:
         description: Packet-loss seed for the 1,000-user runs
         default: '42'
         type: string
+      large_recovery_loss_percent:
+        description: Packet-loss percentage for the 1,000-user runs
+        default: '0.1'
+        type: string
+      large_recovery_mux_version:
+        description: smux version for the 1,000-user runs
+        type: choice
+        default: '2'
+        options: ['1', '2']
+      large_recovery_cuts:
+        description: Run the comparison with five carrier cuts
+        default: true
+        type: boolean
       large_recovery_control:
-        description: Also run the comparison without carrier cuts
+        description: Run the comparison without carrier cuts
         default: true
         type: boolean
 
@@ -56,18 +69,24 @@ jobs:
               unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^$RECOVERY_TEST$" -test.v -test.timeout 1m'
           done
       - name: Recover carriers with 1,000 quiet users under delay and loss
-        if: inputs.large_recovery
+        if: inputs.large_recovery && inputs.large_recovery_cuts
         env:
           RECOVERY_SEED: ${{ inputs.large_recovery_seed }}
+          RECOVERY_LOSS: ${{ inputs.large_recovery_loss_percent }}
+          RECOVERY_MUX_VERSION: ${{ inputs.large_recovery_mux_version }}
         run: |
-          sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
+          sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" \
+            BP_RESOURCE_NETEM_LOSS_PERCENT="$RECOVERY_LOSS" BP_WSSMUX_RECOVERY_MUX_VERSION="$RECOVERY_MUX_VERSION" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplacesFailedDataCarriersRepeatedly$" -test.v -test.timeout 12m'
       - name: Verify the 1,000-user control without carrier cuts
         if: ${{ !cancelled() && inputs.large_recovery && inputs.large_recovery_control && steps.recovery.outcome == 'success' }}
         env:
           RECOVERY_SEED: ${{ inputs.large_recovery_seed }}
+          RECOVERY_LOSS: ${{ inputs.large_recovery_loss_percent }}
+          RECOVERY_MUX_VERSION: ${{ inputs.large_recovery_mux_version }}
         run: |
-          sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
+          sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" \
+            BP_RESOURCE_NETEM_LOSS_PERCENT="$RECOVERY_LOSS" BP_WSSMUX_RECOVERY_MUX_VERSION="$RECOVERY_MUX_VERSION" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxQuietRecoveryWithoutCarrierCuts$" -test.v -test.timeout 12m'
       - name: Bound control messages and recover silent peers
         run: >-

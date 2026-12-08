@@ -50,6 +50,14 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	path := newControlledPath(t, server.BindAddr)
 	setupWSSMuxRecoveryPath(t, path.addr)
 	client := baseClientConfig("wssmux", path.addr, token, nil)
+	if raw := os.Getenv("BP_WSSMUX_RECOVERY_MUX_VERSION"); raw != "" {
+		version, err := strconv.Atoi(raw)
+		if err != nil || (version != 1 && version != 2) {
+			t.Fatalf("BP_WSSMUX_RECOVERY_MUX_VERSION must be 1 or 2, got %q", raw)
+		}
+		server.MuxVersion, client.MuxVersion = version, version
+		t.Logf("quiet recovery using explicit smux version %d", version)
+	}
 	poolSize := 8
 	if raw := os.Getenv("BP_WSSMUX_RECOVERY_POOL"); raw != "" {
 		var err error
