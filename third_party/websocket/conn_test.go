@@ -239,7 +239,8 @@ func TestWriteBufferPool(t *testing.T) {
 		t.Fatal("writeBuf not nil after w.Close()")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
+	pooled, ok := pool.v.(*writePoolData)
+	if !ok || len(pooled.buf) == 0 || &pooled.buf[0] != writeBufAddr {
 		t.Fatal("writeBuf not returned to pool")
 	}
 
@@ -262,8 +263,8 @@ func TestWriteBufferPool(t *testing.T) {
 		t.Fatal("writeBuf not nil after wc.WriteMessage()")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
-		t.Fatal("writeBuf not returned to pool after WriteMessage")
+	if pool.v != pooled {
+		t.Fatal("write buffer pool entry was not reused after WriteMessage")
 	}
 
 	opCode, p, err = rc.ReadMessage()
@@ -331,7 +332,8 @@ func TestWriteBufferPoolError(t *testing.T) {
 		t.Fatalf("w.Close() did not return error")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
+	pooled, ok := pool.v.(*writePoolData)
+	if !ok || len(pooled.buf) == 0 || &pooled.buf[0] != writeBufAddr {
 		t.Fatal("writeBuf not returned to pool")
 	}
 
@@ -343,8 +345,8 @@ func TestWriteBufferPoolError(t *testing.T) {
 		t.Fatalf("wc.WriteMessage did not return error")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
-		t.Fatal("writeBuf not returned to pool")
+	if pool.v != pooled {
+		t.Fatal("write buffer pool entry was not reused across connections")
 	}
 }
 
