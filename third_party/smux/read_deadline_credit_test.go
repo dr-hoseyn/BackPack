@@ -28,12 +28,10 @@ func (c *blockedCreditCarrier) Write(p []byte) (int, error) {
 
 func TestReadAfterDeadlineRestoresPeerCredit(t *testing.T) {
 	t.Run("Read", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, func(s *Stream, p []byte) (int, error) {
-			return io.ReadFull(s, p)
-		})
+		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).Read, false)
 	})
 	t.Run("ReadCoalesced", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).ReadCoalesced)
+		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).ReadCoalesced, false)
 	})
 	t.Run("WriteTo", func(t *testing.T) {
 		testReadAfterDeadlineRestoresPeerCredit(t, func(s *Stream, p []byte) (int, error) {
@@ -43,11 +41,11 @@ func TestReadAfterDeadlineRestoresPeerCredit(t *testing.T) {
 				return 0, io.ErrUnexpectedEOF
 			}
 			return copy(p, dst.Bytes()), err
-		})
+		}, true)
 	})
 }
 
-func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []byte) (int, error)) {
+func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []byte) (int, error), writeTo bool) {
 	t.Helper()
 	left, right := net.Pipe()
 	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
@@ -117,25 +115,40 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 			t.Fatal("could not fill the shaper")
 		}
 	}
-	piece := bytes.Repeat([]byte{0x44}, cfg.MaxFrameSize)
-	twoFrames := append(bytes.Clone(piece), piece...)
+	twoFrames := append(bytes.Repeat([]byte{0x44}, cfg.MaxFrameSize), bytes.Repeat([]byte{0x45}, cfg.MaxFrameSize)...)
 	if n, err := out.Write(twoFrames); n != len(twoFrames) || err != nil {
 		t.Fatalf("full-window write = (%d, %v), want (%d, nil)", n, err, len(twoFrames))
 	}
 	// A completed carrier write does not mean recvLoop has queued the
-	// last frame. Accept the next stream before expiring the read deadline.
+	// last frame. Accept the next stream before setting the read deadline.
 	if _, err := sending.OpenStream(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := receiving.AcceptStream(); err != nil {
 		t.Fatal(err)
 	}
-	_ = in.SetReadDeadline(time.Now().Add(-time.Second))
-	for range 2 {
-		got := make([]byte, len(piece))
-		if n, err := in.Read(got); n != len(piece) || !bytes.Equal(got, piece) || !errors.Is(err, ErrTimeout) {
-			t.Fatalf("read got %x, %d, %v, want one frame and a timeout", got, n, err)
+	_ = in.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
+	got := make([]byte, len(twoFrames))
+	if writeTo {
+		// WriteTo must drain both frames before it reaches the empty read
+		// and reports the expired deadline.
+		if n, err := read(in, got); n != len(got) || !bytes.Equal(got, twoFrames) || !errors.Is(err, ErrTimeout) {
+			t.Fatalf("WriteTo delivered %x, %d, %v, want both frames followed by a read timeout", got, n, err)
 		}
+	} else {
+		for offset := 0; offset < len(got); offset += cfg.MaxFrameSize {
+			end := offset + cfg.MaxFrameSize
+			frame := got[offset:end]
+			if n, err := read(in, frame); n != len(frame) || !bytes.Equal(frame, twoFrames[offset:end]) || err != nil {
+				t.Fatalf("read got %x, %d, %v, want one frame without a control write error", frame, n, err)
+			}
+		}
+		if n, err := read(in, got); n != 0 || !errors.Is(err, ErrTimeout) {
+			t.Fatalf("empty read = (%d, %v), want (0, ErrTimeout)", n, err)
+		}
+	}
+	if !in.windowUpdatePending.Load() {
+		t.Fatal("timed-out update was not marked for retry")
 	}
 
 	release()
