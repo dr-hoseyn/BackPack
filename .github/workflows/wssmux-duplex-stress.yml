@@ -6,6 +6,10 @@ on:
         description: Git ref for the paired scheduler benchmark (defaults to main)
         type: string
         default: ''
+      focused_loss_run:
+        description: Run the sustained workload at GOMAXPROCS=4 with 0.1% packet loss only
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/wssmux-duplex-stress.yml'
@@ -86,8 +90,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        maxprocs: [1, 2, 4, 8]
-        loss: ['0%', '0.1%']
+        maxprocs: ${{ fromJSON(inputs.focused_loss_run && '[4]' || '[1, 2, 4, 8]') }}
+        loss: ${{ fromJSON(inputs.focused_loss_run && '["0.1%"]' || '["0%", "0.1%"]') }}
     env:
       MAXPROCS: ${{ matrix.maxprocs }}
       LOSS: ${{ matrix.loss }}
