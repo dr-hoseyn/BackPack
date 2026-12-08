@@ -1,0 +1,68 @@
+name: WSSMux stream change isolation
+
+on:
+  push:
+    branches: [codex/wssmux-stream-isolation]
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Separate timer reuse from stream receive and notification changes
+        run: |
+          set -euo pipefail
+          mkdir results
+          git rev-parse HEAD~2 HEAD~1 | tee results/revisions.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 ethtool
+          sudo modprobe ifb
+          for kind in base timers ring; do
+            git worktree add --detach "$RUNNER_TEMP/$kind" HEAD~2
+          done
+          cp third_party/smux/session.go "$RUNNER_TEMP/timers/third_party/smux/"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          candidate = pathlib.Path('third_party/smux/stream.go').read_text()
+          original = (tmp / 'base/third_party/smux/stream.go').read_text()
+          old = '\ttimer := time.NewTimer(openCloseTimeout)\n\tdefer timer.Stop()\n\n\t_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA)'
+          new = '\t_, err := s.sess.writeFrameWithTimeout(f, openCloseTimeout, CLSDATA)'
+          assert original.count(old) == candidate.count(new) == 2
+          (tmp / 'timers/third_party/smux/stream.go').write_text(original.replace(old, new))
+          (tmp / 'ring/third_party/smux/stream.go').write_text(candidate.replace(new, old))
+          PY
+          for kind in base timers ring head; do
+            root="$RUNNER_TEMP/$kind"
+            if [[ "$kind" == head ]]; then root="$GITHUB_WORKSPACE"; fi
+            (cd "$root" && go test -c -o "$RUNNER_TEMP/e2e-$kind" ./internal/e2e)
+          done
+          for pair in {1..4}; do
+            case "$pair" in
+              1) order="base timers head ring" ;;
+              2) order="head base ring timers" ;;
+              3) order="timers ring base head" ;;
+              4) order="ring head timers base" ;;
+            esac
+            for kind in $order; do
+              sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+                  BP_WSSMUX_STRESS_DURATION=24s BP_WSSMUX_STRESS_LOSS="0.1%" BIN="$RUNNER_TEMP/e2e-$kind" \
+                  unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 4m' \
+                | tee "results/duplex-$kind-$pair.log"
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-stream-variants
+          path: results/
