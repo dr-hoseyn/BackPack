@@ -525,7 +525,22 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
 func (s *stream) sendWindowUpdate(consumed uint32) error {
-	return s.writeWindowUpdate(consumed, nil)
+	// The peer needs no further credit after its FIN. Deliver buffered bytes
+	// even when an update is waiting behind a blocked carrier write.
+	select {
+	case <-s.chFinEvent:
+		return nil
+	default:
+	}
+	err := s.writeWindowUpdate(consumed, s.chFinEvent)
+	if err != nil {
+		select {
+		case <-s.chFinEvent:
+			return nil
+		default:
+		}
+	}
+	return err
 }
 
 func (s *stream) writeWindowUpdate(consumed uint32, stop <-chan struct{}) error {
