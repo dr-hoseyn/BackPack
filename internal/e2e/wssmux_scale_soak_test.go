@@ -53,6 +53,7 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 		t.Fatal(err)
 	}
 	connections := resourceIdleConnections(t, tun, count)
+	var latencies wssMuxSoakLatencies
 	runtime.GC()
 	var initial runtime.MemStats
 	runtime.ReadMemStats(&initial)
@@ -72,10 +73,12 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 				case <-ctx.Done():
 					return
 				case <-tick.C:
+					started := time.Now()
 					if err := tun.roundTrip(payload); err != nil {
 						errors <- err
 						return
 					}
+					latencies.observe(time.Since(started))
 					completed.Add(1)
 				}
 			}
@@ -102,6 +105,8 @@ sampling:
 			var mem runtime.MemStats
 			runtime.ReadMemStats(&mem)
 			t.Logf("SCALE_SAMPLE elapsed_s=%.0f completed=%d goroutines=%d fd=%d heap_bytes=%d total_alloc_bytes=%d gc=%d", time.Since(started).Seconds(), completed.Load(), s.goroutines, s.openFiles, mem.HeapAlloc, mem.TotalAlloc-initial.TotalAlloc, mem.NumGC-initial.NumGC)
+			window := latencies.take()
+			t.Logf("SCALE_CHURN_INTERVAL elapsed_s=%.0f verified=%d p50_us=%d p95_us=%d p99_us=%d over_20s=%d", time.Since(started).Seconds(), window.count, window.p50, window.p95, window.p99, window.overflow)
 			if time.Since(started) >= total/4 {
 				samples = append(samples, s)
 			}
@@ -116,6 +121,12 @@ sampling:
 	if completed.Load() == 0 || len(samples) < 6 {
 		t.Fatal("insufficient traffic or samples")
 	}
+	latencies.take()
+	latency := latencies.total.stats()
+	if latency.count != uint64(completed.Load()) {
+		t.Fatalf("measured %d round trips, want %d verified transfers", latency.count, completed.Load())
+	}
+	t.Logf("SCALE_CHURN_TOTAL verified=%d p50_us=%d p95_us=%d p99_us=%d over_20s=%d", latency.count, latency.p50, latency.p95, latency.p99, latency.overflow)
 	third := len(samples) / 3
 	early, late := samples[:third], samples[len(samples)-third:]
 	checkNoSustainedRise(t, "WSSMux goroutines", meanInt(early, func(s sample) int { return s.goroutines }), meanInt(late, func(s sample) int { return s.goroutines }), 1.30)
@@ -137,4 +148,102 @@ sampling:
 		}
 	}
 	t.Logf("SCALE_DONE users=%d verified_churn=%d duration_s=%d quiet_users_verified=%d", count, completed.Load(), seconds, len(connections))
+}
+
+const (
+	soakFastBucketWidth = 250 * time.Microsecond
+	soakSlowBucketWidth = 25 * time.Millisecond
+	soakFastLimit       = time.Second
+	soakLatencyLimit    = 20 * time.Second
+	soakFastBuckets     = int(soakFastLimit / soakFastBucketWidth)
+	soakLatencyBuckets  = soakFastBuckets + int((soakLatencyLimit-soakFastLimit)/soakSlowBucketWidth)
+)
+
+// Keep latency storage bounded during long runs. Percentiles use the inclusive
+// upper edge of each bucket. The final bucket counts values above 20 seconds.
+type wssMuxSoakLatencies struct {
+	pending [soakLatencyBuckets + 1]atomic.Uint64
+	total   wssMuxSoakLatencyCounts // owned by the sampling goroutine
+}
+
+func (l *wssMuxSoakLatencies) observe(elapsed time.Duration) {
+	var bucket int
+	if elapsed <= soakFastLimit {
+		bucket = int(max(elapsed-1, 0) / soakFastBucketWidth)
+	} else {
+		bucket = soakFastBuckets + int((elapsed-soakFastLimit-1)/soakSlowBucketWidth)
+	}
+	l.pending[min(bucket, soakLatencyBuckets)].Add(1)
+}
+
+func (l *wssMuxSoakLatencies) take() wssMuxSoakLatencyStats {
+	var window wssMuxSoakLatencyCounts
+	for i := range window {
+		window[i] = l.pending[i].Swap(0)
+		l.total[i] += window[i]
+	}
+	return window.stats()
+}
+
+type wssMuxSoakLatencyCounts [soakLatencyBuckets + 1]uint64
+
+type wssMuxSoakLatencyStats struct {
+	count, overflow uint64
+	p50, p95, p99   int64 // microseconds
+}
+
+func (c *wssMuxSoakLatencyCounts) stats() wssMuxSoakLatencyStats {
+	var count uint64
+	for _, n := range c {
+		count += n
+	}
+	if count == 0 {
+		return wssMuxSoakLatencyStats{}
+	}
+	percentile := func(p uint64) int64 {
+		left := (count*p + 99) / 100
+		for i, n := range c {
+			if n < left {
+				left -= n
+				continue
+			}
+			if i < soakFastBuckets {
+				return (time.Duration(i+1) * soakFastBucketWidth).Microseconds()
+			}
+			if i < soakLatencyBuckets {
+				return (soakFastLimit + time.Duration(i-soakFastBuckets+1)*soakSlowBucketWidth).Microseconds()
+			}
+			return -1 // the percentile exceeded the highest finite bucket
+		}
+		return -1
+	}
+	return wssMuxSoakLatencyStats{
+		count: count, overflow: c[soakLatencyBuckets],
+		p50: percentile(50), p95: percentile(95), p99: percentile(99),
+	}
+}
+
+func TestWSSMuxSoakLatencyTracksWindowsAndTails(t *testing.T) {
+	var latencies wssMuxSoakLatencies
+	for range 94 {
+		latencies.observe(time.Millisecond)
+	}
+	for range 4 {
+		latencies.observe(time.Second + time.Millisecond)
+	}
+	latencies.observe(20 * time.Second)
+	latencies.observe(20*time.Second + time.Nanosecond)
+	want := wssMuxSoakLatencyStats{count: 100, overflow: 1, p50: 1000, p95: 1025000, p99: 20000000}
+	if got := latencies.take(); got != want {
+		t.Fatalf("first window = %+v, want %+v", got, want)
+	}
+	latencies.observe(21 * time.Second)
+	wantOverflow := wssMuxSoakLatencyStats{count: 1, overflow: 1, p50: -1, p95: -1, p99: -1}
+	if got := latencies.take(); got != wantOverflow {
+		t.Fatalf("next window = %+v, want %+v", got, wantOverflow)
+	}
+	want.count, want.overflow, want.p99 = 101, 2, -1
+	if got := latencies.total.stats(); got != want {
+		t.Fatalf("cumulative stats = %+v, want %+v", got, want)
+	}
 }
