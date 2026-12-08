@@ -44,18 +44,25 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 		sizes = frames[0]
 	}
 	var relayDone chan struct{}
+	var muxStream *smux.Stream
 	if sizes.MuxCarrierDone != nil {
 		from = wrapMuxRelayTCP(from, sizes.MuxCarrierDone)
 		to = wrapMuxRelayTCP(to, sizes.MuxCarrierDone)
 		_, fromTCP := from.(*muxRelayTCP)
 		_, toTCP := to.(*muxRelayTCP)
-		if fromTCP || toTCP {
+		if fromTCP {
+			muxStream, _ = relayConn(to).(*smux.Stream)
+		} else if toTCP {
+			muxStream, _ = relayConn(from).(*smux.Stream)
+		}
+		if muxStream != nil {
+			muxStream.PreserveCompletedReads()
 			relayDone = make(chan struct{})
 			defer close(relayDone)
 		}
 	}
 	stop := context.AfterFunc(ctx, func() {
-		if relayDone == nil || !waitForCompletedMuxRelay(from, to, sizes.MuxCarrierDone, sizes.MuxOwnerDone, relayDone) {
+		if muxStream == nil || !waitForCompletedMuxRelay(muxStream, sizes.MuxCarrierDone, sizes.MuxOwnerDone, relayDone) {
 			closeRelayPair(from, to)
 		}
 	})

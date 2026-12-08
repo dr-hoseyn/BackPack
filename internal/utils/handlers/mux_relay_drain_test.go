@@ -31,13 +31,17 @@ func (c pauseCompletedMuxTail) Close() error {
 }
 
 func TestWSSMuxDrainsCompletedPeerTailWhenCarrierEnds(t *testing.T) {
-	t.Run("deliver v1", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 1, true, false) })
-	t.Run("deliver v2", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, true, false) })
-	t.Run("owner stops", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, false) })
-	t.Run("blocked destination", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, true) })
+	t.Run("deliver v1", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 1, true, false, false) })
+	t.Run("deliver v2", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, true, false, false) })
+	t.Run("owner stops", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, false, false) })
+	t.Run("blocked destination", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, true, false) })
 }
 
-func testWSSMuxCompletedPeerTail(t *testing.T, version int, deliver, stall bool) {
+func TestWSSMuxDrainsMultipleCompletedReplyFrames(t *testing.T) {
+	testWSSMuxCompletedPeerTail(t, 2, true, false, true)
+}
+
+func testWSSMuxCompletedPeerTail(t *testing.T, version int, deliver, stall, multiFrame bool) {
 	t.Helper()
 	left, right := net.Pipe()
 	cfg := smux.DefaultConfig()
@@ -86,6 +90,13 @@ func testWSSMuxCompletedPeerTail(t *testing.T, version int, deliver, stall bool)
 	case <-time.After(time.Second):
 		t.Fatal("relay never began delivering its final bytes")
 	}
+	if multiFrame {
+		tail := bytes.Repeat([]byte("buffered reply"), 64)
+		if _, err := remote.Write(tail); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, tail...)
+	}
 	if err := remote.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,10 +106,10 @@ func testWSSMuxCompletedPeerTail(t *testing.T, version int, deliver, stall bool)
 		t.Fatal("both stream directions did not reach FIN")
 	}
 	deadline := time.Now().Add(time.Second)
-	for carrier.NumStreams() > 0 && time.Now().Before(deadline) {
+	for !multiFrame && carrier.NumStreams() > 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if carrier.NumStreams() != 0 {
+	if !multiFrame && carrier.NumStreams() != 0 {
 		t.Fatal("carrier still accounted for the complete stream")
 	}
 	if err := carrier.Close(); err != nil {

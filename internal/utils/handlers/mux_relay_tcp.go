@@ -12,7 +12,7 @@ import (
 // its carrier retires. Bound that final write once the carrier is gone.
 const muxRelayCompletedDrain = 5 * time.Second
 
-func waitForCompletedMuxRelay(from, to net.Conn, carrierDone, ownerDone, relayDone <-chan struct{}) bool {
+func waitForCompletedMuxRelay(stream *smux.Stream, carrierDone, ownerDone, relayDone <-chan struct{}) bool {
 	select {
 	case <-carrierDone:
 	default:
@@ -23,18 +23,16 @@ func waitForCompletedMuxRelay(from, to net.Conn, carrierDone, ownerDone, relayDo
 		return false
 	default:
 	}
-	for _, conn := range []net.Conn{from, to} {
-		if stream, ok := relayConn(conn).(*smux.Stream); ok && stream.IsGracefullyDrained() {
-			timer := time.NewTimer(muxRelayCompletedDrain)
-			defer timer.Stop()
-			select {
-			case <-relayDone:
-				return true
-			case <-ownerDone:
-			case <-timer.C:
-			}
-			return false
-		}
+	if !stream.CanDrainCompletedReads() {
+		return false
+	}
+	timer := time.NewTimer(muxRelayCompletedDrain)
+	defer timer.Stop()
+	select {
+	case <-relayDone:
+		return true
+	case <-ownerDone:
+	case <-timer.C:
 	}
 	return false
 }

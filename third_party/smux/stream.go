@@ -72,6 +72,7 @@ type stream struct {
 	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
 	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
 	finSent              atomic.Bool
+	preservePeerTail     atomic.Bool
 
 	// read/write deadline
 	readDeadline, writeDeadline *deadline.Deadline
@@ -889,17 +890,17 @@ func (s *stream) GetDieCh() <-chan struct{} {
 	return s.die
 }
 
-// IsGracefullyDrained reports that the local FIN was sent, the peer FIN
-// arrived, and all buffered receive bytes have been handed to the caller.
-func (s *stream) IsGracefullyDrained() bool {
-	if !s.finSent.Load() || !s.isNormalHalfClosed() {
-		return false
-	}
-	// A detached stream has finished returning its receive buffers. The
-	// session can still force-close a stream that it owns.
-	s.sess.streamLock.Lock()
-	defer s.sess.streamLock.Unlock()
-	return s.sess.streams[s.id] != s && !s.isForcedClosed()
+// PreserveCompletedReads lets this stream's reader consume its already
+// buffered data after session shutdown once both FINs have completed.
+// The caller must Close the stream when it finishes reading or aborts.
+func (s *stream) PreserveCompletedReads() {
+	s.preservePeerTail.Store(true)
+}
+
+// CanDrainCompletedReads reports that the opted-in stream has exchanged both
+// FINs and can deliver its complete receive tail without the carrier.
+func (s *stream) CanDrainCompletedReads() bool {
+	return s.preservePeerTail.Load() && s.finSent.Load() && s.isNormalHalfClosed()
 }
 
 // SetReadDeadline sets the read deadline as defined by
