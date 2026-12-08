@@ -96,6 +96,10 @@ func (l *lifecycle) retireIdleSessionLocked(generation, owner context.Context, c
 // turns are named in the log.
 func (l *lifecycle) seated(addr string) {
 	metrics.ReportPeer(addr)
+	l.warnRivalry(addr)
+}
+
+func (l *lifecycle) warnRivalry(addr string) {
 	if hosts, ok := l.rivals.seat(addr, time.Now()); ok {
 		l.logger.Warnf("two clients with the same token are taking this tunnel from each other (%s): "+
 			"each one's claim ends the other's. That is two kharej servers set up as one tunnel — "+

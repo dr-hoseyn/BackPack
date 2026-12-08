@@ -170,6 +170,18 @@ func (r *runState) context() context.Context {
 	return r.ctx
 }
 
+// updateCurrent orders a live generation's state publication against set.
+// The update must not wait on I/O.
+func (r *runState) updateCurrent(ctx context.Context, update func()) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.ctx != ctx || ctx.Err() != nil {
+		return false
+	}
+	update()
+	return true
+}
+
 // stop cancels the current run if there is one.
 func (r *runState) stop() {
 	r.mu.RLock()
