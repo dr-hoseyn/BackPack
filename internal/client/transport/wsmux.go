@@ -114,6 +114,9 @@ func (c *WsMuxTransport) Start() {
 // DataReady reports whether the control channel has at least one established
 // mux carrier. The transport fallback chain uses it for WSSMux.
 func (c *WsMuxTransport) DataReady() bool {
+	if c.config.Mode == config.WSSMUX {
+		return c.Running() && c.state.Ctx().Err() == nil && c.sessions.hasLiveCarrier()
+	}
 	return c.Running() && atomic.LoadInt32(&c.poolConnections) > 0
 }
 
@@ -351,7 +354,9 @@ func (c *WsMuxTransport) dialReservedTunnel(startBy time.Time, finish func()) er
 		return err
 	}
 
-	defer c.state.Own(tunnelWSConn)()
+	if c.config.Mode != config.WSSMUX {
+		defer c.state.Own(tunnelWSConn)()
+	}
 
 	c.handleSession(tunnelWSConn, mux, ready)
 	return nil
@@ -850,36 +855,56 @@ func raceWSMuxDataRoutes(ctx context.Context, primary string, backups []string, 
 }
 
 func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.WSMuxOptions, finishDial func()) {
+	ctx := c.state.Ctx()
 	cfg := *c.smuxConfig
 	cfg.Version = mux.NegotiatedVersion
 	wire := network.WSMuxStream(tunnelConn)
 	var carrier net.Conn
-	var onClose func()
-	var carrierClosed chan struct{}
-	if c.config.Mode == config.WSSMUX {
+	secure := c.config.Mode == config.WSSMUX
+	if secure {
 		carrier = tunnelConn.NetConn()
-		carrierClosed = make(chan struct{})
-		onClose = func() { close(carrierClosed) }
 	}
 	var muxProgress *network.MuxWriteProgress
 	if c.config.HalfClose > 0 {
 		muxProgress = new(network.MuxWriteProgress)
 	}
-	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, onClose, muxProgress)
+	session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Server, nil, muxProgress)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
+		if secure {
+			// A failed constructor has not taken ownership of the wire.
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				wire.Close()
+			}()
+			select {
+			case <-done:
+			case <-ctx.Done():
+			}
+		}
 		return
 	}
 
-	ctx := c.state.Ctx()
+	waitForWire := func() {
+		select {
+		case <-session.WireClosed():
+		case <-ctx.Done():
+		}
+	}
 	if ctx.Err() != nil || session.IsClosed() {
-		session.Close()
+		if secure {
+			session.CloseAsync()
+			waitForWire()
+		} else {
+			session.Close()
+		}
 		return
 	}
 	defer func() {
-		if carrierClosed != nil {
-			// smux wakes AcceptStream before its Close finishes closing the wire.
-			<-carrierClosed
+		if secure {
+			// Hold the physical slot while the current generation can dial.
+			waitForWire()
 		}
 		atomic.AddInt32(&c.poolConnections, -1)
 		c.notifyPoolSlotRelease()
@@ -910,7 +935,11 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 		backend.tracePort = c.tracePort
 		backend.traceCarrier = tunnelConn.NetConn()
 	}
-	c.serveSession(session, tunnelConn.RemoteAddr(), backend)
+	if secure {
+		c.serveSessionWithClose(session, tunnelConn.RemoteAddr(), backend, session.CloseAsync)
+	} else {
+		c.serveSession(session, tunnelConn.RemoteAddr(), backend)
+	}
 }
 
 // backend is how this transport's users reach the local service. See
