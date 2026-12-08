@@ -118,6 +118,41 @@ func TestWSMuxRelayReleaseDetachesBufferAndRestoresBudget(t *testing.T) {
 	}
 }
 
+func TestWSMuxRelayKeepsBufferWhenReadsWouldFillQuietBuffer(t *testing.T) {
+	var budget MuxRelayBufferBudget
+	buffer := newMuxRelayCopyBuffer(&budget)
+	defer buffer.release()
+
+	now := time.Now()
+	buffer.tuneMuxBuffer(quietMuxRelayBufferSize, quietMuxRelayBufferSize, now, now, false)
+	for range muxRelayQuietReads * 2 {
+		now = now.Add(time.Millisecond)
+		buffer.tuneMuxBuffer(3<<10, smallRelayBufferSize, now, now, false)
+		if got := len(*buffer.p); got != smallRelayBufferSize {
+			t.Fatalf("steady 3 KiB reads fell back to the %d-byte buffer", got)
+		}
+	}
+}
+
+func BenchmarkWSMuxIdleRelayBuffers(b *testing.B) {
+	const directions = 2000 // two directions on each of 1000 idle relays
+	buffers := make([]relayCopyBuffer, directions)
+	var budget MuxRelayBufferBudget
+	var retained int
+	b.ReportAllocs()
+	for b.Loop() {
+		retained = 0
+		for i := range buffers {
+			buffers[i] = newMuxRelayCopyBuffer(&budget)
+			retained += len(*buffers[i].p)
+		}
+		for i := range buffers {
+			buffers[i].release()
+		}
+	}
+	b.ReportMetric(float64(retained), "held-B/op")
+}
+
 func TestWSMuxRelayForwardsWithoutSessionGrowthCredit(t *testing.T) {
 	var budget MuxRelayBufferBudget
 	for range muxRelaySessionGrowthLimit / relayBufferSize {
