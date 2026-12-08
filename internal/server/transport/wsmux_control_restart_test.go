@@ -17,6 +17,45 @@ import (
 	"github.com/xtaci/smux"
 )
 
+func TestRunStopWaitsForGenerationPublication(t *testing.T) {
+	var run runState
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run.set(ctx, cancel)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	finishUpdate := sync.OnceFunc(func() { close(release) })
+	defer finishUpdate()
+	updated := make(chan bool, 1)
+	go func() {
+		updated <- run.updateCurrent(ctx, func() {
+			close(entered)
+			<-release
+		})
+	}()
+	<-entered
+	stopping, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(stopping)
+		run.stop()
+		close(stopped)
+	}()
+	<-stopping
+	select {
+	case <-stopped:
+		t.Fatal("stop returned before the current generation finished publishing")
+	case <-time.After(30 * time.Millisecond):
+	}
+	finishUpdate()
+	if !<-updated {
+		t.Fatal("the in-flight update was rejected")
+	}
+	<-stopped
+	if run.updateCurrent(ctx, func() {}) {
+		t.Fatal("a stopped generation could still publish state")
+	}
+}
+
 func TestWSSMuxRestartRejectsAControlClaimStillVacatingItsOldSeat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	server := listenerRecoveryServer(t, config.WSSMUX, freeAddr(t), ctx)

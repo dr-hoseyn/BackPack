@@ -170,7 +170,7 @@ func (r *runState) context() context.Context {
 	return r.ctx
 }
 
-// updateCurrent orders a live generation's state publication against set.
+// updateCurrent orders a live generation's state publication against set and stop.
 // The update must not wait on I/O.
 func (r *runState) updateCurrent(ctx context.Context, update func()) bool {
 	r.mu.RLock()
@@ -184,11 +184,12 @@ func (r *runState) updateCurrent(ctx context.Context, update func()) bool {
 
 // stop cancels the current run if there is one.
 func (r *runState) stop() {
-	r.mu.RLock()
-	cancel := r.cancel
-	r.mu.RUnlock()
-	if cancel != nil {
-		cancel()
+	// Let any in-flight publication finish before the restart closes its
+	// socket. Further updates will observe the canceled context.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cancel != nil {
+		r.cancel()
 	}
 }
 
