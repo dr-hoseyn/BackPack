@@ -48,12 +48,14 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	if sizes.MuxCarrierDone != nil {
 		from = wrapMuxRelayTCP(from, sizes.MuxCarrierDone)
 		to = wrapMuxRelayTCP(to, sizes.MuxCarrierDone)
-		_, fromTCP := from.(*muxRelayTCP)
-		_, toTCP := to.(*muxRelayTCP)
+		fromLocal, fromTCP := from.(*muxRelayTCP)
+		toLocal, toTCP := to.(*muxRelayTCP)
 		if fromTCP {
 			muxStream, _ = relayConn(to).(*smux.Stream)
+			fromLocal.mux = muxStream
 		} else if toTCP {
 			muxStream, _ = relayConn(from).(*smux.Stream)
+			toLocal.mux = muxStream
 		}
 		if muxStream != nil {
 			muxStream.PreserveCompletedReads()

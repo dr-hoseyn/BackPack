@@ -33,12 +33,13 @@ func (c pauseCompletedMuxTail) Close() error {
 func TestWSSMuxDrainsCompletedPeerTailWhenCarrierEnds(t *testing.T) {
 	t.Run("deliver v1", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 1, true, false, false) })
 	t.Run("deliver v2", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, true, false, false) })
-	t.Run("owner stops", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, false, false) })
-	t.Run("blocked destination", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, true, false) })
+	t.Run("owner stops", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, false, true) })
+	t.Run("blocked destination", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, false, true, true) })
 }
 
 func TestWSSMuxDrainsMultipleCompletedReplyFrames(t *testing.T) {
-	testWSSMuxCompletedPeerTail(t, 2, true, false, true)
+	t.Run("v1", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 1, true, false, true) })
+	t.Run("v2", func(t *testing.T) { testWSSMuxCompletedPeerTail(t, 2, true, false, true) })
 }
 
 func testWSSMuxCompletedPeerTail(t *testing.T, version int, deliver, stall, multiFrame bool) {
@@ -106,11 +107,14 @@ func testWSSMuxCompletedPeerTail(t *testing.T, version int, deliver, stall, mult
 		t.Fatal("both stream directions did not reach FIN")
 	}
 	deadline := time.Now().Add(time.Second)
-	for !multiFrame && carrier.NumStreams() > 0 && time.Now().Before(deadline) {
+	for !local.CanDrainCompletedReads() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if !multiFrame && carrier.NumStreams() != 0 {
-		t.Fatal("carrier still accounted for the complete stream")
+	if !local.CanDrainCompletedReads() {
+		t.Fatal("both stream directions did not complete successfully")
+	}
+	if count := carrier.NumStreams(); multiFrame && count != 1 {
+		t.Fatalf("the stalled relay must leave one stream with unread frames, got %d", count)
 	}
 	if err := carrier.Close(); err != nil {
 		t.Fatal(err)

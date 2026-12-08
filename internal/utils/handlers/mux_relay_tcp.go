@@ -44,6 +44,7 @@ type muxRelayTCP struct {
 	net.Conn
 	tcp         *net.TCPConn
 	carrierDone <-chan struct{}
+	mux         *smux.Stream
 	mu          sync.Mutex
 	finished    bool
 	closing     bool
@@ -73,7 +74,9 @@ func (c *muxRelayTCP) CloseWrite() error {
 	// the peer can observe EOF before Close has a chance to reset the socket.
 	select {
 	case <-c.carrierDone:
-		return net.ErrClosed
+		if c.mux == nil || !c.mux.CanDrainCompletedReads() {
+			return net.ErrClosed
+		}
 	default:
 	}
 	err := c.tcp.CloseWrite()
