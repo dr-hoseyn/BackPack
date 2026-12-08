@@ -448,6 +448,37 @@ func TestWSSMuxUDPReadPreservesQueuedDatagrams(t *testing.T) {
 	})
 }
 
+func TestWSSMuxUDPQueueWakesBlockedReaderOnDataAndClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fw := &udpForwarder{queueBytes: wssMuxUDPQueueBytes}
+		flow := newUDPFlow(fw, udpFlowKey{peer: netip.MustParseAddrPort("127.0.0.1:1234")})
+		t.Cleanup(func() { flow.Close() })
+		read := make(chan error, 1)
+		payload := []byte{7}
+		var got [3]byte
+		go func() {
+			_, err := io.ReadFull(flow, got[:])
+			read <- err
+		}()
+		synctest.Wait()
+		if !flow.deliver(payload) {
+			t.Fatal("delivery closed the flow")
+		}
+		if err := <-read; err != nil || got != [3]byte{0, 1, 7} {
+			t.Fatalf("read got %v, error %v", got, err)
+		}
+		go func() {
+			_, err := flow.Read(got[:])
+			read <- err
+		}()
+		synctest.Wait()
+		flow.Close()
+		if err := <-read; err != io.EOF {
+			t.Fatalf("read after close: %v", err)
+		}
+	})
+}
+
 func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -475,7 +506,7 @@ func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 					t.Fatalf("overflow closed the flow at datagram %d", i)
 				}
 			}
-			if n := len(flow.in); n != held {
+			if n := flow.queuedFrames(); n != held {
 				t.Fatalf("retained %d jumbo datagrams, want %d", n, held)
 			}
 
@@ -493,7 +524,7 @@ func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 			}
 			jumbo[0] = 100
 			flow.deliver(jumbo)
-			if n := len(flow.in); n != held-1 {
+			if n := flow.queuedFrames(); n != held-1 {
 				t.Fatalf("a partially read frame released its buffer budget early: %d queued", n)
 			}
 
@@ -502,7 +533,7 @@ func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 				t.Fatalf("could not finish the first queued frame: %v", err)
 			}
 			flow.deliver(jumbo)
-			if n := len(flow.in); n != held {
+			if n := flow.queuedFrames(); n != held {
 				t.Fatalf("read did not restore the queue's capacity: %d queued", n)
 			}
 			for _, want := range []byte{1, 2, 3, 4, 5, 6, 100} {
@@ -516,7 +547,7 @@ func TestWSSMuxUDPQueueBoundsRetainedJumboBuffers(t *testing.T) {
 			for range udpFlowQueue + 1 {
 				flow.deliver(mtu)
 			}
-			if n := len(flow.in); n != udpFlowQueue {
+			if n := flow.queuedFrames(); n != udpFlowQueue {
 				t.Fatalf("retained %d MTU-sized datagrams, want %d", n, udpFlowQueue)
 			}
 			if _, err := io.ReadFull(flow, header[:]); err != nil {
