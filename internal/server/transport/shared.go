@@ -83,7 +83,9 @@ func (l *lifecycle) serveWebSocketListener(ctx context.Context, server *http.Ser
 	if err := server.Close(); err != nil {
 		l.logger.Errorf("failed to close the websocket listener: %v", err)
 	}
-	control.Close()
+	if conn := l.run.webSocketControl(ctx, control); conn != nil {
+		conn.Close()
+	}
 	if failed {
 		go l.restartGeneration(control.Close, next, ctx)
 	}

@@ -167,13 +167,13 @@ func (s *WsMuxTransport) DataReady() bool {
 // nothing in here reaches back for a field that the next Restart is entitled to
 // replace while this run is still using it.
 func (s *WsMuxTransport) start(g *wsMuxGen) {
+	if !s.run.updateCurrent(g.ctx, func() {
+		s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
+	}) {
+		return
+	}
 	go sweepTunnelConns(g.ctx, g.tunnelChannel)
-	// for  webui
-
-	s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
-
 	go s.tunnelListener(g)
-
 }
 
 func (s *WsMuxTransport) Restart() {
@@ -301,7 +301,7 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 	var carrierRepairs chan int64
-	var replayDemand bool
+	var replayDemand, installed bool
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
@@ -310,14 +310,22 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			}
 			replayDemand, g.replayDemand = g.replayDemand, false
 			g.carrierRepairs = carrierRepairs
-			s.controlChannel.Set(conn)
-			// See metrics.Snapshot.Connected: the watchdog asks the engine, not
-			// the socket table.
-			s.seated(conn.RemoteAddr().String())
-			s.status.set(fmt.Sprintf("Connected (%s)", s.config.Mode))
-			s.logger.Info("control channel established successfully")
+			addr := conn.RemoteAddr().String()
+			installed = s.run.updateCurrent(g.ctx, func() {
+				s.controlChannel.Set(conn)
+				metrics.ReportPeer(addr)
+				s.status.set(fmt.Sprintf("Connected (%s)", s.config.Mode))
+			})
+			if installed {
+				s.warnRivalry(addr)
+				s.logger.Info("control channel established successfully")
+			}
 		},
 		func(ctx context.Context, lost func()) {
+			if !installed {
+				lost()
+				return
+			}
 			loop := s.control(g, ctx, lost)
 			// Bind to this claim even if its goroutine starts after replacement.
 			loop.link = controlwire.WS(conn)
@@ -329,12 +337,12 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 			}
 			loop.run()
 		})
-	if !accepted {
+	if !accepted || !installed {
 		// HTTP no longer owns a hijacked socket. Shutdown may have raced
 		// the handler's earlier check, leaving no control loop to close it.
 		conn.Close()
 	}
-	return accepted
+	return accepted && installed
 }
 
 // vacate empties the seat: the client's channel is closed and forgotten, and
@@ -342,17 +350,19 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 // and the forwarded ports stay up for the next client.
 func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	g.carrierRepairs = nil
-	if s.config.Mode == config.WSSMUX {
-		// The seat already canceled this owner. Detach its socket before
-		// closing it so a slow close cannot hold up the replacement.
-		control := s.controlChannel.Get()
+	// The seat already canceled this owner. Detach only its generation's
+	// socket, then close it outside the generation lock.
+	var control *websocket.Conn
+	s.run.updateCurrent(g.ctx, func() {
+		control = s.controlChannel.Get()
 		s.controlChannel.Clear()
-		if control != nil {
+	})
+	if control != nil {
+		if s.config.Mode == config.WSSMUX {
 			go control.Close()
+		} else {
+			control.Close()
 		}
-	} else {
-		s.controlChannel.Close()
-		s.controlChannel.Clear()
 	}
 	if s.config.Mode == config.WSSMUX && len(g.admissionSlots) == 0 &&
 		len(g.tunnelChannel) == 0 && atomic.LoadInt32(&s.sessionCounter) == 0 {
@@ -361,8 +371,10 @@ func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 		g.replayDemand = true
 	}
 	drainTunnelConns(g.tunnelChannel)
-	s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
-	metrics.ClearPeer()
+	s.run.updateCurrent(g.ctx, func() {
+		s.status.set(fmt.Sprintf("Disconnected (%s)", s.config.Mode))
+		metrics.ClearPeer()
+	})
 }
 
 func (g *wsMuxGen) rejectAdmission(w http.ResponseWriter) {
