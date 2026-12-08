@@ -266,7 +266,18 @@ func TestWSSMuxLiveEndpointFailover(t *testing.T) {
 	const token = "wssmux-live-endpoint-failover-test-token"
 	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
 	primary := newControlledPath(t, server.BindAddr)
-	backup := newControlledPath(t, server.BindAddr)
+	backupBind := "127.0.0.1:0"
+	if secondLoopbackAvailable(t) {
+		// Use the same port on a different IP, so a failed route cannot
+		// be recovered simply by dialing another port at the old address.
+		_, port, err := net.SplitHostPort(primary.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backupBind = net.JoinHostPort("127.0.0.2", port)
+	}
+	backup := newControlledPathOn(t, server.BindAddr, "tcp4", backupBind)
+	setupWSSMuxRecoveryPath(t, primary.addr)
 	client := baseClientConfig("wssmux", primary.addr, token, []string{backup.addr})
 	const pool = 4
 	client.ConnectionPool, client.WSMuxMaxSessions = pool, pool
