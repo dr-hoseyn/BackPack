@@ -2,13 +2,14 @@ package smux
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"testing"
 	"time"
 )
 
-func TestPeerFINDeliversFinalBytesWhileWindowUpdateIsBlocked(t *testing.T) {
+func TestReceiveEndsWhileWindowUpdateIsBlocked(t *testing.T) {
 	for _, reader := range []struct {
 		name string
 		read func(*Stream, []byte) (int, error)
@@ -21,15 +22,15 @@ func TestPeerFINDeliversFinalBytesWhileWindowUpdateIsBlocked(t *testing.T) {
 			return copy(p, dst.Bytes()), err
 		}},
 	} {
-		for _, order := range []string{"before read", "during update"} {
-			t.Run(reader.name+"/"+order, func(t *testing.T) {
-				testFinalBytesWhileWindowUpdateIsBlocked(t, reader.read, order == "before read")
+		for _, ending := range []string{"FIN before read", "FIN during update", "local close during update"} {
+			t.Run(reader.name+"/"+ending, func(t *testing.T) {
+				testFinalBytesWhileWindowUpdateIsBlocked(t, reader.read, ending)
 			})
 		}
 	}
 }
 
-func testFinalBytesWhileWindowUpdateIsBlocked(t *testing.T, read func(*Stream, []byte) (int, error), finBeforeRead bool) {
+func testFinalBytesWhileWindowUpdateIsBlocked(t *testing.T, read func(*Stream, []byte) (int, error), ending string) {
 	t.Helper()
 	left, right := net.Pipe()
 	defer left.Close()
@@ -87,7 +88,7 @@ func testFinalBytesWhileWindowUpdateIsBlocked(t *testing.T, read func(*Stream, [
 			t.Fatal("receiver did not process peer FIN while its writer was stalled")
 		}
 	}
-	if finBeforeRead {
+	if ending == "FIN before read" {
 		finishSending()
 	}
 
@@ -98,7 +99,7 @@ func testFinalBytesWhileWindowUpdateIsBlocked(t *testing.T, read func(*Stream, [
 		n, err := read(in, got)
 		result <- writeResult{n: n, err: err}
 	}()
-	if !finBeforeRead {
+	if ending != "FIN before read" {
 		deadline := time.Now().Add(time.Second)
 		for receiving.requestID.Load() == before {
 			if time.Now().After(deadline) {
@@ -106,17 +107,30 @@ func testFinalBytesWhileWindowUpdateIsBlocked(t *testing.T, read func(*Stream, [
 			}
 			time.Sleep(time.Millisecond)
 		}
-		finishSending()
+		if ending == "local close during update" {
+			go func() { _ = in.Close() }()
+			select {
+			case <-in.GetDieCh():
+			case <-time.After(time.Second):
+				t.Fatal("local stream did not close")
+			}
+		} else {
+			finishSending()
+		}
+	}
+	wantReadError, wantEnd := error(nil), io.EOF
+	if ending == "local close during update" {
+		wantReadError, wantEnd = io.ErrClosedPipe, io.ErrClosedPipe
 	}
 	select {
 	case res := <-result:
-		if res.n != len(want) || res.err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("final read got (%x, %d, %v), want (%x, %d, nil)", got, res.n, res.err, want, len(want))
+		if res.n != len(want) || !errors.Is(res.err, wantReadError) || !bytes.Equal(got, want) {
+			t.Fatalf("final read got (%x, %d, %v), want (%x, %d, %v)", got, res.n, res.err, want, len(want), wantReadError)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("final bytes did not reach the application while the window update waited")
 	}
-	if n, err := in.Read(got); n != 0 || err != io.EOF {
-		t.Fatalf("after final bytes Read returned (%d, %v), want EOF", n, err)
+	if n, err := in.Read(got); n != 0 || !errors.Is(err, wantEnd) {
+		t.Fatalf("after final bytes Read returned (%d, %v), want %v", n, err, wantEnd)
 	}
 }
