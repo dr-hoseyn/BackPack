@@ -47,7 +47,7 @@ func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWri
 	failed := socket.failed
 	socket.mu.Unlock()
 	if failed {
-		_ = session.Close()
+		session.CloseAsync()
 	}
 	return session, nil
 }
