@@ -82,6 +82,21 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 		t.Fatal("could not establish a user on a separate data carrier")
 	}
 
+	firstVictimCarrier := victimCarrier
+	quiet := make(map[net.Conn]net.Conn)
+	if cuts > 1 {
+		// Leave room for the original streams and new admissions during
+		// recovery. Attribute each quiet user before starting the bulk copy.
+		for range min(32, poolSize*server.MuxCon/2) {
+			user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = user.Close() })
+			quiet[user] = wssmuxEchoCarrier(t, path, user, payload[:8<<10])
+		}
+	}
+
 	bulkReady := make(chan error, 1)
 	bulkDone := make(chan error, 1)
 	bulkCtx, stopBulk := context.WithCancel(t.Context())
@@ -143,9 +158,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 		}
 
 		if cut == 0 {
-			if err := wssmuxRecoveryEcho(victim, payload); err == nil {
-				t.Fatal("the user on the cut carrier unexpectedly survived")
-			}
+			wssmuxWaitForClosedUser(t, victim)
 			_ = victim.Close()
 		}
 		for range 12 {
@@ -158,6 +171,24 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	stopBulk()
 	if err := <-bulkDone; err != nil {
 		t.Fatalf("traffic on the healthy carrier failed: %v", err)
+	}
+	var survived, displaced int
+	for user, carrier := range quiet {
+		if carrier == firstVictimCarrier {
+			wssmuxWaitForClosedUser(t, user)
+			displaced++
+			continue
+		}
+		if err := wssmuxRecoveryEcho(user, payload); err != nil {
+			t.Fatalf("quiet user on a surviving carrier failed after %d cuts: %v", cuts, err)
+		}
+		survived++
+	}
+	if len(quiet) > 0 {
+		if survived == 0 {
+			t.Fatal("no quiet users covered a surviving data carrier")
+		}
+		t.Logf("quiet users after %d cuts: %d verified survivors, %d closed on the cut carrier", cuts, survived, displaced)
 	}
 }
 
@@ -214,15 +245,7 @@ func TestWSSMuxRecoversAfterFullPathCut(t *testing.T) {
 			admission := collector.Snapshot().WSMuxAdmission
 			return admission != nil && admission.Carriers == 0 && len(path.transferred()) == 0
 		})
-		if err := user.SetReadDeadline(time.Now().Add(wssmuxEchoTimeout)); err != nil {
-			t.Fatal(err)
-		}
-		var scratch [1]byte
-		_, readErr := user.Read(scratch[:])
-		var timeout net.Error
-		if readErr == nil || (errors.As(readErr, &timeout) && timeout.Timeout()) {
-			t.Fatalf("partition %d: stream on the old path did not close: %v", cycle+1, readErr)
-		}
+		wssmuxWaitForClosedUser(t, user)
 		_ = user.Close()
 
 		restored := time.Now()
@@ -365,6 +388,19 @@ func waitWSSMuxRecoveryCondition(t *testing.T, timeout time.Duration, label stri
 }
 
 const wssmuxEchoTimeout = 2 * time.Second
+
+func wssmuxWaitForClosedUser(t *testing.T, user net.Conn) {
+	t.Helper()
+	if err := user.SetReadDeadline(time.Now().Add(wssmuxEchoTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	var scratch [1]byte
+	_, err := user.Read(scratch[:])
+	var timeout net.Error
+	if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+		t.Fatalf("user on the cut carrier did not close: %v", err)
+	}
+}
 
 func wssmuxRecoveryEcho(conn net.Conn, payload []byte) error {
 	return wssmuxEchoWithin(conn, payload, wssmuxEchoTimeout)
