@@ -669,8 +669,10 @@ func (s *Session) shaperLoop() {
 				chShaper = nil
 			}
 		case <-s.chShaperConsumed:
-			// Resume accepting requests after the queue has been consumed.
-			chShaper = s.shaper
+			// A coalesced wakeup can outlive the free slot it reported.
+			if s.sq.Len() < maxShaperSize {
+				chShaper = s.shaper
+			}
 		}
 	}
 }
@@ -754,6 +756,11 @@ EVENT_LOOP:
 					// Let shaperLoop resume admissions now that the queue is empty.
 					s.notifyShaperConsumed()
 					goto EVENT_LOOP
+				}
+				if s.sq.Len() == maxShaperSize-1 {
+					// Return capacity before writing this frame. Pending
+					// control frames can enter while the carrier is busy.
+					s.notifyShaperConsumed()
 				}
 
 				buf[0] = request.frame.ver
