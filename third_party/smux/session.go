@@ -43,6 +43,12 @@ const (
 	openCloseTimeout     = 30 * time.Second    // Timeout for opening/closing streams
 )
 
+const (
+	receiveIdle int32 = iota
+	receiveActive
+	receiveBackpressured
+)
+
 // resultChanPool reduces allocation of result channels
 var resultChanPool = sync.Pool{
 	New: func() any {
@@ -142,7 +148,7 @@ type Session struct {
 
 	chAccepts chan *stream
 
-	sessionIsActive atomic.Int32       // flag session is active
+	receiveActivity atomic.Int32       // activity observed by the keepalive timeout
 	acceptDeadline  *deadline.Deadline // deadline for Accept()
 
 	requestID         atomic.Uint32     // Monotonic increasing write request ID
@@ -483,6 +489,9 @@ func (s *Session) returnTokens(n int) {
 }
 
 func (s *Session) waitReceiveCapacity() bool {
+	s.receiveActivity.Store(receiveBackpressured)
+	// Give the peer time to make progress once we can read from it again.
+	defer s.receiveActivity.Store(receiveActive)
 	for atomic.LoadInt32(&s.bucket) <= 0 {
 		select {
 		case <-s.bucketNotify:
@@ -511,7 +520,7 @@ func (s *Session) recvLoop() {
 		}
 
 		// Record activity for keep-alive timeout detection.
-		s.sessionIsActive.Store(1)
+		s.receiveActivity.Store(receiveActive)
 
 		// Reject frames from an incompatible protocol version.
 		if hdr.Version() != byte(s.config.Version) {
@@ -653,13 +662,12 @@ func (s *Session) keepalive() {
 			writeFrameInternal(s, newFrame(byte(s.config.Version), cmdNOP, 0), tickerPing.C, CLSCTRL)
 			s.notifyBucket() // Wake recvLoop in case it is waiting for capacity.
 		case <-tickerTimeout.C:
-			if !s.sessionIsActive.CompareAndSwap(1, 0) {
-				// Do not time out while recvLoop is paused because the shared
-				// receive buffer is full.
-				if atomic.LoadInt32(&s.bucket) > 0 {
-					s.Close()
-					return
-				}
+			// A full bucket can still allow the receiver to read a header.
+			// Suspend the timeout only while it actually waits for space.
+			if !s.receiveActivity.CompareAndSwap(receiveActive, receiveIdle) &&
+				s.receiveActivity.Load() == receiveIdle {
+				s.Close()
+				return
 			}
 		case <-s.die:
 			return
