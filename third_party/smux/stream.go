@@ -721,7 +721,10 @@ func (s *stream) CloseWrite() error {
 	// Notify the peer that no more data will be written on this stream.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
 
-	_, err := s.sess.writeFrameWithTimeout(f, openCloseTimeout, CLSDATA)
+	timer := time.NewTimer(openCloseTimeout)
+	defer timer.Stop()
+
+	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA)
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -753,7 +756,10 @@ func (s *stream) Close() error {
 	// Send FIN after prior data frames so the peer observes them in order.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
 
-	_, err := s.sess.writeFrameWithTimeout(f, openCloseTimeout, CLSDATA) // Order FIN with the stream's data frames.
+	timer := time.NewTimer(openCloseTimeout)
+	defer timer.Stop()
+
+	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA) // Order FIN with the stream's data frames.
 	s.sess.streamClosed(s.id)
 	return err
 }

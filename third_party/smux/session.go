@@ -49,9 +49,6 @@ var resultChanPool = sync.Pool{
 	},
 }
 
-// streamTimerPool reuses stopped timers for stream open and close frames.
-var streamTimerPool sync.Pool
-
 // CLASSID identifies a frame's scheduling class.
 type CLASSID int
 
@@ -797,25 +794,13 @@ EVENT_LOOP:
 	}
 }
 
-func (s *Session) writeControlFrame(f Frame) (int, error) {
-	return s.writeFrameWithTimeout(f, openCloseTimeout, CLSCTRL)
-}
+// writeControlFrame queues a control frame and waits up to openCloseTimeout
+// for its write result.
+func (s *Session) writeControlFrame(f Frame) (n int, err error) {
+	timer := time.NewTimer(openCloseTimeout)
+	defer timer.Stop()
 
-// writeFrameWithTimeout bounds open and close writes, including time queued.
-func (s *Session) writeFrameWithTimeout(f Frame, timeout time.Duration, class CLASSID) (int, error) {
-	timer, _ := streamTimerPool.Get().(*time.Timer)
-	if timer == nil {
-		timer = time.NewTimer(timeout)
-	} else {
-		timer.Reset(timeout)
-	}
-	n, err := writeFrameInternal(s, f, timer.C, class)
-	// A timer that already fired may have an unread tick under
-	// GODEBUG=asynctimerchan=1. Only return successfully stopped timers.
-	if timer.Stop() {
-		streamTimerPool.Put(timer)
-	}
-	return n, err
+	return writeFrameInternal(s, f, timer.C, CLSCTRL)
 }
 
 // sendWriteRequest queues a frame before deadline, session shutdown, or a
