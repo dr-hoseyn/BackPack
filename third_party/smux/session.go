@@ -426,16 +426,18 @@ func (s *Session) streamClosed(sid uint32) {
 
 	if n := stream.recycleTokens(); n > 0 {
 		// Restore receive capacity held by unread data from this stream.
-		if atomic.AddInt32(&s.bucket, int32(n)) > 0 {
-			s.notifyBucket()
-		}
+		s.returnTokens(n)
 	}
 	delete(s.streams, sid)
 }
 
 // returnTokens returns receive-buffer capacity after a stream reads data.
 func (s *Session) returnTokens(n int) {
-	if atomic.AddInt32(&s.bucket, int32(n)) > 0 {
+	returned := int32(n)
+	available := atomic.AddInt32(&s.bucket, returned)
+	// Only recvLoop charges the bucket, and it waits only while the
+	// balance is non-positive. Wake it when capacity becomes available.
+	if available > 0 && available <= returned {
 		s.notifyBucket()
 	}
 }
