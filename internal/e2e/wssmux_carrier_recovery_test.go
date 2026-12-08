@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -226,14 +228,22 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 		}
 		idle := time.Since(user.idleSince)
 		onReplyError := func(reply []byte, n int, err error) {
+			start := time.Now()
 			path.sampleQuietRecovery(t, user.conn, user.carrier)
 			var timeout net.Error
 			if !errors.As(err, &timeout) || !timeout.Timeout() {
 				return
 			}
+			// Capture both endpoints of the impaired socket. Run the initial
+			// dump alongside the reader to keep its latency measurement intact.
+			captured := make(chan struct{})
+			go func() {
+				defer close(captured)
+				logQuietRecoveryTCP(t, "timeout", user.conn, user.carrier)
+			}()
+			defer func() { <-captured }()
 			// Keep the original result. Observe an already outstanding reply
 			// to distinguish late delivery from a persistent stall.
-			start := time.Now()
 			if err := user.conn.SetReadDeadline(start.Add(8 * time.Second)); err != nil {
 				t.Logf("quiet reply observation could not extend the read deadline: %v", err)
 				return
@@ -243,6 +253,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 				idle.Round(time.Millisecond), time.Since(start).Round(time.Millisecond), n+m, len(reply),
 				n+m == len(reply) && bytes.Equal(reply, payload), err)
 			path.sampleQuietRecovery(t, user.conn, user.carrier)
+			logQuietRecoveryTCP(t, "after observation", user.conn, user.carrier)
 		}
 		if err := wssmuxEchoObserved(user.conn, payload, wssmuxEchoTimeout, onReplyError); err != nil {
 			carriers := path.transferred()
@@ -261,6 +272,30 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 		}
 		t.Logf("quiet users after %d cuts: %d verified survivors, %d closed on the cut carrier", cuts, survived, displaced)
 	}
+}
+
+func logQuietRecoveryTCP(t *testing.T, phase string, user, carrier net.Conn) {
+	t.Helper()
+	if runtime.GOOS != "linux" || os.Getenv("BP_WSSMUX_RECOVERY_NETEM") != "1" {
+		return
+	}
+	_, carrierPort, err := net.SplitHostPort(carrier.RemoteAddr().String())
+	if err != nil {
+		t.Logf("quiet %s TCP capture could not identify the carrier: %v", phase, err)
+		return
+	}
+	_, userPort, err := net.SplitHostPort(user.LocalAddr().String())
+	if err != nil {
+		t.Logf("quiet %s TCP capture could not identify the user: %v", phase, err)
+		return
+	}
+	filter := fmt.Sprintf("( sport = :%s or dport = :%s or sport = :%s or dport = :%s )",
+		carrierPort, carrierPort, userPort, userPort)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	at := time.Now()
+	out, err := exec.CommandContext(ctx, "ss", "-tinm", filter).CombinedOutput()
+	t.Logf("quiet %s TCP capture at %s: %v\n%s", phase, at.Format(time.RFC3339Nano), err, out)
 }
 
 func (p *controlledPath) sampleQuietRecovery(t *testing.T, user, carrier net.Conn) {
