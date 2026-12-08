@@ -14,7 +14,7 @@ import (
 // a server IP gets filtered: the client is given a primary address that answers
 // nothing and a backup that works, and must find its own way to the backup.
 func TestFailoverToBackupAddress(t *testing.T) {
-	for _, transport := range []string{"tcp", "tcpmux", "kcp", "quic"} {
+	for _, transport := range []string{"tcp", "tcpmux", "kcp", "quic", "wssmux"} {
 		t.Run(transport, func(t *testing.T) {
 			t.Parallel()
 			backend := startEchoBackend(t)
