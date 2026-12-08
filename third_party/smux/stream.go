@@ -771,6 +771,12 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	}
 
 	deadline := s.writeDeadline.Done()
+	select {
+	case <-deadline:
+		s.dataWriteMu.Unlock()
+		return 0, ErrTimeout
+	default:
+	}
 	size := uint32(len(frame.data))
 	s.numWritten.Add(size)
 	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, s.chWriteClosed)
@@ -783,7 +789,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline, nil)
+	return waitWriteFrame(s.sess, result, deadline, int(size), nil)
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
@@ -845,6 +851,11 @@ func (s *stream) Close() error {
 	})
 	s.waitDataAdmission()
 
+	// This side can no longer consume buffered data. Return the shared
+	// receive credit now so sibling streams can progress even if FIN waits
+	// on a stalled carrier write.
+	s.sess.streamClosed(s.id)
+
 	// Send FIN after prior data frames so the peer observes them in order.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
 
@@ -852,7 +863,6 @@ func (s *stream) Close() error {
 	defer timer.Stop()
 
 	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA) // Order FIN with the stream's data frames.
-	s.sess.streamClosed(s.id)
 	return err
 }
 
@@ -955,6 +965,11 @@ func (s *stream) wakeupWriter() {
 
 // update records the peer's consumed-byte count and receive-window size.
 func (s *stream) update(consumed uint32, window uint32) {
+	// Concurrent readers can publish a later count before an earlier one.
+	// Use the same wraparound ordering as the send window.
+	if int32(consumed-s.peerConsumed.Load()) < 0 {
+		return
+	}
 	// Publish both flow-control values before waking a blocked writer.
 	s.peerConsumed.Store(consumed)
 	atomic.StoreUint32(&s.peerWindow, window)

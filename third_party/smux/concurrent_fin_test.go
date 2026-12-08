@@ -184,7 +184,9 @@ func TestWriteDeadlineBeforeAdmissionRestoresV2Credit(t *testing.T) {
 		if !bytes.Equal(req.frame.data, payload) {
 			t.Fatalf("retried frame = %d bytes, want the entire %d-byte window", len(req.frame.data), len(payload))
 		}
-		req.result <- writeResult{n: len(req.frame.data)}
+		n := len(req.frame.data)
+		sess.releaseWritePayload(req.payload)
+		req.result <- writeResult{n: n}
 	case result := <-written:
 		t.Fatalf("retry failed before admission: %d bytes, %v", result.n, result.err)
 	}

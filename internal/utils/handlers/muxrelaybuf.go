@@ -18,7 +18,7 @@ const (
 )
 
 // MuxRelayBufferBudget caps the enlarged copy buffers of one physical session.
-// Each direction can still forward with 4 KiB when the budget is exhausted.
+// Each direction can still forward with its quiet buffer when the budget is exhausted.
 // The zero value is ready to use.
 type MuxRelayBufferBudget struct {
 	grown atomic.Int64
@@ -174,16 +174,24 @@ func (b *relayCopyBuffer) tuneMuxBuffer(n, readSize int, readDone, writeDone tim
 	if writeDone.Sub(readDone) >= muxRelaySlowWrite {
 		m.retryAfter = writeDone.Add(muxRelayGrowthRetry)
 	}
-	if size > quietMuxRelayBufferSize && n < size/4 {
+	nextSmaller := smallRelayBufferSize
+	if size == smallRelayBufferSize {
+		nextSmaller = quietMuxRelayBufferSize
+	}
+	if size > quietMuxRelayBufferSize && n < nextSmaller {
 		m.quietReads++
 		if m.quietReads >= muxRelayQuietReads {
-			b.replaceMuxBuffer(size/4, true)
+			b.replaceMuxBuffer(nextSmaller, true)
 		}
 		return
 	}
 	m.quietReads = 0
 	if n == readSize && size < relayBufferSize && !writeDone.Before(m.retryAfter) {
-		b.replaceMuxBuffer(size*4, true)
+		nextLarger := relayBufferSize
+		if size == quietMuxRelayBufferSize {
+			nextLarger = smallRelayBufferSize
+		}
+		b.replaceMuxBuffer(nextLarger, true)
 		if len(*b.p) == size {
 			m.retryAfter = writeDone.Add(muxRelayGrowthRetry)
 		}
