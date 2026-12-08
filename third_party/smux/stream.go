@@ -73,9 +73,10 @@ type stream struct {
 	readDeadline, writeDeadline *deadline.Deadline
 
 	// v2 stream fields(flow control)
-	numRead    uint32        // count num of bytes read
-	numWritten atomic.Uint32 // count num of bytes written
-	incr       uint32        // bytes sent since last window update
+	numRead             uint32        // count num of bytes read
+	numWritten          atomic.Uint32 // count num of bytes written
+	incr                uint32        // bytes sent since last window update
+	windowUpdatePending atomic.Bool   // a timed-out receive-credit update needs retrying
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -258,7 +259,7 @@ func (s *stream) read(b []byte, coalesce bool) (n int, err error) {
 			if err != ErrWouldBlock {
 				return n, err
 			}
-			if ew := s.waitRead(); ew != nil {
+			if ew := s.waitReadV2(); ew != nil {
 				if ew == io.ErrClosedPipe && s.isNormalHalfClosed() {
 					continue
 				}
@@ -507,7 +508,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 				}
 			}
 			s.tryHalfCloseCleanup()
-		} else if ew := s.waitRead(); ew != nil {
+		} else if ew := s.waitReadV2(); ew != nil {
 			if ew == io.EOF {
 				if s.isForcedClosed() {
 					return n, io.ErrClosedPipe
@@ -524,13 +525,85 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
 func (s *stream) sendWindowUpdate(consumed uint32) error {
+	// The peer needs no further credit after its FIN. Deliver buffered bytes
+	// even when an update is waiting behind a blocked carrier write.
+	select {
+	case <-s.chFinEvent:
+		return nil
+	default:
+	}
+	err := s.writeWindowUpdate(consumed, s.chFinEvent)
+	if err != nil {
+		select {
+		case <-s.chFinEvent:
+			return nil
+		default:
+		}
+	}
+	return err
+}
+
+func (s *stream) writeWindowUpdate(consumed uint32, stop <-chan struct{}) error {
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
 	frame.data = hdr[:]
-	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
+	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop) // Keep flow-control updates ahead of data frames.
+	if err == ErrTimeout {
+		s.windowUpdatePending.Store(true)
+		// A second reader may have started waiting before the timeout.
+		s.wakeupReader()
+	}
 	return err
+}
+
+func (s *stream) waitReadV2() error {
+	// A timed-out update may have missed admission. If the peer is out
+	// of credit, waiting for more data before retrying would deadlock.
+	if !s.windowUpdatePending.Load() {
+		return s.waitRead()
+	}
+	select {
+	case <-s.chFinEvent:
+		return s.waitRead()
+	case <-s.die:
+		return s.waitRead()
+	default:
+	}
+	if s.windowUpdatePending.Swap(false) {
+		s.bufferLock.Lock()
+		consumed := s.numRead
+		s.bufferLock.Unlock()
+		if err := s.retryWindowUpdate(consumed); err != nil {
+			select {
+			case <-s.chFinEvent:
+				// The peer has finished sending and needs no more credit.
+				return s.waitRead()
+			default:
+				return err
+			}
+		}
+	}
+	return s.waitRead()
+}
+
+func (s *stream) retryWindowUpdate(consumed uint32) error {
+	// Only the timeout recovery path needs to interrupt an update on
+	// either a peer FIN or a local close.
+	stop := make(chan struct{})
+	sent := make(chan struct{})
+	defer close(sent)
+	go func() {
+		select {
+		case <-s.chFinEvent:
+		case <-s.die:
+		case <-sent:
+			return
+		}
+		close(stop)
+	}()
+	return s.writeWindowUpdate(consumed, stop)
 }
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
@@ -731,7 +804,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline, int(size))
+	return waitWriteFrame(s.sess, result, deadline, int(size), nil)
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
