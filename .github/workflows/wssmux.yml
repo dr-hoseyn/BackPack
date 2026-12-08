@@ -99,15 +99,16 @@ jobs:
             congestion-reversed) arms=("$RECOVERY_LOSS:cubic" "$RECOVERY_LOSS:bbr") ;;
           esac
           failed=0
-          for arm in "${arms[@]}"; do
-            IFS=: read -r loss congestion <<< "$arm"
+          for index in "${!arms[@]}"; do
+            IFS=: read -r loss congestion <<< "${arms[$index]}"
+            log="$RUNNER_TEMP/quiet-recovery-$((index + 1)).log"
             printf 'Quiet recovery without cuts: %s%% packet loss, seed %s, smux v%s, congestion=%s\n' \
-              "$loss" "$RECOVERY_SEED" "$RECOVERY_MUX_VERSION" "${congestion:-default}"
+              "$loss" "$RECOVERY_SEED" "$RECOVERY_MUX_VERSION" "${congestion:-default}" | tee "$log"
             sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" \
               BP_RESOURCE_NETEM_LOSS_PERCENT="$loss" BP_WSSMUX_RECOVERY_MUX_VERSION="$RECOVERY_MUX_VERSION" \
               BP_WSSMUX_RECOVERY_CONGESTION="$congestion" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
               unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxQuietRecoveryWithoutCarrierCuts$" -test.v -test.timeout 12m' \
-              2>&1 | tee "$RUNNER_TEMP/quiet-recovery-${congestion:-default}-$loss.log" || failed=1
+              2>&1 | tee -a "$log" || failed=1
           done
           exit "$failed"
       - name: Save quiet-recovery diagnostic logs
