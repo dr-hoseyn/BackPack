@@ -194,6 +194,9 @@ func TestWSSMuxRecoversAfterFullPathCut(t *testing.T) {
 			return admission != nil && admission.Carriers == pool && len(path.transferred()) == pool+1
 		})
 	}
+	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
+		t.Fatal(err)
+	}
 	waitForPool()
 
 	for cycle := range 2 {
@@ -232,6 +235,48 @@ func TestWSSMuxRecoversAfterFullPathCut(t *testing.T) {
 		}
 		t.Logf("partition %d: restored the pool and verified fresh traffic in %s", cycle+1, time.Since(restored).Round(time.Millisecond))
 	}
+}
+
+func TestWSSMuxLiveEndpointFailover(t *testing.T) {
+	backend := startEchoBackend(t)
+	tunnelPort, entryPort := freePort(t), freePort(t)
+	const token = "wssmux-live-endpoint-failover-test-token"
+	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+	primary := newControlledPath(t, server.BindAddr)
+	backup := newControlledPath(t, server.BindAddr)
+	client := baseClientConfig("wssmux", primary.addr, token, []string{backup.addr})
+	const pool = 4
+	client.ConnectionPool, client.WSMuxMaxSessions = pool, pool
+	tun := runPair(t, server, client, entryPort, tunnelPort)
+	collector := &metrics.Collector{}
+	waitForPool := func(path *controlledPath) {
+		waitWSSMuxRecoveryCondition(t, 12*time.Second, "control and data pool on "+path.addr, func() bool {
+			admission := collector.Snapshot().WSMuxAdmission
+			return admission != nil && admission.Carriers == pool && len(path.transferred()) == pool+1
+		})
+	}
+	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	waitForPool(primary)
+	if got := len(backup.transferred()); got != 0 {
+		t.Fatalf("%d carriers reached the backup before the failover", got)
+	}
+	payload := randomPayload(t, 64<<10)
+	if err := tun.roundTrip(payload); err != nil {
+		t.Fatalf("primary path could not carry traffic: %v", err)
+	}
+
+	cut := time.Now()
+	primary.cut()
+	waitForPool(backup)
+	if err := tun.roundTrip(payload); err != nil {
+		t.Fatalf("backup path could not carry traffic: %v", err)
+	}
+	if got := len(primary.transferred()); got != 0 {
+		t.Fatalf("%d carriers remain on the unavailable primary", got)
+	}
+	t.Logf("backup replaced the full pool and verified fresh traffic in %s", time.Since(cut).Round(time.Millisecond))
 }
 
 func TestWSSMuxSteersFreshTrafficAwayFromAnOpenBulkStream(t *testing.T) {
