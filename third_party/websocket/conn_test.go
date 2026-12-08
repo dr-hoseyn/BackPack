@@ -148,6 +148,71 @@ func TestFraming(t *testing.T) {
 	}
 }
 
+func TestNextMessagePayload(t *testing.T) {
+	for _, compress := range []bool{false, true} {
+		for _, server := range []bool{false, true} {
+			t.Run(fmt.Sprintf("compressed=%t/serverReader=%t", compress, server), func(t *testing.T) {
+				var wire bytes.Buffer
+				wc := newTestConn(nil, &wire, !server)
+				rc := newTestConn(iotest.HalfReader(&wire), io.Discard, server)
+				if compress {
+					wc.newCompressionWriter = compressNoContextTakeover
+					rc.newDecompressionReader = decompressNoContextTakeover
+				}
+
+				payload := bytes.Repeat([]byte("binary message"), 400)
+				for _, messageType := range []int{TextMessage, BinaryMessage, BinaryMessage} {
+					w, err := wc.NextWriter(messageType)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Force continuation frames for the uncompressed messages.
+					for offset := 0; offset < len(payload); offset += 700 {
+						if _, err := w.Write(payload[offset : offset+700]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := w.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				kind, old, err := rc.NextReader()
+				if err != nil || kind != TextMessage {
+					t.Fatalf("opening first message: type %d, error %v", kind, err)
+				}
+				for i := 0; i < 2; i++ {
+					kind, err := rc.NextMessage()
+					if err != nil || kind != BinaryMessage {
+						t.Fatalf("opening binary message %d: type %d, error %v", i, kind, err)
+					}
+					if !compress {
+						var stale [1]byte
+						if n, err := old.Read(stale[:]); n != 0 || err != io.EOF {
+							t.Fatalf("stale NextReader: got %d bytes, error %v", n, err)
+						}
+					}
+					var got []byte
+					var chunk [17]byte
+					for {
+						n, err := rc.ReadMessagePayload(chunk[:])
+						got = append(got, chunk[:n]...)
+						if err == io.EOF {
+							break
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if !bytes.Equal(got, payload) {
+						t.Fatalf("message %d: got %d bytes, want %d", i, len(got), len(payload))
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestControl(t *testing.T) {
 	const message = "this is a ping/pong messsage"
 	for _, isServer := range []bool{true, false} {
