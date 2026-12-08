@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       large_recovery:
-        description: Repeat the carrier cuts with 1,000 quiet users under delay and loss
+        description: Verify 1,000 quiet users under delay and loss with and without carrier cuts
         default: false
         type: boolean
 
@@ -25,7 +25,7 @@ jobs:
   wssmux:
     name: Framed WSS authentication and 600 Mbit capacity
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.large_recovery && 30 || 15 }}
+    timeout-minutes: ${{ inputs.large_recovery && 40 || 15 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,6 +35,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Recover carriers and the full path under delay and loss
+        id: recovery
         run: |
           go test -c -o "$RUNNER_TEMP/wssmux-recovery" ./internal/e2e
           if ! command -v ethtool >/dev/null; then
@@ -51,6 +52,11 @@ jobs:
         run: |
           sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplacesFailedDataCarriersRepeatedly$" -test.v -test.timeout 12m'
+      - name: Verify the 1,000-user control without carrier cuts
+        if: ${{ !cancelled() && inputs.large_recovery && steps.recovery.outcome == 'success' }}
+        run: |
+          sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxQuietRecoveryWithoutCarrierCuts$" -test.v -test.timeout 12m'
       - name: Bound control messages and recover silent peers
         run: >-
           go test -race ./internal/controlwire ./internal/server/transport ./internal/utils/network
