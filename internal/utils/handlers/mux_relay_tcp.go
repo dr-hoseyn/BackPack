@@ -3,7 +3,41 @@ package handlers
 import (
 	"net"
 	"sync"
+	"time"
+
+	"github.com/xtaci/smux"
 )
+
+// A complete stream can still have one receive buffer in a TCP Write when
+// its carrier retires. Bound that final write once the carrier is gone.
+const muxRelayCompletedDrain = 5 * time.Second
+
+func waitForCompletedMuxRelay(from, to net.Conn, carrierDone, ownerDone, relayDone <-chan struct{}) bool {
+	select {
+	case <-carrierDone:
+	default:
+		return false
+	}
+	select {
+	case <-ownerDone:
+		return false
+	default:
+	}
+	for _, conn := range []net.Conn{from, to} {
+		if stream, ok := relayConn(conn).(*smux.Stream); ok && stream.IsGracefullyDrained() {
+			timer := time.NewTimer(muxRelayCompletedDrain)
+			defer timer.Stop()
+			select {
+			case <-relayDone:
+				return true
+			case <-ownerDone:
+			case <-timer.C:
+			}
+			return false
+		}
+	}
+	return false
+}
 
 // muxRelayTCP distinguishes a completed directional EOF from an interruption
 // of the physical carrier. A TCP FIN after an incomplete reply looks like a

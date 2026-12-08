@@ -71,6 +71,7 @@ type stream struct {
 	chWriteClosed        chan struct{}
 	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
 	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
+	finSent              atomic.Bool
 
 	// read/write deadline
 	readDeadline, writeDeadline *deadline.Deadline
@@ -835,6 +836,9 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	}
 	s.finAwaitingAdmission.Store(false)
 	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
+	if err == nil {
+		s.finSent.Store(true)
+	}
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -883,6 +887,19 @@ func (s *stream) Close() error {
 // GetDieCh returns a channel that is closed when the stream is closed.
 func (s *stream) GetDieCh() <-chan struct{} {
 	return s.die
+}
+
+// IsGracefullyDrained reports that the local FIN was sent, the peer FIN
+// arrived, and all buffered receive bytes have been handed to the caller.
+func (s *stream) IsGracefullyDrained() bool {
+	if !s.finSent.Load() || !s.isNormalHalfClosed() {
+		return false
+	}
+	// A detached stream has finished returning its receive buffers. The
+	// session can still force-close a stream that it owns.
+	s.sess.streamLock.Lock()
+	defer s.sess.streamLock.Unlock()
+	return s.sess.streams[s.id] != s && !s.isForcedClosed()
 }
 
 // SetReadDeadline sets the read deadline as defined by
