@@ -84,10 +84,17 @@ var (
 
 // writeRequest represents a frame waiting to be written by sendLoop.
 type writeRequest struct {
-	class  CLASSID
-	frame  Frame
-	seq    uint32
-	result chan writeResult
+	class   CLASSID
+	frame   Frame
+	seq     uint32
+	result  chan writeResult
+	payload *[]byte
+}
+
+func (r writeRequest) releasePayload() {
+	if r.payload != nil {
+		defaultAllocator.Put(r.payload)
+	}
 }
 
 // writeResult records the payload bytes written and any resulting error.
@@ -685,6 +692,7 @@ func (s *Session) discardPendingWrites(err error) {
 	for {
 		select {
 		case req := <-s.shaper:
+			req.releasePayload()
 			select {
 			case req.result <- writeResult{err: err}:
 			default:
@@ -703,6 +711,7 @@ drainQueue:
 		if !ok {
 			return
 		}
+		req.releasePayload()
 		select {
 		case req.result <- writeResult{err: err}:
 		default:
@@ -773,6 +782,7 @@ EVENT_LOOP:
 					vec[0] = buf[:headerSize]
 					vec[1] = request.frame.data
 					n, err = bw.WriteBuffers(vec)
+					vec[1] = nil
 				} else {
 					copy(buf[headerSize:], request.frame.data)
 					n, err = s.conn.Write(buf[:headerSize+len(request.frame.data)])
@@ -791,6 +801,7 @@ EVENT_LOOP:
 					err: err,
 				}
 
+				request.releasePayload()
 				request.result <- result
 
 				// Stop the writer after recording an underlying connection error.
@@ -842,29 +853,26 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T, st
 	}
 }
 
-// queueWriteFrame returns the result channel only after admission succeeds.
+// queueWriteFrame returns the result channel once the frame is admitted.
 func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSID, stop <-chan struct{}) (chan writeResult, error) {
 	resultCh := resultChanPool.Get().(chan writeResult)
-
-	err := sendWriteRequest(
-		s,
-		writeRequest{
-			class:  class,
-			frame:  f,
-			seq:    s.requestID.Add(1),
-			result: resultCh,
-		},
-		deadline,
-		stop,
-	)
-	if err != nil {
+	request := writeRequest{class: class, frame: f, seq: s.requestID.Add(1), result: resultCh}
+	if f.cmd == cmdPSH && len(f.data) > 0 {
+		// Once queued, a frame can outlive Write on timeout or shutdown.
+		// Keep the caller's slice out of every queue and carrier operation.
+		request.payload = defaultAllocator.Get(len(f.data))
+		copy(*request.payload, f.data)
+		request.frame.data = *request.payload
+	}
+	if err := sendWriteRequest(s, request, deadline, stop); err != nil {
+		request.releasePayload()
 		resultChanPool.Put(resultCh)
 		return nil, err
 	}
 	return resultCh, nil
 }
 
-func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T) (int, error) {
+func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T, admittedBytes int) (int, error) {
 	select {
 	case result := <-resultCh:
 		resultChanPool.Put(resultCh)
@@ -880,15 +888,17 @@ func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-cha
 	case <-deadline:
 		// sendLoop may still deliver this request's result; keep the channel
 		// out of the pool to prevent another request from reusing it.
-		return 0, ErrTimeout
+		// The admitted data frame can still be sent. Count those bytes so
+		// callers can retry the unwritten suffix without duplicating them.
+		return admittedBytes, ErrTimeout
 	}
 }
 
-// writeFrameInternal queues a frame and waits for its write result or deadline.
+// writeFrameInternal queues a protocol frame and waits for its result or deadline.
 func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLASSID) (int, error) {
 	resultCh, err := queueWriteFrame(s, f, deadline, class, nil)
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s, resultCh, deadline)
+	return waitWriteFrame(s, resultCh, deadline, 0)
 }
