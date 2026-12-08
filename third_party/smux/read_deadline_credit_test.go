@@ -122,6 +122,14 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 	if n, err := out.Write(twoFrames); n != len(twoFrames) || err != nil {
 		t.Fatalf("full-window write = (%d, %v), want (%d, nil)", n, err, len(twoFrames))
 	}
+	// A completed carrier write does not mean recvLoop has queued the
+	// last frame. Accept the next stream before expiring the read deadline.
+	if _, err := sending.OpenStream(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiving.AcceptStream(); err != nil {
+		t.Fatal(err)
+	}
 	_ = in.SetReadDeadline(time.Now().Add(-time.Second))
 	for range 2 {
 		got := make([]byte, len(piece))
