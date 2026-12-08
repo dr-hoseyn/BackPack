@@ -53,15 +53,19 @@ func (entry pooledMuxSession) claimForRelay() bool {
 	return entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierClaimed)
 }
 
-// Close discards a carrier before a relay worker takes ownership.
+// Close retires a carrier. Its queued discard hook owns repair until relay handoff.
 func (entry pooledMuxSession) Close() error {
-	discard := entry.onDiscard != nil &&
-		(entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierDiscarded))
-	err := entry.Session.Close()
+	if entry.onDiscard == nil {
+		return entry.Session.Close()
+	}
+	discard := entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierDiscarded)
+	// WSSMux can drain the queue while holding the seat lock. Keep physical
+	// close off that path; the admission callback still owns slot release.
+	entry.Session.CloseAsync()
 	if discard {
 		entry.onDiscard()
 	}
-	return err
+	return nil
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.

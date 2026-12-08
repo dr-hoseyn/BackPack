@@ -290,6 +290,74 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 	}
 }
 
+func TestWSSMuxSeatsReplacementWhileQueuedCarrierCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 1}, silentLogger())
+		g := server.newGen(server.run.context())
+		vacate := func() { server.vacate(g) }
+		run := func(context.Context, func()) {}
+		if !g.seat.sit(g.ctx, vacate, func() {}, run) {
+			t.Fatal("could not seat original owner")
+		}
+		owner := g.seat.client()
+
+		raw, peer := net.Pipe()
+		defer peer.Close()
+		resume := make(chan struct{})
+		finishClose := sync.OnceFunc(func() { close(resume) })
+		defer finishClose()
+		wire := &heldCarrierClose{Conn: raw, closing: make(chan struct{}), proceed: resume}
+		g.admissionSlots <- struct{}{}
+		released := make(chan struct{})
+		cfg := smux.DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+			g.releaseAdmissionSlot(released)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			finishClose()
+			_ = session.Close()
+		}()
+		var discarded atomic.Int32
+		// Model the seat drain winning the race with the owner's callback.
+		g.tunnelChannel <- pooledMuxSession{
+			Session: session, owner: owner, admissionReleased: released,
+			onDiscard: func() { discarded.Add(1) },
+		}
+
+		seated := make(chan bool, 1)
+		go func() { seated <- g.seat.sit(g.ctx, vacate, func() {}, run) }()
+		<-wire.closing
+		synctest.Wait()
+		select {
+		case ok := <-seated:
+			if !ok || g.seat.client() == owner || owner.Err() == nil {
+				t.Fatal("control ownership did not transfer to the replacement")
+			}
+		default:
+			t.Fatal("replacement could not take the seat during queued carrier close")
+		}
+		if got := len(g.admissionSlots); got != 1 {
+			t.Fatalf("held carrier uses %d admission slots, want one", got)
+		}
+
+		finishClose()
+		<-released
+		synctest.Wait()
+		if got := len(g.admissionSlots); got != 0 {
+			t.Fatalf("closed carrier uses %d admission slots, want zero", got)
+		}
+		if got := discarded.Load(); got != 1 {
+			t.Fatalf("discard hook called %d times, want one", got)
+		}
+	})
+}
+
 func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
