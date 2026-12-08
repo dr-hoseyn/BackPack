@@ -141,14 +141,19 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		stopBulk()
 		<-watchDone
 	}()
-	const carrierCutPhase = 2
+	carrierCutPhase := 2
 	cutPort := ports[1]
 	var failures []wanProbe
 	var count int
 	extended := os.Getenv("BP_WSSMUX_STRESS_COMPARE") == "1"
+	concurrencyByPhase := [4]int{8, 16, 32, 64}
 	var churnLatencies, liveLatencies wssMuxSoakLatencies
+	probeDone := make(chan struct{})
 	if extended {
-		probeDone := make(chan struct{})
+		// Hold offered load constant across the 20-minute mark.
+		// Put the deliberate cut early so it does not mask that window.
+		concurrencyByPhase = [4]int{32, 32, 32, 32}
+		carrierCutPhase = 1
 		go func() {
 			defer close(probeDone)
 			// Keep one stream on the normal route and leave the other
@@ -159,7 +164,8 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				select {
 				case <-stop:
 					return
-				case now := <-tick.C:
+				case <-tick.C:
+					now := time.Now()
 					if err := wssmuxRecoveryEcho(users[ports[2]], []byte("persistent probe")); err != nil {
 						t.Errorf("persistent stream at %s: %v", time.Since(start), err)
 						return
@@ -168,8 +174,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				}
 			}
 		}()
-		defer func() { stopBulk(); <-probeDone }()
+	} else {
+		close(probeDone)
 	}
+	defer func() { stopBulk(); <-probeDone }()
 	var lastTraffic int64
 	var lastTick time.Duration
 	logInterval := func() {
@@ -215,7 +223,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	nextSocketSample := start.Add(30 * time.Second)
 	sampleSockets()
-	for phase, concurrency := range []int{8, 16, 32, 64} {
+	for phase, concurrency := range concurrencyByPhase {
 		phaseEnd := start.Add(time.Duration(phase+1) * duration / 4)
 		done := make(chan struct{})
 		var churn sync.WaitGroup
@@ -244,6 +252,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		if phase == carrierCutPhase {
 			// Remove an idle long-lived carrier during churn. Bulk stays on
 			// its original eight carriers and must keep making progress.
+			t.Logf("STRESS_CARRIER_CUT elapsed_s=%.3f carrier=%d", time.Since(start).Seconds(), cutPort)
 			asymmetricCommand(t, "ss", "-K", "sport", "=", strconv.Itoa(tunnelPort), "dport", "=", strconv.Itoa(cutPort))
 			if err := wssmuxRecoveryEcho(users[cutPort], []byte("cut-check")); err == nil {
 				t.Error("stream on the deliberately cut carrier survived")
@@ -309,6 +318,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	up, down, received = up-initialUp, down-initialDown, received-initialReceived
 	stopBulk()
 	<-watchDone
+	<-probeDone
 	bulk.Wait()
 	joinStressBulk(t, traffic[:], bulkPorts[:], bulkResults[:])
 	if extended {
@@ -333,6 +343,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	slices.Sort(samples)
 	churn := churnLatencies.total.stats()
 	t.Logf("STRESS_CHURN_TOTAL verified=%d p50_us=%d p95_us=%d p99_us=%d", churn.count, churn.p50, churn.p95, churn.p99)
+	if extended {
+		liveLatencies.take()
+		persistent := liveLatencies.total.stats()
+		t.Logf("STRESS_PERSISTENT_TOTAL verified=%d p50_us=%d p95_us=%d p99_us=%d", persistent.count, persistent.p50, persistent.p95, persistent.p99)
+	}
 	t.Logf("WSSMUX_STRESS carriers=%d maxprocs=%d loss=%s duration_s=%.3f probes=%d failures=%d timeouts=%d reconnects=%d cpu_s=%.3f cpu_s_per_gib=%.3f admission_p50_us=%d admission_p95_us=%d admission_p99_us=%d lock_p99_ns=%d peak_goroutines=%d peak_fd=%d peak_heap_bytes=%d peak_rss_kib=%d gc_cycles=%d gc_pause_ns=%d throughput_mbps=%.3f goodput_mbps=%.3f upstream_goodput_mbps=%.3f downstream_goodput_mbps=%.3f",
 		poolSize, runtime.GOMAXPROCS(0), loss, elapsed.Seconds(), count, len(failures), reasons, reconnects, cpu, cpu/(float64(goodput)/(1<<30)),
 		stressPercentile(samples, 50), stressPercentile(samples, 95), stressPercentile(samples, 99), lockP99, peakG, peakFD, peakHeap, after.Maxrss,

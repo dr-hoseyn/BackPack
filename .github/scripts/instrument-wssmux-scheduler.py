@@ -14,6 +14,12 @@ if sys.argv[2:] == ["--buffers"]:
     if text.count(anchor) != 1:
         raise SystemExit("expected exactly one smux keepalive send case")
     session.write_text(text.replace(anchor, anchor + "\t\t\ts.traceReceiveAndWriteQueues()\n"))
+    stream = smux / "stream.go"
+    text = stream.read_text()
+    anchor = "func (s *stream) sendWindowUpdate(consumed uint32) error {\n"
+    if text.count(anchor) != 1:
+        raise SystemExit("expected exactly one smux window-update writer")
+    stream.write_text(text.replace(anchor, anchor + "\tdefer s.traceSlowWindowUpdate(time.Now())\n"))
     (smux / "session_wssmux_instrumentation.go").write_text("""
 package smux
 
@@ -32,6 +38,14 @@ func (s *Session) traceReceiveAndWriteQueues() {
     fmt.Fprintf(os.Stderr, "WSSMUX_BUFFER at_us=%d local=%s peer=%s streams=%d receive_bytes=%d shaper_input=%d shaper_ready=%d owned_payloads=%d\\n",
         time.Now().UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.NumStreams(),
         receive, len(s.shaper), s.sq.Len(), s.writePayloads.Load())
+}
+
+func (s *stream) traceSlowWindowUpdate(start time.Time) {
+    elapsed := time.Since(start)
+    if s.sess.config.ReadControlWhenFull && elapsed >= 10*time.Millisecond {
+        fmt.Fprintf(os.Stderr, "WSSMUX_UPD at_us=%d local=%s peer=%s stream=%d wait_us=%d\\n",
+            start.UnixMicro(), s.sess.LocalAddr(), s.sess.RemoteAddr(), s.id, elapsed.Microseconds())
+    }
 }
 """)
     sys.exit(0)
