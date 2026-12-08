@@ -43,14 +43,6 @@ import (
 // keeps its side alive keeps ours alive too.
 const udpIdleTimeout = 60 * time.Second
 
-// udpFlowQueue is how many datagrams may wait for the tunnel connection that
-// will carry them. A flow's first datagrams arrive before the transport has
-// paired it with a stream, and dropping those loses the handshake that starts
-// every session — which reads as "UDP does not work" rather than as one lost
-// packet. Deep enough to absorb that pause, bounded so a peer that floods a
-// stalled flow cannot grow the process without limit.
-const udpFlowQueue = 256
-
 // WSSMux also limits retained queue storage. This fits 256 buffers in the
 // 2 KiB class used for typical MTU-sized datagrams, or a smaller jumbo burst.
 const wssMuxUDPQueueBytes = 512 << 10
@@ -304,9 +296,11 @@ type udpFlow struct {
 	key          udpFlowKey
 	replyControl []byte // marshaled once for this flow
 
-	in   chan []byte
-	done chan struct{}
-	once sync.Once
+	in         chan []byte   // used by transports without a WSSMux queue budget
+	queueReady chan struct{} // present when the flow uses a growing queue
+	queue      udpFrameQueue // protected by queueMu
+	done       chan struct{}
+	once       sync.Once
 
 	queueMu       sync.Mutex
 	cancelPacing  context.CancelFunc // protected by queueMu
@@ -328,15 +322,20 @@ type udpFlow struct {
 }
 
 func newUDPFlow(fw *udpForwarder, key udpFlowKey) *udpFlow {
-	return &udpFlow{
+	flow := &udpFlow{
 		fwd:          fw,
 		peer:         net.UDPAddrFromAddrPort(key.peer),
 		key:          key,
 		replyControl: key.reply.controlMessage(),
-		in:           make(chan []byte, udpFlowQueue),
 		done:         make(chan struct{}),
 		started:      time.Now(),
 	}
+	if fw.queueBytes > 0 || fw.batchReads {
+		flow.queueReady = make(chan struct{}, 1)
+	} else {
+		flow.in = make(chan []byte, udpFlowQueue)
+	}
+	return flow
 }
 
 const udpFlowClosing = math.MinInt64
@@ -372,7 +371,11 @@ func (f *udpFlow) deliver(payload []byte) bool {
 	if !f.touch() {
 		return false
 	}
-	if len(f.in) == cap(f.in) {
+	queued := len(f.in)
+	if f.queueReady != nil {
+		queued = f.queue.size
+	}
+	if queued == udpFlowQueue {
 		return true
 	}
 	frameSize := 2 + len(payload)
@@ -389,8 +392,51 @@ func (f *udpFlow) deliver(payload []byte) bool {
 	frame[0] = byte(len(payload) >> 8)
 	frame[1] = byte(len(payload))
 	copy(frame[2:], payload)
-	f.in <- frame
+	if f.queueReady != nil {
+		f.queue.push(frame)
+		if queued == 0 {
+			select {
+			case f.queueReady <- struct{}{}:
+			default:
+			}
+		}
+	} else {
+		f.in <- frame
+	}
 	return true
+}
+
+func (f *udpFlow) waitForFrame() []byte {
+	if f.queueReady == nil {
+		select {
+		case frame := <-f.in:
+			return frame
+		case <-f.done:
+			return nil
+		}
+	}
+	for {
+		f.queueMu.Lock()
+		frame := f.queue.pop()
+		f.queueMu.Unlock()
+		if frame != nil {
+			return frame
+		}
+		select {
+		case <-f.queueReady:
+		case <-f.done:
+			return nil
+		}
+	}
+}
+
+func (f *udpFlow) queuedFrames() int {
+	if f.queueReady == nil {
+		return len(f.in)
+	}
+	f.queueMu.Lock()
+	defer f.queueMu.Unlock()
+	return f.queue.size
 }
 
 func (f *udpFlow) Read(p []byte) (int, error) {
@@ -405,23 +451,26 @@ func (f *udpFlow) Read(p []byte) (int, error) {
 	default:
 	}
 	if len(f.pending) == 0 {
-		select {
-		case frame := <-f.in:
-			f.pendingFrame = frame
-			f.pending = frame
-		case <-f.done:
+		frame := f.waitForFrame()
+		if frame == nil {
 			return 0, io.EOF
 		}
+		f.pendingFrame = frame
+		f.pending = frame
 	}
 	n := f.consumeFrame(p)
 	if f.fwd.batchReads && len(f.pending) == 0 {
 		limit := min(len(p), udpReadBatchBytes)
-		// Only this reader consumes f.in, and the channel stays open.
 		// Take only frames already queued so a lone datagram leaves immediately.
-		queued := min(len(f.in), udpReadBatchDatagrams-1)
+		queued := min(f.queuedFrames(), udpReadBatchDatagrams-1)
 		for i := 0; i < queued && n < limit; i++ {
-			f.pendingFrame = <-f.in
-			f.pending = f.pendingFrame
+			f.queueMu.Lock()
+			frame := f.queue.pop()
+			f.queueMu.Unlock()
+			if frame == nil {
+				break // Close detached the remaining frames.
+			}
+			f.pendingFrame, f.pending = frame, frame
 			if len(f.pending) > limit-n {
 				break // start this frame on the next read
 			}
@@ -560,6 +609,8 @@ func (f *udpFlow) Close() error {
 		close(f.done)
 		cancelPacing := f.cancelPacing
 		f.cancelPacing = nil
+		queued := f.queue
+		f.queue = udpFrameQueue{}
 		f.queueMu.Unlock()
 		if cancelPacing != nil {
 			cancelPacing()
@@ -568,6 +619,9 @@ func (f *udpFlow) Close() error {
 		f.releaseFrame(f.pendingFrame)
 		f.pendingFrame = nil
 		f.pending = nil
+		for queued.size > 0 {
+			f.releaseFrame(queued.pop())
+		}
 		for {
 			select {
 			case frame := <-f.in:
