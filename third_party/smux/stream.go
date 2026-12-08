@@ -560,7 +560,7 @@ func (s *stream) waitReadV2() error {
 		s.bufferLock.Lock()
 		consumed := s.numRead
 		s.bufferLock.Unlock()
-		if err := s.writeWindowUpdate(consumed, s.chFinEvent); err != nil {
+		if err := s.retryWindowUpdate(consumed); err != nil {
 			select {
 			case <-s.chFinEvent:
 				// The peer has finished sending and needs no more credit.
@@ -571,6 +571,24 @@ func (s *stream) waitReadV2() error {
 		}
 	}
 	return s.waitRead()
+}
+
+func (s *stream) retryWindowUpdate(consumed uint32) error {
+	// Only the timeout recovery path needs to interrupt an update on
+	// either a peer FIN or a local close.
+	stop := make(chan struct{})
+	sent := make(chan struct{})
+	defer close(sent)
+	go func() {
+		select {
+		case <-s.chFinEvent:
+		case <-s.die:
+		case <-sent:
+			return
+		}
+		close(stop)
+	}()
+	return s.writeWindowUpdate(consumed, stop)
 }
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.

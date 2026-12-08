@@ -221,3 +221,34 @@ func TestReadCreditRetryStopsAtPeerFIN(t *testing.T) {
 		})
 	}
 }
+
+func TestReadCreditRetryStopsOnLocalClose(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	sess := &Session{config: cfg, die: make(chan struct{}), shaper: make(chan writeRequest, 1)}
+	defer close(sess.die)
+	in := newStream(3, cfg.MaxFrameSize, sess)
+	in.windowUpdatePending.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		var buf [1]byte
+		_, err := in.Read(buf[:])
+		done <- err
+	}()
+	select {
+	case <-sess.shaper:
+		// Hold the update in flight on the still-open session.
+	case <-time.After(time.Second):
+		t.Fatal("credit retry did not enter the shaper")
+	}
+
+	in.sessionClose()
+	select {
+	case err := <-done:
+		if err != io.ErrClosedPipe {
+			t.Fatalf("read returned %v, want closed pipe", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("read still blocked after local stream close")
+	}
+}
