@@ -66,6 +66,16 @@ func (c *muxRelayTCP) CloseWrite() error {
 	if c.closing {
 		return net.ErrClosed
 	}
+	if c.finished {
+		return nil
+	}
+	// Decide before asking the kernel to send FIN. Once FIN has been sent,
+	// the peer can observe EOF before Close has a chance to reset the socket.
+	select {
+	case <-c.carrierDone:
+		return net.ErrClosed
+	default:
+	}
 	err := c.tcp.CloseWrite()
 	if err == nil {
 		c.finished = true
