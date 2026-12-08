@@ -75,7 +75,7 @@ type stream struct {
 	numRead             uint32        // count num of bytes read
 	numWritten          atomic.Uint32 // count num of bytes written
 	incr                uint32        // bytes sent since last window update
-	windowUpdatePending bool          // unconfirmed update, guarded by bufferLock
+	windowUpdatePending atomic.Bool   // a timed-out receive-credit update needs retrying
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -530,9 +530,9 @@ func (s *stream) sendWindowUpdate(consumed uint32) error {
 	frame.data = hdr[:]
 	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
 	if err == ErrTimeout {
-		s.bufferLock.Lock()
-		s.windowUpdatePending = true
-		s.bufferLock.Unlock()
+		s.windowUpdatePending.Store(true)
+		// A second reader may have started waiting before the timeout.
+		s.wakeupReader()
 	}
 	return err
 }
@@ -540,6 +540,9 @@ func (s *stream) sendWindowUpdate(consumed uint32) error {
 func (s *stream) waitReadV2() error {
 	// A timed-out update may have missed admission. If the peer is out
 	// of credit, waiting for more data before retrying would deadlock.
+	if !s.windowUpdatePending.Load() {
+		return s.waitRead()
+	}
 	select {
 	case <-s.chFinEvent:
 		return s.waitRead()
@@ -547,11 +550,10 @@ func (s *stream) waitReadV2() error {
 		return s.waitRead()
 	default:
 	}
-	s.bufferLock.Lock()
-	pending, consumed := s.windowUpdatePending, s.numRead
-	s.windowUpdatePending = false
-	s.bufferLock.Unlock()
-	if pending {
+	if s.windowUpdatePending.Swap(false) {
+		s.bufferLock.Lock()
+		consumed := s.numRead
+		s.bufferLock.Unlock()
 		if err := s.sendWindowUpdate(consumed); err != nil {
 			return err
 		}
