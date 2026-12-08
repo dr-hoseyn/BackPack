@@ -609,8 +609,7 @@ func (s *stream) writeV1(b []byte) (n int, err error) {
 		size := min(len(b), s.frameSize)
 
 		frame.data = b[:size]
-		s.numWritten.Add(uint32(size))
-		n, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
+		n, err := s.writeDataFrame(frame)
 		sent += n
 		if err != nil {
 			return sent, err
@@ -669,8 +668,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 				size := min(len(bts), s.frameSize)
 				frame.data = bts[:size]
 
-				s.numWritten.Add(uint32(size))
-				nw, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
+				nw, err := s.writeDataFrame(frame)
 				sent += nw
 				if err != nil {
 					return sent, err
@@ -701,6 +699,25 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			return sent, s.sess.socketWriteError
 		}
 	}
+}
+
+// writeDataFrame reserves credit before queueing. A peer can return credit
+// before the writer observes completion, so restore it only if admission fails.
+func (s *stream) writeDataFrame(frame Frame) (int, error) {
+	deadline := s.writeDeadline.Done()
+	select {
+	case <-deadline:
+		return 0, ErrTimeout
+	default:
+	}
+	size := len(frame.data)
+	s.numWritten.Add(uint32(size))
+	resultCh, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA)
+	if err != nil {
+		s.numWritten.Add(-uint32(size))
+		return 0, err
+	}
+	return waitWriteFrame(s.sess, resultCh, deadline, size)
 }
 
 // CloseWrite implements half-close by closing the write side of the stream.
