@@ -239,9 +239,8 @@ type BufferPool interface {
 	Put(interface{})
 }
 
-// writePoolData is the type added to the write buffer pool. This wrapper is
-// used to prevent applications from peeking at and depending on the values
-// added to the pool.
+// The write buffer pool keeps *writePoolData entries. Return the same entry
+// after each message so returning its slice header needs no new allocation.
 type writePoolData struct{ buf []byte }
 
 // The Conn type represents a WebSocket connection.
@@ -395,7 +394,7 @@ func (c *Conn) write(frameType int, deadline time.Time, buf0, buf1 []byte) error
 
 	c.conn.SetWriteDeadline(deadline)
 	if len(buf1) == 0 {
-		_, err = c.conn.Write(buf0)
+		err = writeCarrier(c.conn, buf0)
 	} else {
 		err = c.writeBufs(buf0, buf1)
 	}
@@ -408,10 +407,34 @@ func (c *Conn) write(frameType int, deadline time.Time, buf0, buf1 []byte) error
 	return nil
 }
 
-func (c *Conn) writeBufs(bufs ...[]byte) error {
-	b := net.Buffers(bufs)
-	_, err := b.WriteTo(c.conn)
+func writeCarrier(conn net.Conn, buf []byte) error {
+	n, err := conn.Write(buf)
+	if err == nil && n != len(buf) {
+		return io.ErrShortWrite
+	}
 	return err
+}
+
+func (c *Conn) writeBufs(first, second []byte) error {
+	switch c.conn.(type) {
+	case *net.TCPConn, *net.UnixConn:
+		// Keep writev for sockets that support it. Compute the size before
+		// net.Buffers mutates the vector.
+		want := int64(len(first)) + int64(len(second))
+		buffers := net.Buffers{first, second}
+		n, err := buffers.WriteTo(c.conn)
+		if err == nil && n != want {
+			return io.ErrShortWrite
+		}
+		return err
+	default:
+		// TLS and other wrappers write the chunks separately. Stop before
+		// appending later data if the header or first part was truncated.
+		if err := writeCarrier(c.conn, first); err != nil {
+			return err
+		}
+		return writeCarrier(c.conn, second)
+	}
 }
 
 // WriteControl writes a control message with the given deadline. The allowed
@@ -467,7 +490,7 @@ func (c *Conn) WriteControl(messageType int, data []byte, deadline time.Time) er
 	}
 
 	c.conn.SetWriteDeadline(deadline)
-	_, err = c.conn.Write(buf)
+	err = writeCarrier(c.conn, buf)
 	if err != nil {
 		return c.writeFatal(err)
 	}
@@ -503,12 +526,12 @@ func (c *Conn) beginMessage(mw *messageWriter, messageType int) error {
 	mw.pos = maxFrameHeaderSize
 
 	if c.writeBuf == nil {
-		wpd, ok := c.writePool.Get().(writePoolData)
-		if ok {
-			c.writeBuf = wpd.buf
-		} else {
-			c.writeBuf = make([]byte, c.writeBufSize)
+		entry, _ := c.writePool.Get().(*writePoolData)
+		if entry == nil {
+			entry = &writePoolData{buf: make([]byte, c.writeBufSize)}
 		}
+		mw.poolData = entry
+		c.writeBuf = entry.buf
 	}
 	return nil
 }
@@ -537,6 +560,7 @@ func (c *Conn) NextWriter(messageType int) (io.WriteCloser, error) {
 
 type messageWriter struct {
 	c         *Conn
+	poolData  *writePoolData
 	compress  bool // whether next call to flushFrame should set RSV1
 	pos       int  // end of data in writeBuf.
 	frameType int  // type of the current frame.
@@ -550,9 +574,10 @@ func (w *messageWriter) endMessage(err error) error {
 	c := w.c
 	w.err = err
 	c.writer = nil
-	if c.writePool != nil {
-		c.writePool.Put(writePoolData{buf: c.writeBuf})
+	if entry := w.poolData; entry != nil {
+		w.poolData = nil
 		c.writeBuf = nil
+		c.writePool.Put(entry)
 	}
 	return err
 }

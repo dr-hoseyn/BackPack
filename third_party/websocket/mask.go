@@ -2,8 +2,8 @@
 // this source code is governed by a BSD-style license that can be found in the
 // LICENSE file.
 
-//go:build !appengine
-// +build !appengine
+//go:build !amd64 && !appengine
+// +build !amd64,!appengine
 
 package websocket
 
