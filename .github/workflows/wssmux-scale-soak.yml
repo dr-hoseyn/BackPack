@@ -24,6 +24,10 @@ on:
         description: Run the 1,000-user profile for one hour per revision
         type: boolean
         default: false
+      counterbalanced_large:
+        description: Run 25,000 users twice per revision and reverse the order for the second pair
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,15 +39,11 @@ concurrency:
 jobs:
   soak:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.seconds == 3600 && 150 || 40 }}
+    timeout-minutes: ${{ matrix.users == 1000 && inputs.extended_soak && 150 || 40 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - users: 1000
-            seconds: ${{ inputs.extended_soak && 3600 || 600 }}
-          - users: 25000
-            seconds: 120
+        users: ${{ fromJSON(inputs.counterbalanced_large && '[25000]' || '[1000, 25000]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,11 +69,12 @@ jobs:
       - name: Run sustained WSSMux traffic
         env:
           COMPARE_BASELINE: ${{ github.event_name == 'workflow_dispatch' }}
+          COUNTERBALANCED: ${{ inputs.counterbalanced_large }}
           BP_WSSMUX_SOAK_USERS: ${{ matrix.users }}
-          BP_WSSMUX_SOAK_SECONDS: ${{ matrix.seconds }}
+          BP_WSSMUX_SOAK_SECONDS: ${{ matrix.users == 25000 && 120 || inputs.extended_soak && 3600 || 600 }}
           BP_WSSMUX_SCALE_SOAK: '1'
           GOMAXPROCS: '4'
-          TEST_TIMEOUT: ${{ matrix.seconds == 3600 && '70m' || '16m' }}
+          TEST_TIMEOUT: ${{ matrix.users == 1000 && inputs.extended_soak && '70m' || '16m' }}
         run: |
           set -euo pipefail
           sudo prlimit --pid "$$" --nofile=262144:262144
@@ -82,10 +83,19 @@ jobs:
           kinds=(candidate)
           if [[ "$COMPARE_BASELINE" == true ]]; then
             kinds=(baseline candidate)
+            if [[ "$COUNTERBALANCED" == true ]]; then
+              kinds+=(candidate baseline)
+            fi
           fi
           failed=0
+          ordinal=0
           for kind in "${kinds[@]}"; do
-            if ! "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSSMuxScaleSoak$' -test.v -test.timeout "$TEST_TIMEOUT" | tee "scale-soak-$kind.log"; then
+            ordinal=$((ordinal + 1))
+            log="scale-soak-$kind.log"
+            if [[ "$COUNTERBALANCED" == true ]]; then
+              log="scale-soak-$ordinal-$kind.log"
+            fi
+            if ! "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSSMuxScaleSoak$' -test.v -test.timeout "$TEST_TIMEOUT" | tee "$log"; then
               failed=1
             fi
           done
