@@ -805,7 +805,7 @@ func (s *Session) writeControlFrame(f Frame) (n int, err error) {
 
 // sendWriteRequest queues a frame before deadline, session shutdown, or a
 // connection write error.
-func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T) error {
+func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T, stop <-chan struct{}) error {
 	s.writeReqLock.RLock()
 	defer s.writeReqLock.RUnlock()
 
@@ -824,6 +824,8 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T) er
 		return nil
 	case <-s.die:
 		return io.ErrClosedPipe
+	case <-stop:
+		return io.ErrClosedPipe
 	case <-s.chSocketWriteError:
 		return s.socketWriteError
 	case <-deadline:
@@ -831,12 +833,11 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T) er
 	}
 }
 
-// writeFrameInternal queues a frame and waits for its write result or deadline.
-func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLASSID) (n int, err error) {
-	// Reuse a result channel to avoid allocating one for every frame.
+// queueWriteFrame returns the result channel only after admission succeeds.
+func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSID, stop <-chan struct{}) (chan writeResult, error) {
 	resultCh := resultChanPool.Get().(chan writeResult)
 
-	err = sendWriteRequest(
+	err := sendWriteRequest(
 		s,
 		writeRequest{
 			class:  class,
@@ -845,14 +846,20 @@ func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLA
 			result: resultCh,
 		},
 		deadline,
+		stop,
 	)
 	if err != nil {
-		goto recycle
+		resultChanPool.Put(resultCh)
+		return nil, err
 	}
+	return resultCh, nil
+}
 
+func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T) (int, error) {
 	select {
 	case result := <-resultCh:
-		n, err = result.n, result.err
+		resultChanPool.Put(resultCh)
+		return result.n, result.err
 	case <-s.die:
 		// sendLoop may still deliver this request's result; keep the channel
 		// out of the pool to prevent another request from reusing it.
@@ -866,8 +873,13 @@ func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLA
 		// out of the pool to prevent another request from reusing it.
 		return 0, ErrTimeout
 	}
+}
 
-recycle:
-	resultChanPool.Put(resultCh)
-	return
+// writeFrameInternal queues a frame and waits for its write result or deadline.
+func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLASSID) (int, error) {
+	resultCh, err := queueWriteFrame(s, f, deadline, class, nil)
+	if err != nil {
+		return 0, err
+	}
+	return waitWriteFrame(s, resultCh, deadline)
 }
