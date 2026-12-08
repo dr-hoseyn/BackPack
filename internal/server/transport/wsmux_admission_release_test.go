@@ -28,6 +28,55 @@ func (c *heldCarrierClose) Close() error {
 	return c.Conn.Close()
 }
 
+func TestWSSMuxServerReadinessExcludesClosingCarrier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 1}, silentLogger())
+		s.status.set("Connected (wssmux)")
+		g := s.newGen(s.run.context())
+		raw, peer := net.Pipe()
+		defer peer.Close()
+		resume := make(chan struct{})
+		finishClose := sync.OnceFunc(func() { close(resume) })
+		defer finishClose()
+		wire := &heldCarrierClose{Conn: raw, closing: make(chan struct{}), proceed: resume}
+		g.admissionSlots <- struct{}{}
+		released := make(chan struct{})
+		cfg := smux.DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+			g.releaseAdmissionSlot(released)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.CloseAsync()
+		s.startCarrier(g, pooledMuxSession{Session: session, owner: g.ctx, admissionReleased: released})
+		synctest.Wait()
+		if !s.DataReady() {
+			t.Fatal("admitted carrier did not make the server ready")
+		}
+
+		session.CloseAsync()
+		<-wire.closing
+		synctest.Wait()
+		if s.DataReady() {
+			t.Fatal("server reported a closing carrier as usable")
+		}
+		if got := len(g.admissionSlots); got != 1 {
+			t.Fatalf("held carrier uses %d physical admission slots, want one", got)
+		}
+
+		finishClose()
+		<-released
+		synctest.Wait()
+		if got := len(g.admissionSlots); got != 0 {
+			t.Fatalf("closed carrier uses %d physical admission slots, want zero", got)
+		}
+	})
+}
+
 func TestWSSMuxIdleCarrierReleaseRechecksQueuedDemand(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		name := "quiet"

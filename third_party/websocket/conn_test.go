@@ -148,6 +148,71 @@ func TestFraming(t *testing.T) {
 	}
 }
 
+func TestNextMessagePayload(t *testing.T) {
+	for _, compress := range []bool{false, true} {
+		for _, server := range []bool{false, true} {
+			t.Run(fmt.Sprintf("compressed=%t/serverReader=%t", compress, server), func(t *testing.T) {
+				var wire bytes.Buffer
+				wc := newTestConn(nil, &wire, !server)
+				rc := newTestConn(iotest.HalfReader(&wire), io.Discard, server)
+				if compress {
+					wc.newCompressionWriter = compressNoContextTakeover
+					rc.newDecompressionReader = decompressNoContextTakeover
+				}
+
+				payload := bytes.Repeat([]byte("binary message"), 400)
+				for _, messageType := range []int{TextMessage, BinaryMessage, BinaryMessage} {
+					w, err := wc.NextWriter(messageType)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Force continuation frames for the uncompressed messages.
+					for offset := 0; offset < len(payload); offset += 700 {
+						if _, err := w.Write(payload[offset : offset+700]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := w.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				kind, old, err := rc.NextReader()
+				if err != nil || kind != TextMessage {
+					t.Fatalf("opening first message: type %d, error %v", kind, err)
+				}
+				for i := 0; i < 2; i++ {
+					kind, err := rc.NextMessage()
+					if err != nil || kind != BinaryMessage {
+						t.Fatalf("opening binary message %d: type %d, error %v", i, kind, err)
+					}
+					if !compress {
+						var stale [1]byte
+						if n, err := old.Read(stale[:]); n != 0 || err != io.EOF {
+							t.Fatalf("stale NextReader: got %d bytes, error %v", n, err)
+						}
+					}
+					var got []byte
+					var chunk [17]byte
+					for {
+						n, err := rc.ReadMessagePayload(chunk[:])
+						got = append(got, chunk[:n]...)
+						if err == io.EOF {
+							break
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if !bytes.Equal(got, payload) {
+						t.Fatalf("message %d: got %d bytes, want %d", i, len(got), len(payload))
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestControl(t *testing.T) {
 	const message = "this is a ping/pong messsage"
 	for _, isServer := range []bool{true, false} {
@@ -239,7 +304,8 @@ func TestWriteBufferPool(t *testing.T) {
 		t.Fatal("writeBuf not nil after w.Close()")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
+	pooled, ok := pool.v.(*writePoolData)
+	if !ok || len(pooled.buf) == 0 || &pooled.buf[0] != writeBufAddr {
 		t.Fatal("writeBuf not returned to pool")
 	}
 
@@ -262,8 +328,8 @@ func TestWriteBufferPool(t *testing.T) {
 		t.Fatal("writeBuf not nil after wc.WriteMessage()")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
-		t.Fatal("writeBuf not returned to pool after WriteMessage")
+	if pool.v != pooled {
+		t.Fatal("write buffer pool entry was not reused after WriteMessage")
 	}
 
 	opCode, p, err = rc.ReadMessage()
@@ -294,6 +360,65 @@ func TestWriteBufferPoolSync(t *testing.T) {
 		}
 		if s := string(p); s != message {
 			t.Fatalf("message is %s, want %s", s, message)
+		}
+	}
+}
+
+func TestPreassignedWriteBufferIsNeverReturnedToPool(t *testing.T) {
+	stored := &writePoolData{buf: make([]byte, 256)}
+	pool := &binaryBuffersPool{buffer: stored}
+	local := make([]byte, 128)
+	c := newConn(fakeNetConn{Writer: io.Discard}, true, 256, 256, pool, nil, local)
+	for i := 0; i < 2; i++ {
+		if err := c.WriteMessage(BinaryMessage, []byte{1, 2, 3}); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.writeBuf) != len(local) || &c.writeBuf[0] != &local[0] {
+			t.Fatal("message changed ownership of the preassigned write buffer")
+		}
+	}
+	if pool.gets != 0 || pool.puts != 0 || pool.buffer != stored {
+		t.Fatal("writing with a preassigned buffer modified the shared pool")
+	}
+}
+
+func TestReplacedWriterCannotReturnNextWritersPoolEntry(t *testing.T) {
+	entry := &writePoolData{buf: make([]byte, 256)}
+	pool := &binaryBuffersPool{buffer: entry}
+	var wire bytes.Buffer
+	writer := newConn(fakeNetConn{Writer: &wire}, true, 256, 256, pool, nil, nil)
+	first, err := writer.NextWriter(BinaryMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Write([]byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	second, err := writer.NextWriter(BinaryMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != errWriteClosed {
+		t.Fatalf("replaced writer closed with %v", err)
+	}
+	if pool.gets != 2 || pool.puts != 1 || pool.buffer != nil {
+		t.Fatal("replaced writer returned a buffer still in use")
+	}
+	if _, err := second.Write([]byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if pool.puts != 2 || pool.buffer != entry {
+		t.Fatal("second writer did not return its entry exactly once")
+	}
+
+	reader := newTestConn(&wire, nil, false)
+	for _, want := range []string{"first", "second"} {
+		kind, data, err := reader.ReadMessage()
+		if err != nil || kind != BinaryMessage || string(data) != want {
+			t.Fatalf("message = %d, %q, %v; want binary %q", kind, data, err, want)
 		}
 	}
 }
@@ -331,7 +456,8 @@ func TestWriteBufferPoolError(t *testing.T) {
 		t.Fatalf("w.Close() did not return error")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
+	pooled, ok := pool.v.(*writePoolData)
+	if !ok || len(pooled.buf) == 0 || &pooled.buf[0] != writeBufAddr {
 		t.Fatal("writeBuf not returned to pool")
 	}
 
@@ -343,8 +469,8 @@ func TestWriteBufferPoolError(t *testing.T) {
 		t.Fatalf("wc.WriteMessage did not return error")
 	}
 
-	if wpd, ok := pool.v.(writePoolData); !ok || len(wpd.buf) == 0 || &wpd.buf[0] != writeBufAddr {
-		t.Fatal("writeBuf not returned to pool")
+	if pool.v != pooled {
+		t.Fatal("write buffer pool entry was not reused across connections")
 	}
 }
 

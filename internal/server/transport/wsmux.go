@@ -65,6 +65,7 @@ type WsMuxTransport struct {
 	controlChannel wsControl
 	streamCounter  int32
 	sessionCounter int32
+	dataCarriers   map[*smux.Session]context.Context // relay-owned carriers, guarded by counterMutex
 	limits         *limiter
 	tracePort      int
 }
@@ -143,10 +144,23 @@ func (s *WsMuxTransport) Start() {
 	s.start(s.newGen(s.run.context()))
 }
 
-// DataReady reports whether the control channel has at least one admitted
-// mux carrier. The transport fallback chain uses it for WSSMux.
+// DataReady reports whether the control channel has a usable admitted carrier.
+// The transport fallback chain uses it for WSSMux.
 func (s *WsMuxTransport) DataReady() bool {
-	return s.Running() && atomic.LoadInt32(&s.sessionCounter) > 0
+	if s.config.Mode != config.WSSMUX {
+		return s.Running() && atomic.LoadInt32(&s.sessionCounter) > 0
+	}
+	if !s.Running() {
+		return false
+	}
+	s.counterMutex.Lock()
+	defer s.counterMutex.Unlock()
+	for session, owner := range s.dataCarriers {
+		if owner.Err() == nil && !session.IsClosed() {
+			return true
+		}
+	}
+	return false
 }
 
 // start runs one generation of the transport. Everything it needs is in g:
@@ -328,8 +342,18 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 // and the forwarded ports stay up for the next client.
 func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	g.carrierRepairs = nil
-	s.controlChannel.Close()
-	s.controlChannel.Clear()
+	if s.config.Mode == config.WSSMUX {
+		// The seat already canceled this owner. Detach its socket before
+		// closing it so a slow close cannot hold up the replacement.
+		control := s.controlChannel.Get()
+		s.controlChannel.Clear()
+		if control != nil {
+			go control.Close()
+		}
+	} else {
+		s.controlChannel.Close()
+		s.controlChannel.Clear()
+	}
 	if s.config.Mode == config.WSSMUX && len(g.admissionSlots) == 0 &&
 		len(g.tunnelChannel) == 0 && atomic.LoadInt32(&s.sessionCounter) == 0 {
 		// The old control peer can have received a capacity request
@@ -669,7 +693,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 }
 
 func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
-	if session.owner.Err() != nil || !s.countCarrier(g, session.drainPeer, 1) {
+	if session.owner.Err() != nil || !session.claimForRelay() || !s.countCarrier(g, session.drainPeer, 1) {
 		session.Close()
 		return
 	}
@@ -695,7 +719,22 @@ func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
 	if g.drain != nil {
 		loop.releaseSessionCount = func() { s.countCarrier(g, session.drainPeer, -1) }
 	}
-	go loop.run(session.Session)
+	if s.config.Mode != config.WSSMUX {
+		go loop.run(session.Session)
+		return
+	}
+	s.counterMutex.Lock()
+	if s.dataCarriers == nil {
+		s.dataCarriers = make(map[*smux.Session]context.Context)
+	}
+	s.dataCarriers[session.Session] = session.owner
+	s.counterMutex.Unlock()
+	go func() {
+		loop.run(session.Session)
+		s.counterMutex.Lock()
+		delete(s.dataCarriers, session.Session)
+		s.counterMutex.Unlock()
+	}()
 }
 
 func (s *WsMuxTransport) countCarrier(g *wsMuxGen, peer netip.AddrPort, delta int32) bool {

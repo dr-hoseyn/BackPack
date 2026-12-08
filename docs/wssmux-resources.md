@@ -2,24 +2,24 @@
 
 ## Adaptive TCP relay buffers
 
-WSSMux starts each TCP relay direction with a pooled 4 KiB copy buffer. Full
+WSSMux starts each TCP relay direction with a pooled 2 KiB copy buffer. Full
 reads can grow it to 16 KiB and then 64 KiB. Repeated small reads step it down.
 A write taking 50 ms or more pauses growth for 250 ms. Raw TCP directions
-and smux v1 streams relaying to TCP return to 4 KiB after about a second
+and smux v1 streams relaying to TCP return to 2 KiB after about a second
 without data. A smux v2 read can send a flow-control update under its read
-deadline. On v2, the buffer returns to 4 KiB after the first short read
+deadline. On v2, the buffer returns to 2 KiB after the first short read
 following an idle gap. A full read can resume bulk copying at the larger size.
 
 The two directions share budgets with the other relay workers on their
-physical session. Buffers above 4 KiB can occupy up to 2 MiB per physical
+physical session. Buffers above 2 KiB can occupy up to 2 MiB per physical
 session and 32 MiB across WSSMux sessions in one process. Without growth
 credit, streams continue copying with their current buffers. Near Go's
-`GOMEMLIMIT`, active copies step down to 4 KiB and let the GC reclaim their
+`GOMEMLIMIT`, active copies step down to 2 KiB and let the GC reclaim their
 large buffers. Resizing happens after forwarding the current chunk, so
 short reads, byte order and half-closes are preserved. Bulk reads into
 WSSMux still observe the frame sizing described below.
 
-The budget covers checked-out enlarged TCP copy buffers. The mandatory 4 KiB
+The budget covers checked-out enlarged TCP copy buffers. The mandatory 2 KiB
 buffers scale with open streams. Pooled free buffers are reusable by the
 process and reclaimed by GC. Smux queues, TLS and socket memory are governed
 separately. A failed write discards its copy buffer so it cannot be reused

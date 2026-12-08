@@ -1,9 +1,46 @@
 package transport
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net"
 	"testing"
 	"time"
 )
+
+func TestMuxQueueShutdownDrainsPairedAndUnpairedConnections(t *testing.T) {
+	queue := newMuxLocalQueue(3)
+	limits := newLimiter(Limits{MaxConnections: 3})
+	var peers []net.Conn
+	for _, pairing := range []*queuedMuxPairing{nil, {}, nil} {
+		local, peer := net.Pipe()
+		t.Cleanup(func() { local.Close(); peer.Close() })
+		peers = append(peers, peer)
+		if !limits.acquire() {
+			t.Fatal("could not reserve a connection slot")
+		}
+		if !queue.push(LocalTCPConn{conn: local, pairing: pairing, timeCreated: nowMillis()}, nil) {
+			t.Fatal("could not queue connection")
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	queue.drain(ctx, limits)
+	if got := limits.active.Load(); got != 0 {
+		t.Fatalf("drain retained %d connection slots", got)
+	}
+	if queue.hasPending() {
+		t.Fatal("shutdown left connections in the queue")
+	}
+	for i, peer := range peers {
+		peer.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("connection %d was not closed: %v", i, err)
+		}
+	}
+}
 
 func TestMuxQueueReusesWarmCarriersAndSpreadsOverlappingStreams(t *testing.T) {
 	q := newMuxLocalQueue(2)

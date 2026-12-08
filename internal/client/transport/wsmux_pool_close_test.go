@@ -35,6 +35,15 @@ func (c *heldWSMuxClientClose) Close() error {
 }
 
 func TestWSSMuxClientKeepsPoolSlotUntilTheCarrierCloses(t *testing.T) {
+	testWSSMuxClientPoolClose(t, false)
+}
+
+func TestWSSMuxClientCancellationReleasesSlotWhileCarrierCloses(t *testing.T) {
+	testWSSMuxClientPoolClose(t, true)
+}
+
+func testWSSMuxClientPoolClose(t *testing.T, cancelDuringClose bool) {
+	t.Helper()
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
 	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -76,6 +85,7 @@ func TestWSSMuxClientKeepsPoolSlotUntilTheCarrierCloses(t *testing.T) {
 	client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: 1, MaxSessions: 1,
 		MaxFrameSize: cfg.MaxFrameSize, MaxReceiveBuffer: cfg.MaxReceiveBuffer, MaxStreamBuffer: cfg.MaxStreamBuffer,
 	}, silentLogger())
+	client.status.set("Connected (wssmux)")
 	finish, reserved := client.beginPoolDial(client.poolLimit())
 	if !reserved {
 		t.Fatal("could not reserve a pending dial")
@@ -106,6 +116,26 @@ func TestWSSMuxClientKeepsPoolSlotUntilTheCarrierCloses(t *testing.T) {
 	case <-closing:
 	case <-ctx.Done():
 		t.Fatal("data session never started closing its carrier")
+	}
+	if client.DataReady() {
+		t.Error("closing carrier still counted as usable")
+	}
+	if cancelDuringClose {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("generation shutdown waited for the carrier close to return")
+		}
+		if open := atomic.LoadInt32(&client.poolConnections); open != 0 {
+			t.Fatalf("stopped generation retained %d carrier slots", open)
+		}
+		select {
+		case <-client.poolLost:
+			t.Fatal("stopped generation requested a replacement")
+		default:
+		}
+		return
 	}
 	select {
 	case <-client.poolLost:
