@@ -66,6 +66,10 @@ func TestWSSMuxReplacementCancelsBlockedUpgradeResponse(t *testing.T) {
 	testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{blockResponse: true})
 }
 
+func TestWSSMuxReplacementReplaysDemandWhileOldControlCloses(t *testing.T) {
+	testWSSMuxReplacementRecoversWaitingDemand(t, wssMuxHandoffCase{holdControlClose: true})
+}
+
 func TestWSSMuxSameOwnerRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -83,13 +87,14 @@ func TestWSSMuxSameOwnerRecoversDemandAfterInterruptedUpgrade(t *testing.T) {
 }
 
 type wssMuxHandoffCase struct {
-	queuedCarrier bool
-	disconnect    bool
-	pauseUpgrade  bool
-	blockResponse bool
-	failUpgrade   bool
-	keepOwner     bool
-	unbounded     bool
+	queuedCarrier    bool
+	disconnect       bool
+	pauseUpgrade     bool
+	blockResponse    bool
+	failUpgrade      bool
+	keepOwner        bool
+	unbounded        bool
+	holdControlClose bool
 }
 
 type wssMuxPausedUpgrade struct {
@@ -141,6 +146,32 @@ func (c *wssMuxBlockedUpgradeResponse) Close() error {
 	return c.Conn.Close()
 }
 
+type wssMuxHeldControlResponse struct {
+	http.ResponseWriter
+	started func()
+	resume  <-chan struct{}
+}
+
+func (w wssMuxHeldControlResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	return wssMuxHeldControlConn{Conn: conn, started: w.started, resume: w.resume}, rw, nil
+}
+
+type wssMuxHeldControlConn struct {
+	net.Conn
+	started func()
+	resume  <-chan struct{}
+}
+
+func (c wssMuxHeldControlConn) Close() error {
+	c.started()
+	<-c.resume
+	return c.Conn.Close()
+}
+
 func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHandoffCase) {
 	t.Helper()
 	t.Setenv("BP_WSSMUX_DRAIN_PEERS", "")
@@ -155,9 +186,12 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 	g.serving.Do(func() {})
 	upgrading, resume := make(chan struct{}), make(chan struct{})
 	finishUpgrade := sync.OnceFunc(func() { close(resume) })
+	controlClosing, finishControlClose := make(chan struct{}), make(chan struct{})
+	notifyControlClosing := sync.OnceFunc(func() { close(controlClosing) })
 	handler := server.tunnelHTTPServer(g).Handler
 	pause := scenario.pauseUpgrade || scenario.blockResponse
 	var paused atomic.Bool
+	var firstControl atomic.Bool
 	listener := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if pause && strings.HasPrefix(r.URL.Path, "/tunnel/") && paused.CompareAndSwap(false, true) {
 			w = wssMuxPausedUpgrade{
@@ -165,10 +199,14 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 				fail: scenario.failUpgrade, blockResponse: scenario.blockResponse,
 			}
 		}
+		if scenario.holdControlClose && r.URL.Path == "/channel" && firstControl.CompareAndSwap(false, true) {
+			w = wssMuxHeldControlResponse{ResponseWriter: w, started: notifyControlClosing, resume: finishControlClose}
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	defer listener.Close()
 	defer finishUpgrade()
+	defer close(finishControlClose)
 	dial := func(path string, opts ...network.WSDialOption) (*websocket.Conn, error) {
 		return network.WebSocketDialer(ctx, nil, listener.Listener.Addr().String(), "", path,
 			3*time.Second, time.Second, true, server.config.Token, config.WSSMUX, false, 1, 0, 0, 0, opts...)
@@ -260,6 +298,13 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 		t.Fatal(err)
 	}
 	defer replacement.Close()
+	if scenario.holdControlClose {
+		select {
+		case <-controlClosing:
+		case <-ctx.Done():
+			t.Fatal("the old control socket did not begin closing")
+		}
+	}
 	if scenario.pauseUpgrade {
 		wait(func() bool { return g.seat.client() != oldOwner })
 		finishUpgrade()
@@ -288,6 +333,74 @@ func testWSSMuxReplacementRecoversWaitingDemand(t *testing.T, scenario wssMuxHan
 		}
 		defer carrier.Close()
 	}
+}
+
+func TestWSSMuxSeatsReplacementWhileQueuedCarrierCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 1}, silentLogger())
+		g := server.newGen(server.run.context())
+		vacate := func() { server.vacate(g) }
+		run := func(context.Context, func()) {}
+		if !g.seat.sit(g.ctx, vacate, func() {}, run) {
+			t.Fatal("could not seat original owner")
+		}
+		owner := g.seat.client()
+
+		raw, peer := net.Pipe()
+		defer peer.Close()
+		resume := make(chan struct{})
+		finishClose := sync.OnceFunc(func() { close(resume) })
+		defer finishClose()
+		wire := &heldCarrierClose{Conn: raw, closing: make(chan struct{}), proceed: resume}
+		g.admissionSlots <- struct{}{}
+		released := make(chan struct{})
+		cfg := smux.DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		session, err := network.NewWatchedWSMuxSession(wire, nil, cfg, smux.Client, func() {
+			g.releaseAdmissionSlot(released)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			finishClose()
+			_ = session.Close()
+		}()
+		var discarded atomic.Int32
+		// Model the seat drain winning the race with the owner's callback.
+		g.tunnelChannel <- pooledMuxSession{
+			Session: session, owner: owner, admissionReleased: released,
+			onDiscard: func() { discarded.Add(1) },
+		}
+
+		seated := make(chan bool, 1)
+		go func() { seated <- g.seat.sit(g.ctx, vacate, func() {}, run) }()
+		<-wire.closing
+		synctest.Wait()
+		select {
+		case ok := <-seated:
+			if !ok || g.seat.client() == owner || owner.Err() == nil {
+				t.Fatal("control ownership did not transfer to the replacement")
+			}
+		default:
+			t.Fatal("replacement could not take the seat during queued carrier close")
+		}
+		if got := len(g.admissionSlots); got != 1 {
+			t.Fatalf("held carrier uses %d admission slots, want one", got)
+		}
+
+		finishClose()
+		<-released
+		synctest.Wait()
+		if got := len(g.admissionSlots); got != 0 {
+			t.Fatalf("closed carrier uses %d admission slots, want zero", got)
+		}
+		if got := discarded.Load(); got != 1 {
+			t.Fatalf("discard hook called %d times, want one", got)
+		}
+	})
 }
 
 func TestWSSMuxReplaysWaitingUserAfterReplacedCarrierReleasesAdmission(t *testing.T) {
