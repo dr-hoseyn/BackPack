@@ -239,9 +239,8 @@ type BufferPool interface {
 	Put(interface{})
 }
 
-// writePoolData is the type added to the write buffer pool. This wrapper is
-// used to prevent applications from peeking at and depending on the values
-// added to the pool.
+// The write buffer pool keeps *writePoolData entries. Return the same entry
+// after each message so returning its slice header needs no new allocation.
 type writePoolData struct{ buf []byte }
 
 // The Conn type represents a WebSocket connection.
@@ -527,12 +526,12 @@ func (c *Conn) beginMessage(mw *messageWriter, messageType int) error {
 	mw.pos = maxFrameHeaderSize
 
 	if c.writeBuf == nil {
-		wpd, ok := c.writePool.Get().(writePoolData)
-		if ok {
-			c.writeBuf = wpd.buf
-		} else {
-			c.writeBuf = make([]byte, c.writeBufSize)
+		entry, _ := c.writePool.Get().(*writePoolData)
+		if entry == nil {
+			entry = &writePoolData{buf: make([]byte, c.writeBufSize)}
 		}
+		mw.poolData = entry
+		c.writeBuf = entry.buf
 	}
 	return nil
 }
@@ -561,6 +560,7 @@ func (c *Conn) NextWriter(messageType int) (io.WriteCloser, error) {
 
 type messageWriter struct {
 	c         *Conn
+	poolData  *writePoolData
 	compress  bool // whether next call to flushFrame should set RSV1
 	pos       int  // end of data in writeBuf.
 	frameType int  // type of the current frame.
@@ -574,9 +574,10 @@ func (w *messageWriter) endMessage(err error) error {
 	c := w.c
 	w.err = err
 	c.writer = nil
-	if c.writePool != nil {
-		c.writePool.Put(writePoolData{buf: c.writeBuf})
+	if entry := w.poolData; entry != nil {
+		w.poolData = nil
 		c.writeBuf = nil
+		c.writePool.Put(entry)
 	}
 	return err
 }
