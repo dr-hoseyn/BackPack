@@ -508,8 +508,6 @@ func (c *Conn) beginMessage(mw *messageWriter, messageType int) error {
 		}
 		mw.poolData = entry
 		c.writeBuf = entry.buf
-	} else if c.writePool != nil {
-		mw.poolData = &writePoolData{buf: c.writeBuf}
 	}
 	return nil
 }
