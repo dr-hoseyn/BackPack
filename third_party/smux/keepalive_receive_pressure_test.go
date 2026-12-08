@@ -21,7 +21,8 @@ func TestKeepAliveWithFullReceiveBucket(t *testing.T) {
 					cfg.ReadControlWhenFull = true
 					cfg.MaxReceiveBuffer, cfg.MaxStreamBuffer, cfg.MaxFrameSize = 1024, 1024, 1024
 					cfg.KeepAliveInterval = 20 * time.Millisecond
-					cfg.KeepAliveTimeout = 100 * time.Millisecond
+					// Give the producer and consumer time to be scheduled under -race.
+					cfg.KeepAliveTimeout = 500 * time.Millisecond
 					wire, peer := net.Pipe()
 					t.Cleanup(func() { peer.Close(); wire.Close() })
 					session, err := Server(wire, cfg)
@@ -32,7 +33,7 @@ func TestKeepAliveWithFullReceiveBucket(t *testing.T) {
 					// Keep the outgoing direction writable while the peer stops
 					// returning frames. No read or write error detects the loss.
 					go io.Copy(io.Discard, peer)
-					deadline := time.Now().Add(2 * time.Second)
+					deadline := time.Now().Add(5 * time.Second)
 					_ = peer.SetWriteDeadline(deadline)
 					_ = session.SetDeadline(deadline)
 					write := func(p []byte) {

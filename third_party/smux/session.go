@@ -262,6 +262,7 @@ func (s *Session) OpenStream() (*Stream, error) {
 	}
 
 cleanup:
+	stream.sessionClose()
 	s.streamClosed(sid)
 	return nil, err
 }
@@ -488,7 +489,8 @@ func (s *Session) returnTokens(n int) {
 	}
 }
 
-func (s *Session) waitReceiveCapacity() bool {
+// waitReceiveCapacity also lets recvLoop discard payload for a closed stream.
+func (s *Session) waitReceiveCapacity(streamClosed, peerFinished <-chan struct{}) bool {
 	s.receiveActivity.Store(receiveBackpressured)
 	// Give the peer time to make progress once we can read from it again.
 	defer s.receiveActivity.Store(receiveActive)
@@ -497,6 +499,10 @@ func (s *Session) waitReceiveCapacity() bool {
 		case <-s.bucketNotify:
 		case <-s.die:
 			return false
+		case <-streamClosed:
+			return true
+		case <-peerFinished:
+			return true
 		}
 	}
 	return true
@@ -509,7 +515,7 @@ func (s *Session) recvLoop() {
 	readControlWhenFull := s.config.ReadControlWhenFull
 
 	for {
-		if !readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 && !s.waitReceiveCapacity() {
+		if !readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 && !s.waitReceiveCapacity(nil, nil) {
 			return
 		}
 
@@ -580,10 +586,20 @@ func (s *Session) recvLoop() {
 			if hdr.Length() == 0 {
 				continue
 			}
-			// Inspect the fixed-size header before waiting so a credit
-			// update or FIN at the front of the wire can make progress.
-			if readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 && !s.waitReceiveCapacity() {
-				return
+			discard := false
+			if readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 {
+				// A frame for a closed stream will be discarded after it
+				// is read. It needs no credit from another stream.
+				s.streamLock.Lock()
+				target := s.streams[sid]
+				s.streamLock.Unlock()
+				if target == nil {
+					// Keep the discard decision made from the header even
+					// if a local stream opens while the payload is read.
+					discard = true
+				} else if !s.waitReceiveCapacity(target.die, target.chFinEvent) {
+					return
+				}
 			}
 
 			// Read the complete payload before dispatching the frame.
@@ -596,11 +612,15 @@ func (s *Session) recvLoop() {
 				defaultAllocator.Put(pNewbuf)
 				return
 			}
+			if discard {
+				defaultAllocator.Put(pNewbuf)
+				continue
+			}
 
 			// Queue the payload on its target stream.
 			s.streamLock.Lock()
 			buffered := false
-			if stream, ok := s.streams[sid]; ok {
+			if stream := s.streams[sid]; stream != nil && !stream.isForcedClosed() {
 				select {
 				case <-stream.chFinEvent:
 					// Ignore data sent after the peer closed its write side.
