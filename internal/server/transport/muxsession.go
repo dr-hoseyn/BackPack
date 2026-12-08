@@ -158,7 +158,7 @@ type muxSession struct {
 	usage      *traffic.Usage
 	reqNewConn chan struct{}
 	// WSSMux carrier repairs keep the associated pairing deadline.
-	carrierRepairs chan<- int64
+	carrierRepairs *wssMuxCapacityQueue
 	// Set for bounded WSSMux carriers. The wire close releases admission.
 	admissionReleased   <-chan struct{}
 	releaseSessionCount func()
@@ -553,21 +553,14 @@ func (m muxSession) waitForAdmissionRelease(owner context.Context) {
 
 func (m muxSession) requestReplacement() {
 	if m.carrierRepairs != nil {
-		now := nowMillis()
 		created := m.local.latestQueuedAdmission()
 		if created == 0 {
 			// A failed carrier can also be replaced without a waiting user.
-			created = now
+			created = nowMillis()
 		}
 		deadline := created + pairingTimeout.Milliseconds()
-		if now >= deadline {
-			return
-		}
-		select {
-		case m.carrierRepairs <- deadline:
-			return
-		default:
-		}
+		m.carrierRepairs.offer(deadline)
+		return
 	} else if m.reqNewConn != nil {
 		select {
 		case m.reqNewConn <- struct{}{}:

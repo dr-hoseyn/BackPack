@@ -89,7 +89,7 @@ func TestWSSMuxIdleCarrierReleaseRechecksQueuedDemand(t *testing.T) {
 				defer cancel()
 				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 2, MuxCon: 1, MaxSessions: 2}, silentLogger())
 				g := s.newGen(ctx)
-				repairs := make(chan int64, 1)
+				repairs := newWSSMuxCarrierRepairs()
 				if !g.seat.sit(ctx, func() {}, func() { g.carrierRepairs = repairs }, func(context.Context, func()) {}) {
 					t.Fatal("could not install the control owner")
 				}
@@ -134,12 +134,12 @@ func TestWSSMuxIdleCarrierReleaseRechecksQueuedDemand(t *testing.T) {
 				if pending && !g.localChannel.push(LocalTCPConn{timeCreated: nowMillis()}, nil) {
 					t.Fatal("could not queue demand while the carrier closed")
 				}
-				if len(repairs) != 0 {
+				if len(repairs.wakeups()) != 0 {
 					t.Fatal("carrier repair was requested before the physical slot was free")
 				}
 				finishClose()
 				<-done
-				if got := len(repairs) != 0; got != pending {
+				if got := len(repairs.wakeups()) != 0; got != pending {
 					t.Fatalf("repair requested = %v, want %v", got, pending)
 				}
 				if got := atomic.LoadInt32(&s.sessionCounter); got != 1 || len(g.admissionSlots) != 1 {
@@ -154,19 +154,21 @@ func TestWSSMuxControlWaitsForPhysicalAdmissionHeadroom(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		initial     bool
-		repair      bool
+		repairs     int
 		allowExpiry bool
 	}{
 		{name: "queued capacity"},
 		{name: "initial replay", initial: true},
-		{name: "carrier repair", repair: true},
+		{name: "carrier repair", repairs: 1},
+		{name: "carrier repairs exceed the user capacity queue", repairs: 3},
 		{name: "request expires before a slot opens", allowExpiry: true},
+		{name: "repair expires before a slot opens", repairs: 1, allowExpiry: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 4, MuxCon: 1, MaxSessions: 1}, silentLogger())
+				s := NewWSMuxServer(ctx, &WsMuxConfig{Mode: config.WSSMUX, ChannelSize: 1, MuxCon: 1, MaxSessions: 1}, silentLogger())
 				g := s.newGen(ctx)
 				g.admissionSlots <- struct{}{}
 				server, peer := net.Pipe()
@@ -177,9 +179,11 @@ func TestWSSMuxControlWaitsForPhysicalAdmissionHeadroom(t *testing.T) {
 				switch {
 				case tt.initial:
 					loop.initialCapacityDeadline = deadline
-				case tt.repair:
-					repairs := make(chan int64, 1)
-					repairs <- deadline
+				case tt.repairs > 0:
+					repairs := newWSSMuxCarrierRepairs()
+					for range tt.repairs {
+						repairs.offer(deadline)
+					}
 					loop.carrierRepairs = repairs
 				default:
 					g.capacityRequests.offer(deadline)
@@ -208,7 +212,7 @@ func TestWSSMuxControlWaitsForPhysicalAdmissionHeadroom(t *testing.T) {
 				}
 				g.releaseAdmissionSlot(nil)
 				synctest.Wait()
-				want := 1
+				want := max(1, tt.repairs)
 				if tt.allowExpiry {
 					want = 0
 				}
