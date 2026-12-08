@@ -74,9 +74,10 @@ type stream struct {
 	readDeadline, writeDeadline *deadline.Deadline
 
 	// v2 stream fields(flow control)
-	numRead    uint32        // count num of bytes read
-	numWritten atomic.Uint32 // count num of bytes written
-	incr       uint32        // bytes sent since last window update
+	numRead             uint32        // count num of bytes read
+	numWritten          atomic.Uint32 // count num of bytes written
+	incr                uint32        // bytes sent since last window update
+	windowUpdatePending atomic.Bool   // a timed-out receive-credit update needs retrying
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -259,7 +260,7 @@ func (s *stream) read(b []byte, coalesce bool) (n int, err error) {
 			if err != ErrWouldBlock {
 				return n, err
 			}
-			if ew := s.waitRead(); ew != nil {
+			if ew := s.waitReadV2(); ew != nil {
 				if ew == io.ErrClosedPipe && s.isNormalHalfClosed() {
 					continue
 				}
@@ -512,7 +513,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 				}
 			}
 			s.tryHalfCloseCleanup()
-		} else if ew := s.waitRead(); ew != nil {
+		} else if ew := s.waitReadV2(); ew != nil {
 			if ew == io.EOF {
 				if s.isForcedClosed() {
 					return n, io.ErrClosedPipe
@@ -529,13 +530,63 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
 func (s *stream) sendWindowUpdate(consumed uint32) error {
+	// The peer needs no further credit after its FIN. Deliver buffered bytes
+	// even when an update is waiting behind a blocked carrier write.
+	if s.isForcedClosed() {
+		return io.ErrClosedPipe
+	}
+	select {
+	case <-s.chFinEvent:
+		return nil
+	default:
+	}
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
 	frame.data = hdr[:]
-	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
+	stop := writeCancellation{local: s.die, peer: s.chFinEvent}
+	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop)
+	if err != nil {
+		if s.isForcedClosed() {
+			return io.ErrClosedPipe
+		}
+		select {
+		case <-s.chFinEvent:
+			return nil
+		default:
+		}
+	}
+	if err == ErrTimeout {
+		s.windowUpdatePending.Store(true)
+		// A second reader may have started waiting before the timeout.
+		s.wakeupReader()
+	}
 	return err
+}
+
+func (s *stream) waitReadV2() error {
+	// A timed-out update may have missed admission. If the peer is out
+	// of credit, waiting for more data before retrying would deadlock.
+	if !s.windowUpdatePending.Load() {
+		return s.waitRead()
+	}
+	select {
+	case <-s.chFinEvent:
+		return s.waitRead()
+	case <-s.die:
+		return s.waitRead()
+	default:
+	}
+	if s.windowUpdatePending.Swap(false) {
+		s.bufferLock.Lock()
+		consumed := s.numRead
+		s.bufferLock.Unlock()
+		if err := s.sendWindowUpdate(consumed); err != nil {
+			return err
+		}
+	}
+	return s.waitRead()
 }
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
@@ -726,7 +777,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	}
 	size := uint32(len(frame.data))
 	s.numWritten.Add(size)
-	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, s.chWriteClosed)
+	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, writeCancellation{local: s.chWriteClosed})
 	if err != nil {
 		// The peer can only acknowledge an admitted frame.
 		s.numWritten.Add(0 - size)
@@ -736,7 +787,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline, int(size))
+	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{})
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
@@ -773,12 +824,12 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	result, err := queueWriteFrame(s.sess, f, timer.C, CLSDATA, nil)
+	result, err := queueWriteFrame(s.sess, f, timer.C, CLSDATA, writeCancellation{})
 	if err != nil {
 		return err
 	}
 	s.finAwaitingAdmission.Store(false)
-	_, err = waitWriteFrame(s.sess, result, timer.C, 0)
+	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
 	s.tryHalfCloseCleanup()
 	return err
 }
