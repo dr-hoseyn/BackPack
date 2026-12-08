@@ -37,7 +37,7 @@ var smallRelayBuffers = sync.Pool{New: func() any {
 }}
 
 // WSSMux commonly has many quiet streams on each physical connection.
-const quietMuxRelayBufferSize = 4 * 1024
+const quietMuxRelayBufferSize = 2 * 1024
 
 var quietMuxRelayBuffers = sync.Pool{New: func() any {
 	b := make([]byte, quietMuxRelayBufferSize)

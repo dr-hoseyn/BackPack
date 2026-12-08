@@ -54,27 +54,32 @@ type stream struct {
 	chWriterWakeup chan struct{}
 
 	// stream closing
-	die         chan struct{}
-	dieOnce     sync.Once     // Ensures die channel is closed only once
-	forcedClose atomic.Uint32 // Set when Close or Session.Close aborts the stream.
+	die            chan struct{}
+	dieOnce        sync.Once
+	forcedClose    atomic.Uint32 // Set when Close or Session.Close aborts the stream.
+	chWriteAborted chan struct{} // Explicit stream Close interrupts admitted writes.
+	abortWriteOnce sync.Once
 
 	v2WriteLock sync.Mutex // Serializes v2 window reservations between writers.
+	dataWriteMu sync.Mutex // Orders data admission before the local FIN.
 
 	// to handle FIN event(i.e. EOF from remote)
 	chFinEvent   chan struct{}
 	finEventOnce sync.Once // Ensures chFinEvent is closed only once
 
-	// half-close support: local write closed (sent FIN)
-	chWriteClosed   chan struct{}
-	writeClosedOnce sync.Once // Ensures chWriteClosed is closed only once
+	// half-close support
+	chWriteClosed        chan struct{}
+	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
+	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
 
 	// read/write deadline
 	readDeadline, writeDeadline *deadline.Deadline
 
 	// v2 stream fields(flow control)
-	numRead    uint32        // count num of bytes read
-	numWritten atomic.Uint32 // count num of bytes written
-	incr       uint32        // bytes sent since last window update
+	numRead             uint32        // count num of bytes read
+	numWritten          atomic.Uint32 // count num of bytes written
+	incr                uint32        // bytes sent since last window update
+	windowUpdatePending atomic.Bool   // a timed-out receive-credit update needs retrying
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -218,6 +223,7 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.frameSize = frameSize
 	s.sess = sess
 	s.die = make(chan struct{})
+	s.chWriteAborted = make(chan struct{})
 	s.chFinEvent = make(chan struct{})
 	s.chWriteClosed = make(chan struct{})                             // Signals local write-side closure.
 	s.peerWindow = initialPeerWindow                                  // Initial peer receive window.
@@ -257,7 +263,7 @@ func (s *stream) read(b []byte, coalesce bool) (n int, err error) {
 			if err != ErrWouldBlock {
 				return n, err
 			}
-			if ew := s.waitRead(); ew != nil {
+			if ew := s.waitReadV2(); ew != nil {
 				if ew == io.ErrClosedPipe && s.isNormalHalfClosed() {
 					continue
 				}
@@ -291,6 +297,7 @@ func (s *stream) tryReadV1(b []byte, coalesce bool) (n int, err error) {
 	var first, second *[]byte
 	s.bufferLock.Lock()
 	n, first, second = s.bufferRing.consumeRead(b, coalesce, 0)
+	s.wakeupReaderIfBuffered()
 	s.bufferLock.Unlock()
 
 	if first != nil {
@@ -327,7 +334,6 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		return 0, nil
 	}
 
-	var notifyConsumed uint32
 	var first, second *[]byte
 	s.bufferLock.Lock()
 	var updateAt int
@@ -335,6 +341,7 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		updateAt = int(s.windowUpdateThreshold - s.incr)
 	}
 	n, first, second = s.bufferRing.consumeRead(b, coalesce, updateAt)
+	s.wakeupReaderIfBuffered()
 
 	// Track consumed bytes and send periodic window updates. Updating after
 	// roughly half the window is consumed helps prevent a continuous reader
@@ -345,8 +352,10 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	s.incr += uint32(n)
 
 	// Send an update once the threshold is reached, and always on the first read.
-	if s.incr >= s.windowUpdateThreshold || s.numRead == uint32(n) {
-		notifyConsumed = s.numRead
+	consumed := s.numRead
+	// Zero is a valid acknowledgement when the wire counter wraps.
+	notify := n > 0 && (s.incr >= s.windowUpdateThreshold || consumed == uint32(n))
+	if notify {
 		s.incr = 0 // Start counting toward the next update.
 	}
 	s.bufferLock.Unlock()
@@ -362,8 +371,8 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		s.sess.returnTokens(n)
 
 		// Report consumption when the update threshold has been reached.
-		if notifyConsumed > 0 {
-			err := s.sendWindowUpdate(notifyConsumed)
+		if notify {
+			err := s.sendWindowUpdate(consumed)
 			// The bytes are already consumed, so cleanup must proceed even if
 			// sending the update fails.
 			s.tryHalfCloseCleanup()
@@ -407,6 +416,7 @@ func (s *stream) writeToV1(w io.Writer) (n int64, err error) {
 		s.bufferLock.Lock()
 		if s.bufferRing.len() > 0 {
 			buf, head, _ = s.bufferRing.pop()
+			s.wakeupReaderIfBuffered()
 		}
 		s.bufferLock.Unlock()
 
@@ -447,7 +457,6 @@ func (s *stream) writeToV1(w io.Writer) (n int64, err error) {
 // writeToV2 drains buffered data to w and reports consumed bytes to the peer.
 func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 	for {
-		var notifyConsumed uint32
 		var buf []byte
 		var head *[]byte
 
@@ -455,6 +464,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		s.bufferLock.Lock()
 		if s.bufferRing.len() > 0 {
 			buf, head, _ = s.bufferRing.pop()
+			s.wakeupReaderIfBuffered()
 		}
 
 		// Account for bytes consumed by WriteTo for version 2 flow control.
@@ -466,8 +476,9 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		s.incr += bufLen
 
 		// Send an update after the threshold is reached or on the first read.
-		if s.incr >= s.windowUpdateThreshold || s.numRead == bufLen {
-			notifyConsumed = s.numRead
+		consumed := s.numRead
+		notify := bufLen > 0 && (s.incr >= s.windowUpdateThreshold || consumed == bufLen)
+		if notify {
 			s.incr = 0
 		}
 		s.bufferLock.Unlock()
@@ -483,29 +494,29 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 			}
 
 			if ew != nil {
-				if notifyConsumed > 0 {
-					_ = s.sendWindowUpdate(notifyConsumed)
+				if notify {
+					_ = s.sendWindowUpdate(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, ew
 			}
 			if nw != len(buf) {
-				if notifyConsumed > 0 {
-					_ = s.sendWindowUpdate(notifyConsumed)
+				if notify {
+					_ = s.sendWindowUpdate(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, io.ErrShortWrite
 			}
 
 			// Report consumed bytes so the peer can advance its send window.
-			if notifyConsumed > 0 {
-				if err := s.sendWindowUpdate(notifyConsumed); err != nil {
+			if notify {
+				if err := s.sendWindowUpdate(consumed); err != nil {
 					s.tryHalfCloseCleanup()
 					return n, err
 				}
 			}
 			s.tryHalfCloseCleanup()
-		} else if ew := s.waitRead(); ew != nil {
+		} else if ew := s.waitReadV2(); ew != nil {
 			if ew == io.EOF {
 				if s.isForcedClosed() {
 					return n, io.ErrClosedPipe
@@ -522,13 +533,63 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
 func (s *stream) sendWindowUpdate(consumed uint32) error {
+	// The peer needs no further credit after its FIN. Deliver buffered bytes
+	// even when an update is waiting behind a blocked carrier write.
+	if s.isForcedClosed() {
+		return io.ErrClosedPipe
+	}
+	select {
+	case <-s.chFinEvent:
+		return nil
+	default:
+	}
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
 	frame.data = hdr[:]
-	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
+	stop := writeCancellation{local: s.die, peer: s.chFinEvent}
+	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop)
+	if err != nil {
+		if s.isForcedClosed() {
+			return io.ErrClosedPipe
+		}
+		select {
+		case <-s.chFinEvent:
+			return nil
+		default:
+		}
+	}
+	if err == ErrTimeout {
+		s.windowUpdatePending.Store(true)
+		// A second reader may have started waiting before the timeout.
+		s.wakeupReader()
+	}
 	return err
+}
+
+func (s *stream) waitReadV2() error {
+	// A timed-out update may have missed admission. If the peer is out
+	// of credit, waiting for more data before retrying would deadlock.
+	if !s.windowUpdatePending.Load() {
+		return s.waitRead()
+	}
+	select {
+	case <-s.chFinEvent:
+		return s.waitRead()
+	case <-s.die:
+		return s.waitRead()
+	default:
+	}
+	if s.windowUpdatePending.Swap(false) {
+		s.bufferLock.Lock()
+		consumed := s.numRead
+		s.bufferLock.Unlock()
+		if err := s.sendWindowUpdate(consumed); err != nil {
+			return err
+		}
+	}
+	return s.waitRead()
 }
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
@@ -609,8 +670,7 @@ func (s *stream) writeV1(b []byte) (n int, err error) {
 		size := min(len(b), s.frameSize)
 
 		frame.data = b[:size]
-		s.numWritten.Add(uint32(size))
-		n, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
+		n, err := s.writeDataFrame(frame)
 		sent += n
 		if err != nil {
 			return sent, err
@@ -669,8 +729,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 				size := min(len(bts), s.frameSize)
 				frame.data = bts[:size]
 
-				s.numWritten.Add(uint32(size))
-				nw, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
+				nw, err := s.writeDataFrame(frame)
 				sent += nw
 				if err != nil {
 					return sent, err
@@ -703,13 +762,58 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	}
 }
 
+// writeDataFrame serializes admission with FIN. Release the lock before
+// waiting on the carrier so a close can queue behind a write in progress.
+func (s *stream) writeDataFrame(frame Frame) (int, error) {
+	s.dataWriteMu.Lock()
+	if err := s.checkWriteClosed(); err != nil {
+		s.dataWriteMu.Unlock()
+		return 0, err
+	}
+
+	deadline := s.writeDeadline.Done()
+	select {
+	case <-deadline:
+		s.dataWriteMu.Unlock()
+		return 0, ErrTimeout
+	default:
+	}
+	size := uint32(len(frame.data))
+	s.numWritten.Add(size)
+	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, writeCancellation{local: s.chWriteClosed})
+	if err != nil {
+		// The peer can only acknowledge an admitted frame.
+		s.numWritten.Add(0 - size)
+	}
+	s.dataWriteMu.Unlock()
+
+	if err != nil {
+		return 0, err
+	}
+	// A forced close releases the writer without taking the admitted frame
+	// out of the send queue. Graceful FIN must let that frame finish in order.
+	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{local: s.chWriteAborted})
+}
+
+// waitDataAdmission runs after chWriteClosed is closed. New data admissions
+// see the close, and a writer blocked on a full shaper wakes on that channel.
+func (s *stream) waitDataAdmission() {
+	s.dataWriteMu.Lock()
+	s.dataWriteMu.Unlock()
+}
+
 // CloseWrite implements half-close by closing the write side of the stream.
 // After CloseWrite, the stream can still receive data from the peer,
 // but any further writes will return io.ErrClosedPipe.
 // This is similar to net.TCPConn.CloseWrite().
 func (s *stream) CloseWrite() error {
+	return s.closeWrite(openCloseTimeout)
+}
+
+func (s *stream) closeWrite(timeout time.Duration) error {
 	var once bool
 	s.writeClosedOnce.Do(func() {
+		s.finAwaitingAdmission.Store(true)
 		close(s.chWriteClosed)
 		once = true
 	})
@@ -717,14 +821,20 @@ func (s *stream) CloseWrite() error {
 	if !once {
 		return io.ErrClosedPipe
 	}
+	s.waitDataAdmission()
 
 	// Notify the peer that no more data will be written on this stream.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
 
-	timer := time.NewTimer(openCloseTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA)
+	result, err := queueWriteFrame(s.sess, f, timer.C, CLSDATA, writeCancellation{})
+	if err != nil {
+		return err
+	}
+	s.finAwaitingAdmission.Store(false)
+	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -739,6 +849,7 @@ func (s *stream) Close() error {
 		close(s.die)
 		once = true
 	})
+	s.abortWriteOnce.Do(func() { close(s.chWriteAborted) })
 
 	if !once {
 		// Half-close cleanup may have closed die while unread data kept the
@@ -752,6 +863,12 @@ func (s *stream) Close() error {
 	s.writeClosedOnce.Do(func() {
 		close(s.chWriteClosed)
 	})
+	s.waitDataAdmission()
+
+	// This side can no longer consume buffered data. Return the shared
+	// receive credit now so sibling streams can progress even if FIN waits
+	// on a stalled carrier write.
+	s.sess.streamClosed(s.id)
 
 	// Send FIN after prior data frames so the peer observes them in order.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
@@ -760,7 +877,6 @@ func (s *stream) Close() error {
 	defer timer.Stop()
 
 	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA) // Order FIN with the stream's data frames.
-	s.sess.streamClosed(s.id)
 	return err
 }
 
@@ -845,6 +961,14 @@ func (s *stream) recycleTokens() (n int) {
 	return
 }
 
+// Pass the wakeup to another reader when this read leaves buffered data.
+// The caller holds bufferLock.
+func (s *stream) wakeupReaderIfBuffered() {
+	if s.bufferRing.len() > 0 {
+		s.wakeupReader()
+	}
+}
+
 // wakeupReader signals a blocked reader that stream state may have changed.
 func (s *stream) wakeupReader() {
 	select {
@@ -863,6 +987,11 @@ func (s *stream) wakeupWriter() {
 
 // update records the peer's consumed-byte count and receive-window size.
 func (s *stream) update(consumed uint32, window uint32) {
+	// Concurrent readers can publish a later count before an earlier one.
+	// Use the same wraparound ordering as the send window.
+	if int32(consumed-s.peerConsumed.Load()) < 0 {
+		return
+	}
 	// Publish both flow-control values before waking a blocked writer.
 	s.peerConsumed.Store(consumed)
 	atomic.StoreUint32(&s.peerWindow, window)
@@ -890,6 +1019,10 @@ func (s *stream) tryHalfCloseCleanup() {
 	select {
 	case <-s.chWriteClosed:
 	default:
+		return
+	}
+	// If half-close could not queue FIN, leave Close able to send it.
+	if s.finAwaitingAdmission.Load() {
 		return
 	}
 

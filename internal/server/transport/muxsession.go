@@ -40,15 +40,32 @@ type pooledMuxSession struct {
 
 	admissionReleased <-chan struct{}
 	onDiscard         func()
+	queueState        *atomic.Uint32
 }
 
-// Close discards a carrier before a relay worker takes ownership.
+const (
+	muxCarrierQueued uint32 = iota
+	muxCarrierClaimed
+	muxCarrierDiscarded
+)
+
+func (entry pooledMuxSession) claimForRelay() bool {
+	return entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierClaimed)
+}
+
+// Close retires a carrier. Its queued discard hook owns repair until relay handoff.
 func (entry pooledMuxSession) Close() error {
-	err := entry.Session.Close()
-	if entry.onDiscard != nil {
+	if entry.onDiscard == nil {
+		return entry.Session.Close()
+	}
+	discard := entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierDiscarded)
+	// WSSMux can drain the queue while holding the seat lock. Keep physical
+	// close off that path; the admission callback still owns slot release.
+	entry.Session.CloseAsync()
+	if discard {
 		entry.onDiscard()
 	}
-	return err
+	return nil
 }
 
 // enqueueMuxSession is called while the seat's admission lock is held.
@@ -76,16 +93,21 @@ func tryEnqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) boo
 	if owner.Err() != nil {
 		return false
 	}
+	if entry.onDiscard != nil {
+		// Dequeue, confirmation, and cancellation can all retain copies of
+		// this entry. Only the owner of the queued state can run its hook.
+		entry.queueState = new(atomic.Uint32)
+	}
 	select {
 	case queue <- entry:
-		stop := context.AfterFunc(owner, func() { session.Close() })
+		stop := context.AfterFunc(owner, func() { entry.Close() })
 		go func() {
 			defer stop()
 			// In reverse mux only this side opens streams. AcceptStream
 			// also reports smux parser errors that leave the socket and
 			// CloseChan open. Retire the session on either event.
 			_, _ = session.AcceptStream()
-			session.Close()
+			entry.Close()
 		}()
 		return true
 	default:

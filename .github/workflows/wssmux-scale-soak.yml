@@ -12,6 +12,8 @@ on:
       - 'internal/client/transport/*pool*.go'
       - 'internal/utils/network/ws*.go'
       - 'internal/utils/handlers/*relay*.go'
+      - 'third_party/smux/*.go'
+      - 'third_party/websocket/*.go'
       - 'config/**'
       - 'cmd/defaults.go'
   workflow_dispatch:
@@ -20,6 +22,10 @@ on:
         description: Baseline revision to run with the identical test fixture
         required: true
         default: '6ddc79291e80e149e25bfd3b7e248eb99e39962b'
+      extended_soak:
+        description: Run the 1,000-user profile for one hour per revision
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,13 +37,13 @@ concurrency:
 jobs:
   soak:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.seconds == 3600 && 150 || 40 }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - users: 1000
-            seconds: 600
+            seconds: ${{ inputs.extended_soak && 3600 || 600 }}
           - users: 25000
             seconds: 120
     steps:
@@ -69,6 +75,7 @@ jobs:
           BP_WSSMUX_SOAK_SECONDS: ${{ matrix.seconds }}
           BP_WSSMUX_SCALE_SOAK: '1'
           GOMAXPROCS: '4'
+          TEST_TIMEOUT: ${{ matrix.seconds == 3600 && '70m' || '16m' }}
         run: |
           set -euo pipefail
           sudo prlimit --pid "$$" --nofile=262144:262144
@@ -80,7 +87,7 @@ jobs:
           fi
           failed=0
           for kind in "${kinds[@]}"; do
-            if ! "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSSMuxScaleSoak$' -test.v -test.timeout 16m | tee "scale-soak-$kind.log"; then
+            if ! "$RUNNER_TEMP/wssmux-$kind" -test.run '^TestWSSMuxScaleSoak$' -test.v -test.timeout "$TEST_TIMEOUT" | tee "scale-soak-$kind.log"; then
               failed=1
             fi
           done

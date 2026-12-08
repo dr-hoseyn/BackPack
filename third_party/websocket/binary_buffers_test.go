@@ -102,7 +102,7 @@ func TestWriteUncompressedBinaryBuffersWire(t *testing.T) {
 }
 
 type binaryBuffersPool struct {
-	buffer writePoolData
+	buffer *writePoolData
 	gets   int
 	puts   int
 }
@@ -110,22 +110,64 @@ type binaryBuffersPool struct {
 func (p *binaryBuffersPool) Get() interface{} {
 	p.gets++
 	buffer := p.buffer
-	p.buffer = writePoolData{}
+	p.buffer = nil
 	return buffer
 }
 
 func (p *binaryBuffersPool) Put(buffer interface{}) {
 	p.puts++
-	p.buffer = buffer.(writePoolData)
+	p.buffer = buffer.(*writePoolData)
 }
 
 type partialBinaryWrite struct {
 	err   error
 	calls int
+	skip  int
+}
+
+func TestCarrierShortWriteWithNoErrorIsFatal(t *testing.T) {
+	tests := []struct {
+		name   string
+		server bool
+		skip   int
+		write  func(*Conn) error
+	}{
+		{"client data", false, 0, func(c *Conn) error {
+			_, err := c.WriteUncompressedBinaryBuffers(nil, [][]byte{make([]byte, 12)})
+			return err
+		}},
+		{"server vectored prefix", true, 0, func(c *Conn) error {
+			return c.WriteMessage(BinaryMessage, make([]byte, 40))
+		}},
+		{"server vectored tail", true, 1, func(c *Conn) error {
+			return c.WriteMessage(BinaryMessage, make([]byte, 40))
+		}},
+		{"control", true, 0, func(c *Conn) error {
+			return c.WriteControl(PingMessage, []byte{1, 2, 3}, time.Now().Add(time.Second))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sink := &partialBinaryWrite{skip: tt.skip}
+			c := newConn(fakeNetConn{Writer: sink}, tt.server, 256, 16, &sync.Pool{}, nil, nil)
+			if err := tt.write(c); !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("short write returned %v, want io.ErrShortWrite", err)
+			}
+			if err := c.WriteMessage(BinaryMessage, []byte{4}); !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("write after truncated frame returned %v, want io.ErrShortWrite", err)
+			}
+			if want := tt.skip + 1; sink.calls != want {
+				t.Fatalf("carrier received %d total calls after truncation, want %d", sink.calls, want)
+			}
+		})
+	}
 }
 
 func (w *partialBinaryWrite) Write(frame []byte) (int, error) {
 	w.calls++
+	if w.calls <= w.skip {
+		return len(frame), nil
+	}
 	return len(frame) / 2, w.err
 }
 
@@ -143,15 +185,15 @@ func TestWriteUncompressedBinaryBuffersPartialFailure(t *testing.T) {
 	} {
 		for _, server := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/server=%t", tc.name, server), func(t *testing.T) {
-				buffer := make([]byte, 16+maxFrameHeaderSize)
-				pool := &binaryBuffersPool{buffer: writePoolData{buf: buffer}}
+				entry := &writePoolData{buf: make([]byte, 16+maxFrameHeaderSize)}
+				pool := &binaryBuffersPool{buffer: entry}
 				sink := &partialBinaryWrite{err: writeErr}
 				c := newConn(fakeNetConn{Writer: sink}, server, 256, 16, pool, nil, nil)
 				n, err := c.WriteUncompressedBinaryBuffers(tc.prefix, tc.parts)
 				if n != tc.want || !errors.Is(err, writeErr) {
 					t.Fatalf("got (%d, %v), want (%d, %v)", n, err, tc.want, writeErr)
 				}
-				if c.writer != nil || c.writeBuf != nil || pool.gets != 1 || pool.puts != 1 || &pool.buffer.buf[0] != &buffer[0] {
+				if c.writer != nil || c.writeBuf != nil || pool.gets != 1 || pool.puts != 1 || pool.buffer != entry {
 					t.Fatal("write failure did not return the same pool buffer exactly once")
 				}
 				n, err = c.WriteUncompressedBinaryBuffers(nil, tc.parts)
