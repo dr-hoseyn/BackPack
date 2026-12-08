@@ -40,12 +40,25 @@ type pooledMuxSession struct {
 
 	admissionReleased <-chan struct{}
 	onDiscard         func()
+	queueState        *atomic.Uint32
+}
+
+const (
+	muxCarrierQueued uint32 = iota
+	muxCarrierClaimed
+	muxCarrierDiscarded
+)
+
+func (entry pooledMuxSession) claimForRelay() bool {
+	return entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierClaimed)
 }
 
 // Close discards a carrier before a relay worker takes ownership.
 func (entry pooledMuxSession) Close() error {
+	discard := entry.onDiscard != nil &&
+		(entry.queueState == nil || entry.queueState.CompareAndSwap(muxCarrierQueued, muxCarrierDiscarded))
 	err := entry.Session.Close()
-	if entry.onDiscard != nil {
+	if discard {
 		entry.onDiscard()
 	}
 	return err
@@ -76,16 +89,21 @@ func tryEnqueueMuxEntry(queue chan pooledMuxSession, entry pooledMuxSession) boo
 	if owner.Err() != nil {
 		return false
 	}
+	if entry.onDiscard != nil {
+		// Dequeue, confirmation, and cancellation can all retain copies of
+		// this entry. Only the owner of the queued state can run its hook.
+		entry.queueState = new(atomic.Uint32)
+	}
 	select {
 	case queue <- entry:
-		stop := context.AfterFunc(owner, func() { session.Close() })
+		stop := context.AfterFunc(owner, func() { entry.Close() })
 		go func() {
 			defer stop()
 			// In reverse mux only this side opens streams. AcceptStream
 			// also reports smux parser errors that leave the socket and
 			// CloseChan open. Retire the session on either event.
 			_, _ = session.AcceptStream()
-			session.Close()
+			entry.Close()
 		}()
 		return true
 	default:

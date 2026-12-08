@@ -669,7 +669,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 }
 
 func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
-	if session.owner.Err() != nil || !s.countCarrier(g, session.drainPeer, 1) {
+	if session.owner.Err() != nil || !session.claimForRelay() || !s.countCarrier(g, session.drainPeer, 1) {
 		session.Close()
 		return
 	}
