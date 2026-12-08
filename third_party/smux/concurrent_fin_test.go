@@ -161,6 +161,112 @@ func TestCloseWriteCancelsBlockedDataAdmission(t *testing.T) {
 	}
 }
 
+func TestCloseAfterHalfCloseWriteTimeout(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		for _, full := range []bool{false, true} {
+			t.Run(fmt.Sprintf("v%d/shaper_full=%t", version, full), func(t *testing.T) {
+				testCloseAfterHalfCloseWriteTimeout(t, version, full)
+			})
+		}
+	}
+}
+
+func testCloseAfterHalfCloseWriteTimeout(t *testing.T, version int, full bool) {
+	t.Helper()
+	left, right := net.Pipe()
+	wire := &pauseFirstDataWrite{Conn: left, first: make(chan struct{}), resume: make(chan struct{})}
+	cfg := DefaultConfig()
+	cfg.Version, cfg.KeepAliveDisabled = version, true
+	session, err := Client(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	peer, err := Server(right, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	resume := sync.OnceFunc(func() { close(wire.resume) })
+	defer resume()
+	open := func() (*Stream, *Stream) {
+		t.Helper()
+		out, err := session.OpenStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := peer.AcceptStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, in
+	}
+
+	out, in := open()
+	sibling, siblingPeer := open()
+	if err := in.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-out.chFinEvent:
+	case <-time.After(time.Second):
+		t.Fatal("peer FIN did not arrive")
+	}
+	probe := []byte("unrelated stream survives")
+	probeWritten := make(chan error, 1)
+	go func() { _, err := sibling.Write(probe); probeWritten <- err }()
+	select {
+	case <-wire.first:
+	case <-time.After(time.Second):
+		t.Fatal("sibling did not stall the carrier")
+	}
+	if full {
+		fillDeadline := time.NewTimer(time.Second)
+		defer fillDeadline.Stop()
+		for range maxShaperSize + cap(session.shaper) {
+			req := writeRequest{class: CLSCTRL, frame: newFrame(byte(version), cmdNOP, 0),
+				seq: session.requestID.Add(1), result: make(chan writeResult, 1)}
+			select {
+			case session.shaper <- req:
+			case <-fillDeadline.C:
+				t.Fatal("could not fill the shaper")
+			}
+		}
+		deadline := time.Now().Add(time.Second)
+		for session.sq.Len() < maxShaperSize && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if session.sq.Len() != maxShaperSize || len(session.shaper) != cap(session.shaper) {
+			t.Fatal("carrier still admits writes")
+		}
+	}
+	if err := out.closeWrite(25 * time.Millisecond); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("CloseWrite with blocked sender: %v", err)
+	}
+
+	resume()
+	closeErr := out.Close()
+	_ = in.SetReadDeadline(time.Now().Add(time.Second))
+	var scratch [1]byte
+	if n, err := in.Read(scratch[:]); n != 0 || err != io.EOF {
+		t.Fatalf("peer did not receive FIN after carrier recovered: got %d bytes, %v (Close: %v)", n, err, closeErr)
+	}
+	var wantCloseErr error
+	if !full {
+		wantCloseErr = io.ErrClosedPipe // The original FIN was already admitted.
+	}
+	if !errors.Is(closeErr, wantCloseErr) {
+		t.Fatalf("Close = %v, want %v", closeErr, wantCloseErr)
+	}
+	if err := <-probeWritten; err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(probe))
+	if _, err := io.ReadFull(siblingPeer, got); err != nil || !bytes.Equal(got, probe) {
+		t.Fatalf("sibling read %q, error %v", got, err)
+	}
+}
+
 func TestWriteDeadlineBeforeAdmissionRestoresV2Credit(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Version = 2

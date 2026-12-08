@@ -54,6 +54,8 @@ jobs:
 
       - name: Verify ready relay reads and receive-window updates
         run: go test -race github.com/xtaci/smux -run '^TestStreamReadCoalesced' -count=20 -timeout 1m
+      - name: Verify smux stream and session lifecycle
+        run: go test -race -short github.com/xtaci/smux -count=1 -timeout 3m
 
       - name: Forward a real UDP datagram over WSSMux
         run: go test -race ./internal/e2e -run '^TestForwardedUDPWorksOnEveryTransport$/^wssmux$' -count=1 -timeout 2m

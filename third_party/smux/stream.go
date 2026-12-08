@@ -65,9 +65,10 @@ type stream struct {
 	chFinEvent   chan struct{}
 	finEventOnce sync.Once // Ensures chFinEvent is closed only once
 
-	// half-close support: local write closed (sent FIN)
-	chWriteClosed   chan struct{}
-	writeClosedOnce sync.Once // Ensures chWriteClosed is closed only once
+	// half-close support
+	chWriteClosed        chan struct{}
+	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
+	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
 
 	// read/write deadline
 	readDeadline, writeDeadline *deadline.Deadline
@@ -801,8 +802,13 @@ func (s *stream) waitDataAdmission() {
 // but any further writes will return io.ErrClosedPipe.
 // This is similar to net.TCPConn.CloseWrite().
 func (s *stream) CloseWrite() error {
+	return s.closeWrite(openCloseTimeout)
+}
+
+func (s *stream) closeWrite(timeout time.Duration) error {
 	var once bool
 	s.writeClosedOnce.Do(func() {
+		s.finAwaitingAdmission.Store(true)
 		close(s.chWriteClosed)
 		once = true
 	})
@@ -815,10 +821,15 @@ func (s *stream) CloseWrite() error {
 	// Notify the peer that no more data will be written on this stream.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
 
-	timer := time.NewTimer(openCloseTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA)
+	result, err := queueWriteFrame(s.sess, f, timer.C, CLSDATA, writeCancellation{})
+	if err != nil {
+		return err
+	}
+	s.finAwaitingAdmission.Store(false)
+	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -1002,6 +1013,10 @@ func (s *stream) tryHalfCloseCleanup() {
 	select {
 	case <-s.chWriteClosed:
 	default:
+		return
+	}
+	// If half-close could not queue FIN, leave Close able to send it.
+	if s.finAwaitingAdmission.Load() {
 		return
 	}
 
