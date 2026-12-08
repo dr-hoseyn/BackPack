@@ -13,6 +13,10 @@ on:
         description: Use the Throughput preset and a 700 Mbit/s gate for the comparison
         default: false
         type: boolean
+      large_recovery:
+        description: Repeat the carrier cuts with 1,000 quiet users under delay and loss
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -21,7 +25,7 @@ jobs:
   wssmux:
     name: Framed WSS authentication and 600 Mbit capacity
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.large_recovery && 30 || 15 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,6 +46,11 @@ jobs:
             sudo env BP_WSSMUX_RECOVERY_NETEM=1 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" RECOVERY_TEST="$recovery_test" \
               unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^$RECOVERY_TEST$" -test.v -test.timeout 1m'
           done
+      - name: Recover carriers with 1,000 quiet users under delay and loss
+        if: inputs.large_recovery
+        run: |
+          sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplacesFailedDataCarriersRepeatedly$" -test.v -test.timeout 12m'
       - name: Bound control messages and recover silent peers
         run: >-
           go test -race ./internal/controlwire ./internal/server/transport ./internal/utils/network
