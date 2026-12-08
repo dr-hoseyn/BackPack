@@ -119,16 +119,17 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&initialMem)
-	sample := func() (int, int, uint64) {
+	sample := func() (int, int, runtime.MemStats) {
 		fds, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
 			t.Error(err)
 		}
 		var mem runtime.MemStats
 		runtime.ReadMemStats(&mem)
-		return runtime.NumGoroutine(), len(fds), mem.HeapAlloc
+		return runtime.NumGoroutine(), len(fds), mem
 	}
-	peakG, peakFD, peakHeap := sample()
+	peakG, peakFD, readyMem := sample()
+	peakHeap := readyMem.HeapAlloc
 	readLockP99 := wssMuxStressLockTiming()
 	start := time.Now()
 	watchDone := make(chan struct{})
@@ -144,6 +145,76 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	cutPort := ports[1]
 	var failures []wanProbe
 	var count int
+	extended := os.Getenv("BP_WSSMUX_STRESS_COMPARE") == "1"
+	var churnLatencies, liveLatencies wssMuxSoakLatencies
+	if extended {
+		probeDone := make(chan struct{})
+		go func() {
+			defer close(probeDone)
+			// Keep one stream on the normal route and leave the other
+			// non-bulk users silent until final verification.
+			tick := time.NewTicker(time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case now := <-tick.C:
+					if err := wssmuxRecoveryEcho(users[ports[2]], []byte("persistent probe")); err != nil {
+						t.Errorf("persistent stream at %s: %v", time.Since(start), err)
+						return
+					}
+					liveLatencies.observe(time.Since(now))
+				}
+			}
+		}()
+		defer func() { stopBulk(); <-probeDone }()
+	}
+	var lastTraffic int64
+	var lastTick time.Duration
+	logInterval := func() {
+		var usage unix.Rusage
+		if err := unix.Getrusage(unix.RUSAGE_SELF, &usage); err != nil {
+			t.Error(err)
+		}
+		var verified int64
+		for i := range traffic {
+			verified += traffic[i].up.verified.Load() + traffic[i].down.verified.Load()
+		}
+		now := time.Since(start)
+		bytes := verified - initialUp - initialDown
+		g, fd, mem := sample()
+		peakG, peakFD, peakHeap = max(peakG, g), max(peakFD, fd), max(peakHeap, mem.HeapAlloc)
+		short, persistent := churnLatencies.take(), liveLatencies.take()
+		t.Logf("STRESS_INTERVAL elapsed_s=%.3f verified_churn=%d p50_us=%d p95_us=%d p99_us=%d persistent_count=%d persistent_p50_us=%d persistent_p95_us=%d persistent_p99_us=%d goodput_mbps=%.3f cpu_s=%.3f heap_bytes=%d rss_peak_kib=%d alloc_bytes=%d gc_cycles=%d gc_pause_ns=%d goroutines=%d fd=%d",
+			now.Seconds(), short.count, short.p50, short.p95, short.p99, persistent.count, persistent.p50, persistent.p95, persistent.p99,
+			stressMbps(bytes-lastTraffic, now-lastTick), float64(usage.Utime.Nano()-before.Utime.Nano()+usage.Stime.Nano()-before.Stime.Nano())/1e9,
+			mem.HeapAlloc, usage.Maxrss, mem.TotalAlloc-initialMem.TotalAlloc, mem.NumGC-initialMem.NumGC, mem.PauseTotalNs-initialMem.PauseTotalNs, g, fd)
+		lastTraffic, lastTick = bytes, now
+	}
+	socketLog := os.Getenv("BP_WSSMUX_STRESS_SOCKETS")
+	sampleSockets := func() {
+		if socketLog == "" {
+			return
+		}
+		filter := fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%d )", tunnelPort, tunnelPort, entryPort)
+		sockets := asymmetricCommand(t, "ss", "-Htinm", "state", "established", filter)
+		counters, err := os.ReadFile("/proc/net/snmp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := fmt.Appendf(nil, "elapsed_s=%.3f\n%s\n%s\n", time.Since(start).Seconds(), sockets, counters)
+		f, err := os.OpenFile(socketLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := f.Write(line)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nextSocketSample := start.Add(30 * time.Second)
+	sampleSockets()
 	for phase, concurrency := range []int{8, 16, 32, 64} {
 		phaseEnd := start.Add(time.Duration(phase+1) * duration / 4)
 		done := make(chan struct{})
@@ -158,8 +229,14 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 					counts[worker]++
 					if p.err != nil {
 						results[worker] = append(results[worker], p)
+					} else {
+						churnLatencies.observe(p.ended.Sub(p.at))
 					}
-					time.Sleep(20 * time.Millisecond)
+					pace := 20 * time.Millisecond
+					if extended && time.Since(start)%(2*time.Minute) >= 15*time.Second {
+						pace = 125 * time.Millisecond
+					}
+					time.Sleep(pace)
 				}
 			})
 		}
@@ -177,8 +254,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		for {
 			select {
 			case <-tick.C:
-				g, fd, heap := sample()
-				peakG, peakFD, peakHeap = max(peakG, g), max(peakFD, fd), max(peakHeap, heap)
+				logInterval()
+				if time.Now().After(nextSocketSample) {
+					sampleSockets()
+					nextSocketSample = nextSocketSample.Add(30 * time.Second)
+				}
 			case <-done:
 				break phaseLoop
 			}
@@ -211,6 +291,8 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		}
 	}
 	elapsed := time.Since(start)
+	logInterval()
+	sampleSockets()
 	var after unix.Rusage
 	var finalMem runtime.MemStats
 	if err := unix.Getrusage(unix.RUSAGE_SELF, &after); err != nil {
@@ -229,6 +311,16 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	<-watchDone
 	bulk.Wait()
 	joinStressBulk(t, traffic[:], bulkPorts[:], bulkResults[:])
+	if extended {
+		for i, port := range ports {
+			if i%(poolSize/len(traffic)) == 0 || port == cutPort || i == 2 {
+				continue
+			}
+			if err := wssmuxRecoveryEcho(users[port], []byte("silent stream survived")); err != nil {
+				t.Errorf("silent stream on carrier %d: %v", port, err)
+			}
+		}
+	}
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
 	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
@@ -239,6 +331,8 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		t.Error("no admission timing samples")
 	}
 	slices.Sort(samples)
+	churn := churnLatencies.total.stats()
+	t.Logf("STRESS_CHURN_TOTAL verified=%d p50_us=%d p95_us=%d p99_us=%d", churn.count, churn.p50, churn.p95, churn.p99)
 	t.Logf("WSSMUX_STRESS carriers=%d maxprocs=%d loss=%s duration_s=%.3f probes=%d failures=%d timeouts=%d reconnects=%d cpu_s=%.3f cpu_s_per_gib=%.3f admission_p50_us=%d admission_p95_us=%d admission_p99_us=%d lock_p99_ns=%d peak_goroutines=%d peak_fd=%d peak_heap_bytes=%d peak_rss_kib=%d gc_cycles=%d gc_pause_ns=%d throughput_mbps=%.3f goodput_mbps=%.3f upstream_goodput_mbps=%.3f downstream_goodput_mbps=%.3f",
 		poolSize, runtime.GOMAXPROCS(0), loss, elapsed.Seconds(), count, len(failures), reasons, reconnects, cpu, cpu/(float64(goodput)/(1<<30)),
 		stressPercentile(samples, 50), stressPercentile(samples, 95), stressPercentile(samples, 99), lockP99, peakG, peakFD, peakHeap, after.Maxrss,

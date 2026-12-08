@@ -6,6 +6,36 @@ import sys
 
 
 root = pathlib.Path(sys.argv[1])
+if sys.argv[2:] == ["--buffers"]:
+    smux = root / "third_party/smux"
+    session = smux / "session.go"
+    text = session.read_text()
+    anchor = "case <-tickerPing.C:\n"
+    if text.count(anchor) != 1:
+        raise SystemExit("expected exactly one smux keepalive send case")
+    session.write_text(text.replace(anchor, anchor + "\t\t\ts.traceReceiveAndWriteQueues()\n"))
+    (smux / "session_wssmux_instrumentation.go").write_text("""
+package smux
+
+import (
+    "fmt"
+    "os"
+    "sync/atomic"
+    "time"
+)
+
+func (s *Session) traceReceiveAndWriteQueues() {
+    if !s.config.ReadControlWhenFull {
+        return
+    }
+    receive := s.config.MaxReceiveBuffer - int(atomic.LoadInt32(&s.bucket))
+    fmt.Fprintf(os.Stderr, "WSSMUX_BUFFER at_us=%d local=%s peer=%s streams=%d receive_bytes=%d shaper_input=%d shaper_ready=%d owned_payloads=%d\\n",
+        time.Now().UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.NumStreams(),
+        receive, len(s.shaper), s.sq.Len(), s.writePayloads.Load())
+}
+""")
+    sys.exit(0)
+
 transport = root / "internal/server/transport"
 queue = transport / "mux_local_queue.go"
 fixture = transport / "wsmux_scheduler_benchmark_linux_test.go"
