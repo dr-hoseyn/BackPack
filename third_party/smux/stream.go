@@ -327,7 +327,6 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		return 0, nil
 	}
 
-	var notifyConsumed uint32
 	var first, second *[]byte
 	s.bufferLock.Lock()
 	var updateAt int
@@ -345,8 +344,10 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	s.incr += uint32(n)
 
 	// Send an update once the threshold is reached, and always on the first read.
-	if s.incr >= s.windowUpdateThreshold || s.numRead == uint32(n) {
-		notifyConsumed = s.numRead
+	consumed := s.numRead
+	// Zero is a valid acknowledgement when the wire counter wraps.
+	notify := n > 0 && (s.incr >= s.windowUpdateThreshold || consumed == uint32(n))
+	if notify {
 		s.incr = 0 // Start counting toward the next update.
 	}
 	s.bufferLock.Unlock()
@@ -362,8 +363,8 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		s.sess.returnTokens(n)
 
 		// Report consumption when the update threshold has been reached.
-		if notifyConsumed > 0 {
-			err := s.sendWindowUpdate(notifyConsumed)
+		if notify {
+			err := s.sendWindowUpdate(consumed)
 			// The bytes are already consumed, so cleanup must proceed even if
 			// sending the update fails.
 			s.tryHalfCloseCleanup()
@@ -447,7 +448,6 @@ func (s *stream) writeToV1(w io.Writer) (n int64, err error) {
 // writeToV2 drains buffered data to w and reports consumed bytes to the peer.
 func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 	for {
-		var notifyConsumed uint32
 		var buf []byte
 		var head *[]byte
 
@@ -466,8 +466,9 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		s.incr += bufLen
 
 		// Send an update after the threshold is reached or on the first read.
-		if s.incr >= s.windowUpdateThreshold || s.numRead == bufLen {
-			notifyConsumed = s.numRead
+		consumed := s.numRead
+		notify := bufLen > 0 && (s.incr >= s.windowUpdateThreshold || consumed == bufLen)
+		if notify {
 			s.incr = 0
 		}
 		s.bufferLock.Unlock()
@@ -483,23 +484,23 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 			}
 
 			if ew != nil {
-				if notifyConsumed > 0 {
-					_ = s.sendWindowUpdate(notifyConsumed)
+				if notify {
+					_ = s.sendWindowUpdate(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, ew
 			}
 			if nw != len(buf) {
-				if notifyConsumed > 0 {
-					_ = s.sendWindowUpdate(notifyConsumed)
+				if notify {
+					_ = s.sendWindowUpdate(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, io.ErrShortWrite
 			}
 
 			// Report consumed bytes so the peer can advance its send window.
-			if notifyConsumed > 0 {
-				if err := s.sendWindowUpdate(notifyConsumed); err != nil {
+			if notify {
+				if err := s.sendWindowUpdate(consumed); err != nil {
 					s.tryHalfCloseCleanup()
 					return n, err
 				}
