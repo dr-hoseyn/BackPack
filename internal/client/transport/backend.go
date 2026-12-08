@@ -162,13 +162,17 @@ func (l *lifecycle) relayStream(stream net.Conn, target string, o backendOpts) {
 // user: the target it names is read in the stream's own goroutine, so a stream
 // that is slow to name one never holds up the streams behind it.
 func (l *lifecycle) serveSession(session *smux.Session, from net.Addr, o backendOpts) {
+	l.serveSessionWithClose(session, from, o, func() { session.Close() })
+}
+
+func (l *lifecycle) serveSessionWithClose(session *smux.Session, from net.Addr, o backendOpts, closeSession func()) {
 	ctx, cancel := context.WithCancel(l.state.Ctx())
 	o.owner = ctx
 	// The session is the generation's: when the generation ends the session
 	// goes with it, and AcceptStream below returns. Waiting for the peer to
 	// notice instead is waiting for ever over KCP, where nothing tells the
 	// socket the far side has gone.
-	stop := context.AfterFunc(ctx, func() { session.Close() })
+	stop := context.AfterFunc(ctx, closeSession)
 	defer func() {
 		stop()
 		// Ending one data session must also cancel its pending DNS/dials and
@@ -177,7 +181,7 @@ func (l *lifecycle) serveSession(session *smux.Session, from net.Addr, o backend
 		cancel()
 		// However the loop ended, the session ends with it — including when
 		// the generation was already over before the first AcceptStream.
-		session.Close()
+		closeSession()
 	}()
 	for ctx.Err() == nil {
 		stream, err := session.AcceptStream()

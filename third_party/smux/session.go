@@ -122,9 +122,10 @@ type Session struct {
 	streams    map[uint32]*stream // all streams in this session
 	streamLock sync.Mutex         // locks streams
 
-	die     chan struct{} // flag session has died
-	dieOnce sync.Once
-	closed  atomic.Int32 // atomic flag for fast IsClosed check
+	die        chan struct{} // tells streams and workers to stop
+	wireClosed chan struct{} // underlying connection's Close has returned
+	dieOnce    sync.Once
+	closed     atomic.Int32 // atomic flag for fast IsClosed check
 
 	// socket error handling
 	socketReadError      error
@@ -159,6 +160,7 @@ type Session struct {
 func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	s := new(Session)
 	s.die = make(chan struct{})
+	s.wireClosed = make(chan struct{})
 	s.conn = conn
 	s.config = config
 	s.streams = make(map[uint32]*stream)
@@ -311,6 +313,21 @@ func (s *Session) closeStreams() {
 
 // Close is used to close the session and all streams.
 func (s *Session) Close() error {
+	if !s.beginClose() {
+		return io.ErrClosedPipe
+	}
+	return s.closeResources()
+}
+
+// CloseAsync stops the session and begins closing the underlying connection
+// without waiting in the caller. WireClosed reports transport completion.
+func (s *Session) CloseAsync() {
+	if s.beginClose() {
+		go s.closeResources()
+	}
+}
+
+func (s *Session) beginClose() bool {
 	var once bool
 	s.dieOnce.Do(func() {
 		s.closed.Store(1)
@@ -318,16 +335,19 @@ func (s *Session) Close() error {
 		once = true
 	})
 
-	if !once {
-		return io.ErrClosedPipe
-	}
+	return once
+}
 
+func (s *Session) closeResources() error {
 	// Wait for in-flight admissions to finish before the shaper drains its queues.
 	s.writeReqLock.Lock()
 	s.writeReqLock.Unlock()
 
 	s.closeStreams()
 	err := s.conn.Close()
+	if s.wireClosed != nil {
+		close(s.wireClosed)
+	}
 	if s.chShaperDone != nil {
 		<-s.chShaperDone
 	}
@@ -352,6 +372,12 @@ func (s *Session) drainAccepts() {
 // CloseChan returns a channel that is closed when the session shuts down.
 func (s *Session) CloseChan() <-chan struct{} {
 	return s.die
+}
+
+// WireClosed returns a channel closed after the underlying connection's
+// Close call returns. CloseChan can become ready before this happens.
+func (s *Session) WireClosed() <-chan struct{} {
+	return s.wireClosed
 }
 
 // notifyBucket wakes recvLoop after receive-buffer capacity becomes available.

@@ -37,6 +37,17 @@ func (p *muxPoolSessions) add(session *smux.Session, retirement, localIdle bool,
 	}
 }
 
+func (p *muxPoolSessions) hasLiveCarrier() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for session := range p.sessions {
+		if !session.IsClosed() {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *muxPoolSessions) snapshot() (active, total int, retirement, localIdle bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
