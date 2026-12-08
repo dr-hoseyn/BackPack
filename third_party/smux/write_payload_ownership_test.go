@@ -35,6 +35,33 @@ func (w *heldPayloadWire) WriteBuffers(frame [][]byte) (int, error) {
 	return written, nil
 }
 
+func TestQueuedWritePayloadLimitPreservesControlAdmission(t *testing.T) {
+	sess := &Session{
+		shaper:            make(chan writeRequest, 2),
+		writePayloadReady: make(chan struct{}, 1),
+	}
+	sess.writePayloads.Store(maxWritePayloads - 1)
+	data := newFrame(2, cmdPSH, 1)
+	data.data = []byte("hello")
+	if _, err := queueWriteFrame[struct{}](sess, data, nil, CLSDATA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.NewTimer(time.Millisecond)
+	defer deadline.Stop()
+	if _, err := queueWriteFrame(sess, data, deadline.C, CLSDATA, nil); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("second data frame = %v, want timeout while the only payload slot is in use", err)
+	}
+	control := newFrame(2, cmdNOP, 0)
+	if _, err := queueWriteFrame[struct{}](sess, control, nil, CLSCTRL, nil); err != nil {
+		t.Fatal(err)
+	}
+	sess.discardPendingWrites(io.ErrClosedPipe)
+	if slots := sess.writePayloads.Load(); slots != maxWritePayloads-1 {
+		t.Fatalf("discard left %d payload slots in use, want %d", slots, maxWritePayloads-1)
+	}
+}
+
 func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
 	for name, version := range map[string]int{"v1": 1, "v2": 2} {
 		t.Run(name, func(t *testing.T) {

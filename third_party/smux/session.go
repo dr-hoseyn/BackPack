@@ -39,7 +39,8 @@ const (
 	defaultAcceptBacklog = 1024
 	minShaperNotifySize  = 16
 	maxShaperSize        = 1024
-	openCloseTimeout     = 30 * time.Second // Timeout for opening/closing streams
+	maxWritePayloads     = 2*maxShaperSize + 1 // admission channel, shaper queue, and active carrier write
+	openCloseTimeout     = 30 * time.Second    // Timeout for opening/closing streams
 )
 
 // resultChanPool reduces allocation of result channels
@@ -91,9 +92,12 @@ type writeRequest struct {
 	payload *[]byte
 }
 
-func (r writeRequest) releasePayload() {
-	if r.payload != nil {
-		defaultAllocator.Put(r.payload)
+func (s *Session) releaseWritePayload(payload *[]byte) {
+	if payload != nil {
+		defaultAllocator.Put(payload)
+		if s.writePayloads.Add(-1) == maxWritePayloads-1 {
+			s.notifyWritePayloadReady()
+		}
 	}
 }
 
@@ -140,13 +144,15 @@ type Session struct {
 	sessionIsActive atomic.Int32       // flag session is active
 	acceptDeadline  *deadline.Deadline // deadline for Accept()
 
-	requestID        atomic.Uint32     // Monotonic increasing write request ID
-	writeReqLock     sync.RWMutex      // fences write request admission during shutdown
-	shaper           chan writeRequest // a shaper for writing
-	sq               *shaperQueue
-	chShaperDone     chan struct{}
-	chShaperPending  chan struct{}
-	chShaperConsumed chan struct{}
+	requestID         atomic.Uint32     // Monotonic increasing write request ID
+	writeReqLock      sync.RWMutex      // fences write request admission during shutdown
+	writePayloads     atomic.Int32      // owned data buffers, including writers awaiting admission
+	writePayloadReady chan struct{}     // signals that a full payload budget has room
+	shaper            chan writeRequest // a shaper for writing
+	sq                *shaperQueue
+	chShaperDone      chan struct{}
+	chShaperPending   chan struct{}
+	chShaperConsumed  chan struct{}
 }
 
 // newSession creates a session and starts its background processing loops.
@@ -160,6 +166,7 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	s.bucket = int32(config.MaxReceiveBuffer)
 	s.bucketNotify = make(chan struct{}, 1)
 	s.shaper = make(chan writeRequest, maxShaperSize)
+	s.writePayloadReady = make(chan struct{}, 1)
 	s.chSocketReadError = make(chan struct{})
 	s.chSocketWriteError = make(chan struct{})
 	s.chProtoError = make(chan struct{})
@@ -692,7 +699,7 @@ func (s *Session) discardPendingWrites(err error) {
 	for {
 		select {
 		case req := <-s.shaper:
-			req.releasePayload()
+			s.releaseWritePayload(req.payload)
 			select {
 			case req.result <- writeResult{err: err}:
 			default:
@@ -711,7 +718,7 @@ drainQueue:
 		if !ok {
 			return
 		}
-		req.releasePayload()
+		s.releaseWritePayload(req.payload)
 		select {
 		case req.result <- writeResult{err: err}:
 		default:
@@ -801,7 +808,7 @@ EVENT_LOOP:
 					err: err,
 				}
 
-				request.releasePayload()
+				s.releaseWritePayload(request.payload)
 				request.result <- result
 
 				// Stop the writer after recording an underlying connection error.
@@ -853,19 +860,63 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T, st
 	}
 }
 
+func (s *Session) notifyWritePayloadReady() {
+	select {
+	case s.writePayloadReady <- struct{}{}:
+	default:
+	}
+}
+
+func reserveWritePayload[T any](s *Session, deadline <-chan T, stop <-chan struct{}) error {
+	waited := false
+	for {
+		used := s.writePayloads.Load()
+		if used < maxWritePayloads {
+			if !s.writePayloads.CompareAndSwap(used, used+1) {
+				continue
+			}
+			// Several payloads may have been released while this writer
+			// was waking. Pass the wakeup on while there is still room.
+			if waited && used+1 < maxWritePayloads {
+				s.notifyWritePayloadReady()
+			}
+			return nil
+		}
+		select {
+		case <-s.writePayloadReady:
+			waited = true
+		case <-s.die:
+			return io.ErrClosedPipe
+		case <-stop:
+			return io.ErrClosedPipe
+		case <-s.chSocketWriteError:
+			return s.socketWriteError
+		case <-deadline:
+			return ErrTimeout
+		}
+	}
+}
+
 // queueWriteFrame returns the result channel once the frame is admitted.
 func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSID, stop <-chan struct{}) (chan writeResult, error) {
-	resultCh := resultChanPool.Get().(chan writeResult)
-	request := writeRequest{class: class, frame: f, seq: s.requestID.Add(1), result: resultCh}
+	request := writeRequest{class: class, frame: f}
 	if f.cmd == cmdPSH && len(f.data) > 0 {
+		// Reserve storage before copying so concurrent writers waiting for
+		// shaper space cannot grow the number of copies beyond its limit.
+		if err := reserveWritePayload(s, deadline, stop); err != nil {
+			return nil, err
+		}
 		// Once queued, a frame can outlive Write on timeout or shutdown.
 		// Keep the caller's slice out of every queue and carrier operation.
 		request.payload = defaultAllocator.Get(len(f.data))
 		copy(*request.payload, f.data)
 		request.frame.data = *request.payload
 	}
+	resultCh := resultChanPool.Get().(chan writeResult)
+	request.result = resultCh
+	request.seq = s.requestID.Add(1)
 	if err := sendWriteRequest(s, request, deadline, stop); err != nil {
-		request.releasePayload()
+		s.releaseWritePayload(request.payload)
 		resultChanPool.Put(resultCh)
 		return nil, err
 	}
