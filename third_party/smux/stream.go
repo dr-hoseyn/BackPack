@@ -527,29 +527,31 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 func (s *stream) sendWindowUpdate(consumed uint32) error {
 	// The peer needs no further credit after its FIN. Deliver buffered bytes
 	// even when an update is waiting behind a blocked carrier write.
+	if s.isForcedClosed() {
+		return io.ErrClosedPipe
+	}
 	select {
 	case <-s.chFinEvent:
 		return nil
 	default:
 	}
-	err := s.writeWindowUpdate(consumed, s.chFinEvent)
+	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
+	var hdr updHeader
+	binary.LittleEndian.PutUint32(hdr[:], consumed)
+	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
+	frame.data = hdr[:]
+	stop := writeCancellation{local: s.die, peer: s.chFinEvent}
+	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop)
 	if err != nil {
+		if s.isForcedClosed() {
+			return io.ErrClosedPipe
+		}
 		select {
 		case <-s.chFinEvent:
 			return nil
 		default:
 		}
 	}
-	return err
-}
-
-func (s *stream) writeWindowUpdate(consumed uint32, stop <-chan struct{}) error {
-	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
-	var hdr updHeader
-	binary.LittleEndian.PutUint32(hdr[:], consumed)
-	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
-	frame.data = hdr[:]
-	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop) // Keep flow-control updates ahead of data frames.
 	if err == ErrTimeout {
 		s.windowUpdatePending.Store(true)
 		// A second reader may have started waiting before the timeout.
@@ -575,35 +577,11 @@ func (s *stream) waitReadV2() error {
 		s.bufferLock.Lock()
 		consumed := s.numRead
 		s.bufferLock.Unlock()
-		if err := s.retryWindowUpdate(consumed); err != nil {
-			select {
-			case <-s.chFinEvent:
-				// The peer has finished sending and needs no more credit.
-				return s.waitRead()
-			default:
-				return err
-			}
+		if err := s.sendWindowUpdate(consumed); err != nil {
+			return err
 		}
 	}
 	return s.waitRead()
-}
-
-func (s *stream) retryWindowUpdate(consumed uint32) error {
-	// Only the timeout recovery path needs to interrupt an update on
-	// either a peer FIN or a local close.
-	stop := make(chan struct{})
-	sent := make(chan struct{})
-	defer close(sent)
-	go func() {
-		select {
-		case <-s.chFinEvent:
-		case <-s.die:
-		case <-sent:
-			return
-		}
-		close(stop)
-	}()
-	return s.writeWindowUpdate(consumed, stop)
 }
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
@@ -794,7 +772,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	}
 	size := uint32(len(frame.data))
 	s.numWritten.Add(size)
-	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, s.chWriteClosed)
+	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, writeCancellation{local: s.chWriteClosed})
 	if err != nil {
 		// The peer can only acknowledge an admitted frame.
 		s.numWritten.Add(0 - size)
@@ -804,7 +782,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline, int(size), nil)
+	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{})
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
