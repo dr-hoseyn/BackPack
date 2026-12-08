@@ -563,13 +563,18 @@ func (s *Session) recvLoop() {
 			if hdr.Length() == 0 {
 				continue
 			}
+			discard := false
 			if readControlWhenFull && atomic.LoadInt32(&s.bucket) <= 0 {
 				// A frame for a closed stream will be discarded after it
 				// is read. It needs no credit from another stream.
 				s.streamLock.Lock()
 				target := s.streams[sid]
 				s.streamLock.Unlock()
-				if target != nil && !s.waitReceiveCapacity(target.die, target.chFinEvent) {
+				if target == nil {
+					// Keep the discard decision made from the header even
+					// if a local stream opens while the payload is read.
+					discard = true
+				} else if !s.waitReceiveCapacity(target.die, target.chFinEvent) {
 					return
 				}
 			}
@@ -583,6 +588,10 @@ func (s *Session) recvLoop() {
 				// Return the buffer because it cannot be queued.
 				defaultAllocator.Put(pNewbuf)
 				return
+			}
+			if discard {
+				defaultAllocator.Put(pNewbuf)
+				continue
 			}
 
 			// Queue the payload on its target stream.
