@@ -949,7 +949,7 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 	return resultCh, nil
 }
 
-func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T, admittedBytes int) (int, error) {
+func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T, stop <-chan struct{}, admittedBytes int) (int, error) {
 	select {
 	case result := <-resultCh:
 		resultChanPool.Put(resultCh)
@@ -957,6 +957,9 @@ func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-cha
 	case <-s.die:
 		// sendLoop may still deliver this request's result; keep the channel
 		// out of the pool to prevent another request from reusing it.
+		return 0, io.ErrClosedPipe
+	case <-stop:
+		// The queued frame still owns this result channel.
 		return 0, io.ErrClosedPipe
 	case <-s.chSocketWriteError:
 		// sendLoop may still deliver this request's result; keep the channel
@@ -973,9 +976,13 @@ func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-cha
 
 // writeFrameInternal queues a protocol frame and waits for its result or deadline.
 func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLASSID) (int, error) {
-	resultCh, err := queueWriteFrame(s, f, deadline, class, nil)
+	return writeFrameUntilStop(s, f, deadline, class, nil)
+}
+
+func writeFrameUntilStop[T any](s *Session, f Frame, deadline <-chan T, class CLASSID, stop <-chan struct{}) (int, error) {
+	resultCh, err := queueWriteFrame(s, f, deadline, class, stop)
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s, resultCh, deadline, 0)
+	return waitWriteFrame(s, resultCh, deadline, stop, 0)
 }
