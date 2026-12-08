@@ -82,15 +82,15 @@ func WSMuxAdmissionStream(conn *websocket.Conn) (net.Conn, func(bool) bool) {
 }
 
 type webSocketStream struct {
-	conn      *websocket.Conn
-	readMu    sync.Mutex
-	reader    io.Reader
-	readErr   error
-	writeMu   sync.Mutex
-	closed    atomic.Bool
-	writeErr  error // accessed only under writeMu
-	closeOnce sync.Once
-	muxOwned  atomic.Bool
+	conn           *websocket.Conn
+	readMu         sync.Mutex
+	readingMessage bool
+	readErr        error
+	writeMu        sync.Mutex
+	closed         atomic.Bool
+	writeErr       error // accessed only under writeMu
+	closeOnce      sync.Once
+	muxOwned       atomic.Bool
 	// Only the writeMu owner reuses this scratch. It is small enough to
 	// stage announcements and interactive frames without copying bulk data.
 	smallMessage [wsMuxSmallMessageSize]byte
@@ -150,13 +150,13 @@ func (c *webSocketStream) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	// WebSocket framing cannot resume after a read failure. Keep callers
-	// from skipping a rejected message or repeatedly entering NextReader.
+	// from skipping a rejected message or repeatedly advancing the reader.
 	if c.readErr != nil {
 		return 0, c.readErr
 	}
 	for {
-		if c.reader == nil {
-			kind, reader, err := c.conn.NextReader()
+		if !c.readingMessage {
+			kind, err := c.conn.NextMessage()
 			if err != nil {
 				c.readErr = err
 				c.closeOnFailure()
@@ -167,21 +167,21 @@ func (c *webSocketStream) Read(p []byte) (int, error) {
 				c.closeOnFailure()
 				return 0, c.readErr
 			}
-			c.reader = reader
+			c.readingMessage = true
 		}
-		n, err := c.reader.Read(p)
+		n, err := c.conn.ReadMessagePayload(p)
 		if c.announceOpen && n > 0 {
 			c.observeBulk(&c.readBulk, n)
 		}
 		if err == io.EOF {
-			c.reader = nil
+			c.readingMessage = false
 			if n > 0 {
 				return n, nil
 			}
 			continue
 		}
 		if err != nil {
-			c.reader = nil
+			c.readingMessage = false
 			c.readErr = err
 			c.closeOnFailure()
 		}

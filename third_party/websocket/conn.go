@@ -282,6 +282,7 @@ type Conn struct {
 	handleClose   func(int, string) error
 	readErrCount  int
 	messageReader *messageReader // the current low-level reader
+	payloadReader messageReader  // storage used only by NextMessage
 
 	readDecompress         bool // whether last read frame had RSV1 set
 	newDecompressionReader func(io.Reader) io.ReadCloser
@@ -1027,6 +1028,29 @@ func (c *Conn) handleProtocolError(message string) error {
 // permanent. Once this method returns a non-nil error, all subsequent calls to
 // this method return the same error.
 func (c *Conn) NextReader() (messageType int, r io.Reader, err error) {
+	return c.nextReader(nil)
+}
+
+// NextMessage returns the type of the next data message and discards any
+// unread data from the previous message, just like NextReader. Use
+// ReadMessagePayload to read the message without allocating a reader per
+// uncompressed message. Read errors are permanent.
+func (c *Conn) NextMessage() (messageType int, err error) {
+	messageType, _, err = c.nextReader(&c.payloadReader)
+	return messageType, err
+}
+
+// ReadMessagePayload reads from the current message opened by NextMessage or
+// NextReader. It returns io.EOF at the end of that message. The caller must
+// serialize NextMessage and ReadMessagePayload with all other read methods.
+func (c *Conn) ReadMessagePayload(p []byte) (int, error) {
+	if c.reader == nil {
+		return 0, io.EOF
+	}
+	return c.reader.Read(p)
+}
+
+func (c *Conn) nextReader(reuse *messageReader) (messageType int, r io.Reader, err error) {
 	// Close previous reader, only relevant for decompression.
 	if c.reader != nil {
 		c.reader.Close()
@@ -1044,7 +1068,11 @@ func (c *Conn) NextReader() (messageType int, r io.Reader, err error) {
 		}
 
 		if frameType == TextMessage || frameType == BinaryMessage {
-			c.messageReader = &messageReader{c}
+			if reuse == nil {
+				reuse = &messageReader{}
+			}
+			reuse.c = c
+			c.messageReader = reuse
 			c.reader = c.messageReader
 			if c.readDecompress {
 				c.reader = c.newDecompressionReader(c.reader)
