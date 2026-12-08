@@ -1,0 +1,49 @@
+name: WSSMux duplex comparison
+
+on:
+  push:
+    branches: [codex/wssmux-duplex-validation]
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        loss: ['0%', '0.1%']
+    env:
+      LOSS: ${{ matrix.loss }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run existing duplex fixture against both revisions
+        run: |
+          set -euo pipefail
+          mkdir results
+          git rev-parse HEAD~2 HEAD~1 | tee results/revisions.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 ethtool
+          sudo modprobe ifb
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD~2
+          for kind in base head; do
+            root="$GITHUB_WORKSPACE"
+            if [[ "$kind" == base ]]; then root="$RUNNER_TEMP/base"; fi
+            (cd "$root" && go test -c -o "$RUNNER_TEMP/e2e-$kind" ./internal/e2e)
+            sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
+                BP_WSSMUX_STRESS_DURATION=60s BP_WSSMUX_STRESS_LOSS="$LOSS" BIN="$RUNNER_TEMP/e2e-$kind" \
+                unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 4m' \
+              | tee "results/duplex-$kind.log"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-duplex-${{ matrix.loss }}
+          path: results/
