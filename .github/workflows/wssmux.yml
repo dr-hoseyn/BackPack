@@ -38,7 +38,7 @@ jobs:
             sudo apt-get install -y -qq ethtool
           fi
           sudo modprobe ifb
-          for recovery_test in TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic TestWSSMuxReplacesFailedDataCarriersRepeatedly TestWSSMuxRecoversAfterFullPathCut; do
+          for recovery_test in TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic TestWSSMuxReplacesFailedDataCarriersRepeatedly TestWSSMuxRecoversAfterFullPathCut TestWSSMuxLiveEndpointFailover; do
             sudo env BP_WSSMUX_RECOVERY_NETEM=1 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" RECOVERY_TEST="$recovery_test" \
               unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^$RECOVERY_TEST$" -test.v -test.timeout 1m'
           done
