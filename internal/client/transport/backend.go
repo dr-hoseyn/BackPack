@@ -181,6 +181,13 @@ func (l *lifecycle) serveSessionWithClose(session *smux.Session, from net.Addr, 
 	stop := context.AfterFunc(ctx, closeSession)
 	defer func() {
 		stop()
+		if o.carrierDone != nil {
+			// Publish WSSMux closure before canceling its relays so a received
+			// reply FIN can authorize local delivery.
+			closeSession()
+			cancel()
+			return
+		}
 		// Ending one data session must also cancel its pending DNS/dials and
 		// idle backend flows. Waiting for the whole generation stranded them
 		// across pool repairs while the control channel stayed connected.

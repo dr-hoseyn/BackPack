@@ -304,15 +304,14 @@ func (s *Session) Accept() (io.ReadWriteCloser, error) {
 	return s.AcceptStream()
 }
 
-// closeStreams closes every registered stream and reclaims its receive tokens.
+// closeStreams reclaims receive buffers except those owned by a completed reader.
 func (s *Session) closeStreams() {
 	s.streamLock.Lock()
 	defer s.streamLock.Unlock()
 
 	for k, stream := range s.streams {
 		if stream.CanDrainCompletedReads() {
-			// Its reader owns the final buffered data. Reading the tail
-			// or closing the stream removes it and returns its buffers.
+			// Its reader owns the final buffered data and will close the stream.
 			continue
 		}
 		stream.sessionClose()

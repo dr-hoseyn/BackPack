@@ -8,33 +8,36 @@ import (
 	"github.com/xtaci/smux"
 )
 
-// A complete stream can still have one receive buffer in a TCP Write when
-// its carrier retires. Bound that final write once the carrier is gone.
+// Give the relay a bounded interval to deliver a complete reply after carrier loss.
 const muxRelayCompletedDrain = 5 * time.Second
 
-func waitForCompletedMuxRelay(stream *smux.Stream, carrierDone, ownerDone, relayDone <-chan struct{}) bool {
-	select {
-	case <-carrierDone:
-	default:
-		return false
+func (c *muxRelayTCP) waitForReply(ownerDone, replyDone <-chan struct{}) {
+	if !c.drainingReply() {
+		return
 	}
 	select {
 	case <-ownerDone:
-		return false
+		return
+	case <-replyDone:
+		return
 	default:
-	}
-	if !stream.CanDrainCompletedReads() {
-		return false
 	}
 	timer := time.NewTimer(muxRelayCompletedDrain)
 	defer timer.Stop()
 	select {
-	case <-relayDone:
-		return true
+	case <-replyDone:
 	case <-ownerDone:
 	case <-timer.C:
 	}
-	return false
+}
+
+func (c *muxRelayTCP) drainingReply() bool {
+	select {
+	case <-c.carrierDone:
+		return c.mux != nil && c.mux.CanDrainCompletedReads()
+	default:
+		return false
+	}
 }
 
 // muxRelayTCP distinguishes a completed directional EOF from an interruption

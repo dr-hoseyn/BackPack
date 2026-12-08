@@ -71,7 +71,6 @@ type stream struct {
 	chWriteClosed        chan struct{}
 	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
 	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
-	finSent              atomic.Bool
 	preservePeerTail     atomic.Bool
 
 	// read/write deadline
@@ -596,21 +595,16 @@ func (s *stream) waitReadV2() error {
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
 func (s *stream) waitRead() error {
+	var carrierErr error
 	select {
 	case <-s.chReaderWakeup: // A read condition may have changed.
 		return nil
 	case <-s.chFinEvent:
-		// Check the buffer before returning EOF so queued data remains readable.
-		s.bufferLock.Lock()
-		defer s.bufferLock.Unlock()
-		if s.bufferRing.len() > 0 {
-			return nil
-		}
-		return io.EOF
+		return s.readAfterPeerFIN()
 	case <-s.sess.chSocketReadError:
-		return s.sess.socketReadError
+		carrierErr = s.sess.socketReadError
 	case <-s.sess.chProtoError:
-		return s.sess.protoError
+		carrierErr = s.sess.protoError
 	case <-s.readDeadline.Done():
 		return ErrTimeout
 	case <-s.die:
@@ -626,6 +620,23 @@ func (s *stream) waitRead() error {
 		return io.ErrClosedPipe
 	}
 
+	// A carrier error can wake this reader at the same time as the peer FIN.
+	if s.CanDrainCompletedReads() {
+		return s.readAfterPeerFIN()
+	}
+	return carrierErr
+}
+
+func (s *stream) readAfterPeerFIN() error {
+	s.bufferLock.Lock()
+	defer s.bufferLock.Unlock()
+	if s.isForcedClosed() {
+		return io.ErrClosedPipe
+	}
+	if s.bufferRing.len() > 0 {
+		return nil
+	}
+	return io.EOF
 }
 
 // checkWriteClosed reports whether the local write side or whole stream is closed.
@@ -756,6 +767,8 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			return sent, io.ErrClosedPipe
 		case <-s.die:
 			return sent, io.ErrClosedPipe
+		case <-s.sess.die:
+			return sent, io.ErrClosedPipe
 		case <-s.writeDeadline.Done():
 			return sent, ErrTimeout
 		case <-s.sess.chSocketWriteError:
@@ -837,9 +850,6 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	}
 	s.finAwaitingAdmission.Store(false)
 	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
-	if err == nil {
-		s.finSent.Store(true)
-	}
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -891,16 +901,24 @@ func (s *stream) GetDieCh() <-chan struct{} {
 }
 
 // PreserveCompletedReads lets this stream's reader consume its already
-// buffered data after session shutdown once both FINs have completed.
+// buffered data after session shutdown once its peer FIN has arrived.
 // The caller must Close the stream when it finishes reading or aborts.
 func (s *stream) PreserveCompletedReads() {
 	s.preservePeerTail.Store(true)
 }
 
-// CanDrainCompletedReads reports that the opted-in stream has exchanged both
-// FINs and can deliver its complete receive tail without the carrier.
+// CanDrainCompletedReads reports that the opted-in stream has received its
+// peer FIN and can deliver its complete receive tail without the carrier.
 func (s *stream) CanDrainCompletedReads() bool {
-	return s.preservePeerTail.Load() && s.finSent.Load() && s.isNormalHalfClosed()
+	if !s.preservePeerTail.Load() {
+		return false
+	}
+	select {
+	case <-s.chFinEvent:
+		return !s.isForcedClosed()
+	default:
+		return false
+	}
 }
 
 // SetReadDeadline sets the read deadline as defined by

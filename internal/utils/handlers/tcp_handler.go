@@ -43,30 +43,30 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	if len(frames) != 0 {
 		sizes = frames[0]
 	}
-	var relayDone chan struct{}
-	var muxStream *smux.Stream
+	var replyDone chan struct{}
+	var muxTCP *muxRelayTCP
 	if sizes.MuxCarrierDone != nil {
 		from = wrapMuxRelayTCP(from, sizes.MuxCarrierDone)
 		to = wrapMuxRelayTCP(to, sizes.MuxCarrierDone)
 		fromLocal, fromTCP := from.(*muxRelayTCP)
 		toLocal, toTCP := to.(*muxRelayTCP)
 		if fromTCP {
-			muxStream, _ = relayConn(to).(*smux.Stream)
-			fromLocal.mux = muxStream
+			fromLocal.mux, _ = relayConn(to).(*smux.Stream)
+			muxTCP = fromLocal
 		} else if toTCP {
-			muxStream, _ = relayConn(from).(*smux.Stream)
-			toLocal.mux = muxStream
+			toLocal.mux, _ = relayConn(from).(*smux.Stream)
+			muxTCP = toLocal
 		}
-		if muxStream != nil {
-			muxStream.PreserveCompletedReads()
-			relayDone = make(chan struct{})
-			defer close(relayDone)
+		if muxTCP != nil && muxTCP.mux != nil {
+			muxTCP.mux.PreserveCompletedReads()
+			replyDone = make(chan struct{})
 		}
 	}
 	stop := context.AfterFunc(ctx, func() {
-		if muxStream == nil || !waitForCompletedMuxRelay(muxStream, sizes.MuxCarrierDone, sizes.MuxOwnerDone, relayDone) {
-			closeRelayPair(from, to)
+		if replyDone != nil {
+			muxTCP.waitForReply(sizes.MuxOwnerDone, replyDone)
 		}
+		closeRelayPair(from, to)
 	})
 	defer stop()
 
@@ -76,6 +76,9 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 		if err != nil {
 			logger.Error(err)
 			closeRelayPair(from, to)
+			if replyDone != nil {
+				close(replyDone)
+			}
 			return
 		}
 	}
@@ -105,16 +108,19 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 			}
 		}
 	}
-	go func() {
-		transferDataFramed(from, to, logger, usage, remotePort, sniffer, sizes.From, sizes.Budget, guard)
+	copyDirection := func(src, dst net.Conn, frameSize int) {
+		transferDataFramed(src, dst, logger, usage, remotePort, sniffer, frameSize, sizes.Budget, guard)
+		if replyDone != nil && dst == muxTCP {
+			close(replyDone)
+		}
 		done <- struct{}{}
-	}()
-	transferDataFramed(to, from, logger, usage, remotePort, sniffer, sizes.To, sizes.Budget, guard)
-	done <- struct{}{}
+	}
+	go copyDirection(from, to, sizes.From)
+	copyDirection(to, from, sizes.To)
 
 	if halfCloser(from) != nil && halfCloser(to) != nil {
 		canceled := ctx.Done()
-		if relayDone != nil {
+		if replyDone != nil {
 			// WSSMux cancellation lets a completed reply drain in the callback.
 			canceled = nil
 		}
@@ -214,7 +220,7 @@ func transferDataFramed(from net.Conn, to net.Conn, logger *logrus.Logger, usage
 			defer budget.release(muxRelayBufferCharge(len(*buf.p)))
 		}
 	}
-	closeRelayPair(from, to)
+	abortRelayDirection(from, to)
 }
 
 // transferBuffered reports whether the caller may reuse buf. A failed smux
@@ -444,6 +450,15 @@ func finishDirection(from, to net.Conn, err error, guard *halfCloseGuard) {
 				return
 			}
 		}
+	}
+	abortRelayDirection(from, to)
+}
+
+func abortRelayDirection(from, to net.Conn) {
+	// A failed copy towards a lost carrier cannot invalidate a peer FIN.
+	// The reply copy or the carrier cancellation will close both endpoints.
+	if local, ok := from.(*muxRelayTCP); ok && local.drainingReply() {
+		return
 	}
 	closeRelayPair(from, to)
 }
