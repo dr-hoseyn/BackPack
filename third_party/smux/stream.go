@@ -863,6 +863,11 @@ func (s *stream) wakeupWriter() {
 
 // update records the peer's consumed-byte count and receive-window size.
 func (s *stream) update(consumed uint32, window uint32) {
+	// Concurrent readers can publish a later count before an earlier one.
+	// Use the same wraparound ordering as the send window.
+	if int32(consumed-s.peerConsumed.Load()) < 0 {
+		return
+	}
 	// Publish both flow-control values before waking a blocked writer.
 	s.peerConsumed.Store(consumed)
 	atomic.StoreUint32(&s.peerWindow, window)
