@@ -27,9 +27,10 @@ type controlledPath struct {
 }
 
 type controlledPathConn struct {
-	stop  context.CancelFunc
-	bytes atomic.Int64
-	pace  atomic.Pointer[rate.Limiter]
+	stop     context.CancelFunc
+	bytes    atomic.Int64
+	pace     atomic.Pointer[rate.Limiter]
+	upstream net.Conn // Observed under the path lock.
 }
 
 // cut blocks new sessions and cancels every session already on this path.
@@ -100,6 +101,9 @@ func newControlledPathOn(t *testing.T, target, network, bind string) *controlled
 				if err != nil {
 					return
 				}
+				p.mu.Lock()
+				flow.upstream = remote
+				p.mu.Unlock()
 				defer remote.Close()
 				stopRemote := context.AfterFunc(connCtx, func() { remote.Close() })
 				defer stopRemote()

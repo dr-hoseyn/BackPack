@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 func (p *controlledPath) transferred() map[net.Conn]int64 {
@@ -33,6 +34,13 @@ func TestWSSMuxReplacesFailedDataCarriersRepeatedly(t *testing.T) {
 	testWSSMuxRepeatedCarrierRecovery(t, 5)
 }
 
+func TestWSSMuxQuietRecoveryWithoutCarrierCuts(t *testing.T) {
+	if os.Getenv("BP_WSSMUX_RECOVERY_QUIET_USERS") == "" {
+		t.Skip("set BP_WSSMUX_RECOVERY_QUIET_USERS to run the quiet-user control")
+	}
+	testWSSMuxRepeatedCarrierRecovery(t, 0)
+}
+
 func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	t.Helper()
 	backend := startEchoBackend(t)
@@ -42,6 +50,14 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	path := newControlledPath(t, server.BindAddr)
 	setupWSSMuxRecoveryPath(t, path.addr)
 	client := baseClientConfig("wssmux", path.addr, token, nil)
+	if raw := os.Getenv("BP_WSSMUX_RECOVERY_MUX_VERSION"); raw != "" {
+		version, err := strconv.Atoi(raw)
+		if err != nil || (version != 1 && version != 2) {
+			t.Fatalf("BP_WSSMUX_RECOVERY_MUX_VERSION must be 1 or 2, got %q", raw)
+		}
+		server.MuxVersion, client.MuxVersion = version, version
+		t.Logf("quiet recovery using explicit smux version %d", version)
+	}
 	poolSize := 8
 	if raw := os.Getenv("BP_WSSMUX_RECOVERY_POOL"); raw != "" {
 		var err error
@@ -52,7 +68,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
 	quietUsers := min(32, poolSize*server.MuxCon/2)
-	if raw := os.Getenv("BP_WSSMUX_RECOVERY_QUIET_USERS"); cuts > 1 && raw != "" {
+	if raw := os.Getenv("BP_WSSMUX_RECOVERY_QUIET_USERS"); cuts != 1 && raw != "" {
 		var err error
 		quietUsers, err = strconv.Atoi(raw)
 		if err != nil || quietUsers < 32 || quietUsers > 1000 {
@@ -95,13 +111,12 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	firstVictimCarrier := victimCarrier
 	type quietUser struct {
 		conn, carrier net.Conn
-		readyAt       time.Time
+		idleSince     time.Time
 	}
 	var quiet []quietUser
-	if cuts > 1 {
+	if cuts != 1 {
 		// Leave room for the original streams and new admissions during
 		// recovery. Attribute each quiet user before starting the bulk copy.
-		quiet = make([]quietUser, 0, quietUsers)
 		for range quietUsers {
 			user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
 			if err != nil {
@@ -109,7 +124,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 			}
 			t.Cleanup(func() { _ = user.Close() })
 			carrier := wssmuxEchoCarrier(t, path, user, payload[:8<<10])
-			quiet = append(quiet, quietUser{conn: user, carrier: carrier, readyAt: time.Now()})
+			quiet = append(quiet, quietUser{conn: user, carrier: carrier, idleSince: time.Now()})
 		}
 	}
 
@@ -136,7 +151,21 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	}
 
 	collector := &metrics.Collector{}
-	for cut := range cuts {
+	rounds := cuts
+	if cuts == 0 {
+		rounds = 5
+	}
+	for cut := range rounds {
+		if cuts == 0 {
+			// Cover the same short traffic while the bulk stream is active.
+			time.Sleep(250 * time.Millisecond)
+			for range 12 {
+				if err := tun.roundTrip(payload[:128]); err != nil {
+					t.Fatalf("control round %d: fresh user failed: %v", cut+1, err)
+				}
+			}
+			continue
+		}
 		before := path.transferred()
 		path.mu.Lock()
 		flow := path.active[victimCarrier]
@@ -190,24 +219,66 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	}
 	var survived, displaced int
 	for i, user := range quiet {
-		if user.carrier == firstVictimCarrier {
+		if cuts != 0 && user.carrier == firstVictimCarrier {
 			wssmuxWaitForClosedUser(t, user.conn)
 			displaced++
 			continue
 		}
-		idle := time.Since(user.readyAt).Round(time.Millisecond)
-		if err := wssmuxRecoveryEcho(user.conn, payload); err != nil {
-			_, carrierLive := path.transferred()[user.carrier]
-			t.Fatalf("quiet user %d/%d failed after %d cuts and %s idle (%d survivors verified, carrier %s live=%t): %v",
-				i+1, len(quiet), cuts, idle, survived, user.carrier.RemoteAddr(), carrierLive, err)
+		idle := time.Since(user.idleSince)
+		onReplyError := func(reply []byte, n int, err error) {
+			path.sampleQuietRecovery(t, user.conn, user.carrier)
+			var timeout net.Error
+			if !errors.As(err, &timeout) || !timeout.Timeout() {
+				return
+			}
+			// Keep the original result. Observe an already outstanding reply
+			// to distinguish late delivery from a persistent stall.
+			start := time.Now()
+			if err := user.conn.SetReadDeadline(start.Add(8 * time.Second)); err != nil {
+				t.Logf("quiet reply observation could not extend the read deadline: %v", err)
+				return
+			}
+			m, err := io.ReadFull(user.conn, reply[n:])
+			t.Logf("quiet reply after the original timeout: idle=%s extra=%s bytes=%d/%d exact=%t err=%v",
+				idle.Round(time.Millisecond), time.Since(start).Round(time.Millisecond), n+m, len(reply),
+				n+m == len(reply) && bytes.Equal(reply, payload), err)
+			path.sampleQuietRecovery(t, user.conn, user.carrier)
+		}
+		if err := wssmuxEchoObserved(user.conn, payload, wssmuxEchoTimeout, onReplyError); err != nil {
+			carriers := path.transferred()
+			_, live := carriers[user.carrier]
+			t.Fatalf("quiet user %d/%d after %d cuts, verified=%d closed=%d carrier=%s live=%t carriers=%d tcp=%+v: %v",
+				i+1, len(quiet), cuts, survived, displaced, user.carrier.RemoteAddr(), live, len(carriers), network.SampleMuxTCP(user.carrier), err)
 		}
 		survived++
+		if survived%100 == 0 {
+			t.Logf("quiet users after %d cuts: %d verified survivors so far", cuts, survived)
+		}
 	}
 	if len(quiet) > 0 {
 		if survived == 0 {
 			t.Fatal("no quiet users covered a surviving data carrier")
 		}
 		t.Logf("quiet users after %d cuts: %d verified survivors, %d closed on the cut carrier", cuts, survived, displaced)
+	}
+}
+
+func (p *controlledPath) sampleQuietRecovery(t *testing.T, user, carrier net.Conn) {
+	t.Helper()
+	p.mu.Lock()
+	flow := p.active[carrier]
+	var upstream net.Conn
+	var written int64
+	if flow != nil {
+		upstream = flow.upstream
+		written = flow.bytes.Load()
+	}
+	p.mu.Unlock()
+	t.Logf("quiet timeout sockets: user=%+v carrier client-side=%+v proxy written=%d",
+		network.SampleMuxTCP(user), network.SampleMuxTCP(carrier), written)
+	if upstream != nil {
+		t.Logf("quiet timeout carrier server-side: %s to %s TCP %+v",
+			upstream.LocalAddr(), upstream.RemoteAddr(), network.SampleMuxTCP(upstream))
 	}
 }
 
@@ -437,15 +508,22 @@ func wssmuxRecoveryEcho(conn net.Conn, payload []byte) error {
 }
 
 func wssmuxEchoWithin(conn net.Conn, payload []byte, timeout time.Duration) error {
+	return wssmuxEchoObserved(conn, payload, timeout, nil)
+}
+
+func wssmuxEchoObserved(conn net.Conn, payload []byte, timeout time.Duration, onReplyError func([]byte, int, error)) error {
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	if n, err := io.Copy(conn, bytes.NewReader(payload)); err != nil {
-		return fmt.Errorf("wrote %d/%d bytes: %w", n, len(payload), err)
+		return fmt.Errorf("wrote %d of %d bytes: %w", n, len(payload), err)
 	}
 	reply := make([]byte, len(payload))
 	if n, err := io.ReadFull(conn, reply); err != nil {
-		return fmt.Errorf("read %d/%d bytes: %w", n, len(payload), err)
+		if onReplyError != nil {
+			onReplyError(reply, n, err)
+		}
+		return fmt.Errorf("read %d of %d reply bytes: %w", n, len(payload), err)
 	}
 	if !bytes.Equal(payload, reply) {
 		return fmt.Errorf("echo mismatch after transferring %d bytes", len(payload))
