@@ -28,15 +28,15 @@ func (c *blockedCreditCarrier) Write(p []byte) (int, error) {
 
 func TestReadAfterDeadlineRestoresPeerCredit(t *testing.T) {
 	t.Run("Read", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, func(s *Stream, p []byte) (int, error) {
+		testReadAfterDeadlineRestoresPeerCredit(t, false, func(s *Stream, p []byte) (int, error) {
 			return io.ReadFull(s, p)
 		})
 	})
 	t.Run("ReadCoalesced", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).ReadCoalesced)
+		testReadAfterDeadlineRestoresPeerCredit(t, false, (*Stream).ReadCoalesced)
 	})
 	t.Run("WriteTo", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, func(s *Stream, p []byte) (int, error) {
+		testReadAfterDeadlineRestoresPeerCredit(t, false, func(s *Stream, p []byte) (int, error) {
 			var dst bytes.Buffer
 			_, err := s.WriteTo(&dst)
 			if err == nil && dst.Len() != len(p) {
@@ -45,15 +45,19 @@ func TestReadAfterDeadlineRestoresPeerCredit(t *testing.T) {
 			return copy(p, dst.Bytes()), err
 		})
 	})
+	t.Run("asynchronous update with a full shaper", func(t *testing.T) {
+		testReadAfterDeadlineRestoresPeerCredit(t, true, (*Stream).ReadCoalesced)
+	})
 }
 
-func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []byte) (int, error)) {
+func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, async bool, read func(*Stream, []byte) (int, error)) {
 	t.Helper()
 	left, right := net.Pipe()
 	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
 	wire := &blockedCreditCarrier{Conn: right, entered: make(chan struct{}), release: make(chan struct{})}
 	cfg := DefaultConfig()
 	cfg.Version = 2
+	cfg.AsyncWindowUpdates = async
 	cfg.KeepAliveDisabled = true
 	cfg.MaxFrameSize = 32
 	cfg.MaxStreamBuffer = 64
@@ -131,10 +135,19 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 		t.Fatal(err)
 	}
 	_ = in.SetReadDeadline(time.Now().Add(-time.Second))
+	var wantErr error
+	if !async {
+		wantErr = ErrTimeout
+	}
 	for range 2 {
 		got := make([]byte, len(piece))
-		if n, err := in.Read(got); n != len(piece) || !bytes.Equal(got, piece) || !errors.Is(err, ErrTimeout) {
-			t.Fatalf("read got %x, %d, %v, want one frame and a timeout", got, n, err)
+		if n, err := in.Read(got); n != len(piece) || !bytes.Equal(got, piece) || !errors.Is(err, wantErr) {
+			t.Fatalf("read got %x, %d, %v, want one frame and error %v", got, n, err, wantErr)
+		}
+	}
+	if async {
+		if n, err := in.Read(make([]byte, 1)); n != 0 || !errors.Is(err, ErrTimeout) {
+			t.Fatalf("empty read with expired deadline = (%d, %v)", n, err)
 		}
 	}
 

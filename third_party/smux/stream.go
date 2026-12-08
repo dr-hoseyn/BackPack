@@ -372,7 +372,7 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 
 		// Report consumption when the update threshold has been reached.
 		if notify {
-			err := s.sendWindowUpdate(consumed)
+			err := s.reportReadCredit(consumed)
 			// The bytes are already consumed, so cleanup must proceed even if
 			// sending the update fails.
 			s.tryHalfCloseCleanup()
@@ -495,14 +495,14 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 			if ew != nil {
 				if notify {
-					_ = s.sendWindowUpdate(consumed)
+					_ = s.reportReadCredit(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, ew
 			}
 			if nw != len(buf) {
 				if notify {
-					_ = s.sendWindowUpdate(consumed)
+					_ = s.reportReadCredit(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, io.ErrShortWrite
@@ -510,7 +510,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 			// Report consumed bytes so the peer can advance its send window.
 			if notify {
-				if err := s.sendWindowUpdate(consumed); err != nil {
+				if err := s.reportReadCredit(consumed); err != nil {
 					s.tryHalfCloseCleanup()
 					return n, err
 				}
@@ -529,6 +529,20 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 			return n, ew
 		}
 	}
+}
+
+func (s *stream) reportReadCredit(consumed uint32) error {
+	if !s.sess.config.AsyncWindowUpdates {
+		return s.sendWindowUpdate(consumed)
+	}
+	if !s.sess.tryQueueWindowUpdate(s, consumed) {
+		// If the bounded queue is full, waitReadV2 retries with the
+		// latest cumulative credit before waiting for more peer data.
+		if !s.windowUpdatePending.Swap(true) {
+			s.wakeupReader()
+		}
+	}
+	return nil
 }
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
