@@ -787,6 +787,11 @@ func (s *stream) Close() error {
 	})
 	s.waitDataAdmission()
 
+	// This side can no longer consume buffered data. Return the shared
+	// receive credit now so sibling streams can progress even if FIN waits
+	// on a stalled carrier write.
+	s.sess.streamClosed(s.id)
+
 	// Send FIN after prior data frames so the peer observes them in order.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
 
@@ -794,7 +799,6 @@ func (s *stream) Close() error {
 	defer timer.Stop()
 
 	_, err := writeFrameInternal(s.sess, f, timer.C, CLSDATA) // Order FIN with the stream's data frames.
-	s.sess.streamClosed(s.id)
 	return err
 }
 
