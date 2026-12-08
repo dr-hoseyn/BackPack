@@ -25,6 +25,15 @@ func (p *controlledPath) transferred() map[net.Conn]int64 {
 }
 
 func TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic(t *testing.T) {
+	testWSSMuxRepeatedCarrierRecovery(t, 1)
+}
+
+func TestWSSMuxReplacesFailedDataCarriersRepeatedly(t *testing.T) {
+	testWSSMuxRepeatedCarrierRecovery(t, 5)
+}
+
+func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
+	t.Helper()
 	backend := startEchoBackend(t)
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "wssmux-data-carrier-recovery-test-token"
@@ -104,42 +113,56 @@ func TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before := path.transferred()
-	path.mu.Lock()
-	flow := path.active[victimCarrier]
-	path.mu.Unlock()
-	if flow == nil {
-		t.Fatal("the selected carrier ended before fault injection")
-	}
-	cutAt := time.Now()
-	flow.stop()
-	waitWSSMuxRecoveryCondition(t, 5*time.Second, "replacement WSSMux carrier", func() bool {
-		active := path.transferred()
-		if _, exists := active[victimCarrier]; exists || len(active) != poolSize+1 {
-			return false
+	collector := &metrics.Collector{}
+	for cut := range cuts {
+		before := path.transferred()
+		path.mu.Lock()
+		flow := path.active[victimCarrier]
+		path.mu.Unlock()
+		if flow == nil {
+			t.Fatalf("cut %d: selected carrier ended before fault injection", cut+1)
 		}
-		for conn := range active {
-			if _, existed := before[conn]; !existed {
-				return true
+		cutAt := time.Now()
+		flow.stop()
+
+		var replacement net.Conn
+		waitWSSMuxRecoveryCondition(t, 5*time.Second, "replacement WSSMux carrier", func() bool {
+			active := path.transferred()
+			if _, exists := active[victimCarrier]; exists || len(active) != poolSize+1 {
+				return false
+			}
+			admission := collector.Snapshot().WSMuxAdmission
+			if admission == nil || admission.Carriers != poolSize {
+				return false
+			}
+			for conn := range active {
+				if _, existed := before[conn]; !existed {
+					replacement = conn
+					return true
+				}
+			}
+			return false
+		})
+		t.Logf("data carrier %d replaced after %s", cut+1, time.Since(cutAt).Round(time.Millisecond))
+		after := path.transferred()
+		for conn := range before {
+			if _, ok := after[conn]; !ok && conn != victimCarrier {
+				t.Fatalf("cut %d: a sibling carrier or the independent control connection was replaced", cut+1)
 			}
 		}
-		return false
-	})
-	t.Logf("data carrier replaced after %s", time.Since(cutAt).Round(time.Millisecond))
-	after := path.transferred()
-	for conn := range before {
-		if _, ok := after[conn]; !ok && conn != victimCarrier {
-			t.Fatal("a sibling data carrier or the independent control connection was replaced")
-		}
-	}
 
-	if err := wssmuxRecoveryEcho(victim, payload); err == nil {
-		t.Fatal("the user on the cut carrier unexpectedly survived")
-	}
-	for range 12 {
-		if err := tun.roundTrip(payload[:128]); err != nil {
-			t.Fatalf("fresh user failed after data carrier recovery: %v", err)
+		if cut == 0 {
+			if err := wssmuxRecoveryEcho(victim, payload); err == nil {
+				t.Fatal("the user on the cut carrier unexpectedly survived")
+			}
+			_ = victim.Close()
 		}
+		for range 12 {
+			if err := tun.roundTrip(payload[:128]); err != nil {
+				t.Fatalf("cut %d: fresh user failed after data carrier recovery: %v", cut+1, err)
+			}
+		}
+		victimCarrier = replacement
 	}
 	stopBulk()
 	if err := <-bulkDone; err != nil {

@@ -39,7 +39,7 @@ jobs:
           fi
           sudo modprobe ifb
           sudo env BP_WSSMUX_RECOVERY_NETEM=1 GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
-            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$" -test.v -test.timeout 1m'
+            unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplaces(OneFailedDataCarrierDuringTraffic|FailedDataCarriersRepeatedly)$" -test.v -test.timeout 1m'
       - name: Bound control messages and recover silent peers
         run: >-
           go test -race ./internal/controlwire ./internal/server/transport ./internal/utils/network
