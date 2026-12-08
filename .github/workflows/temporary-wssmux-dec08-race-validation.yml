@@ -1,0 +1,56 @@
+name: Temporary WSSMux full race validation
+on:
+  push:
+    branches:
+      - codex/wssmux-dec08-full-race-validation
+
+permissions:
+  contents: read
+
+jobs:
+  smux:
+    name: Full smux race suite (${{ matrix.revision.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - name: rollover-281
+            ref: b329c7ecd6c5f16c6f647ec4b21cb080ed83091e
+          - name: wakeup-283
+            ref: c373b8aafcc0f8f938e1bd736a632e73efd8074f
+          - name: payload-293
+            ref: e01db38d141b7bf0e1a8d8fef1427fa3080fd90e
+          - name: combined
+            ref: eeca11f9d90a185fbc8f9f8ffe34809d461c21dc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run the entire smux suite, including both 8 GiB transfers
+        run: go test -race -v -count=1 -timeout 24m github.com/xtaci/smux
+      - name: Run network and relay race suites
+        if: always() && !cancelled()
+        run: go test -race -count=1 -timeout 5m ./internal/utils/network ./internal/utils/handlers
+
+  combined-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: eeca11f9d90a185fbc8f9f8ffe34809d461c21dc
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run combined transport race suites
+        run: go test -race -p=1 -count=1 -timeout 6m ./internal/client/transport ./internal/server/transport
+      - name: Test real WSSMux carrier replacement and traffic
+        if: always() && !cancelled()
+        run: go test -race -v -count=3 -timeout 4m ./internal/e2e -run '^TestWSSMux(ReplacesOneFailedDataCarrierDuringTraffic|SteersFreshTrafficAwayFromAnOpenBulkStream)$'
