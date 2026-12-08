@@ -395,7 +395,7 @@ func (c *Conn) write(frameType int, deadline time.Time, buf0, buf1 []byte) error
 
 	c.conn.SetWriteDeadline(deadline)
 	if len(buf1) == 0 {
-		_, err = c.conn.Write(buf0)
+		err = writeCarrier(c.conn, buf0)
 	} else {
 		err = c.writeBufs(buf0, buf1)
 	}
@@ -408,10 +408,34 @@ func (c *Conn) write(frameType int, deadline time.Time, buf0, buf1 []byte) error
 	return nil
 }
 
-func (c *Conn) writeBufs(bufs ...[]byte) error {
-	b := net.Buffers(bufs)
-	_, err := b.WriteTo(c.conn)
+func writeCarrier(conn net.Conn, buf []byte) error {
+	n, err := conn.Write(buf)
+	if err == nil && n != len(buf) {
+		return io.ErrShortWrite
+	}
 	return err
+}
+
+func (c *Conn) writeBufs(first, second []byte) error {
+	switch c.conn.(type) {
+	case *net.TCPConn, *net.UnixConn:
+		// Keep writev for sockets that support it. Compute the size before
+		// net.Buffers mutates the vector.
+		want := int64(len(first)) + int64(len(second))
+		buffers := net.Buffers{first, second}
+		n, err := buffers.WriteTo(c.conn)
+		if err == nil && n != want {
+			return io.ErrShortWrite
+		}
+		return err
+	default:
+		// TLS and other wrappers write the chunks separately. Stop before
+		// appending later data if the header or first part was truncated.
+		if err := writeCarrier(c.conn, first); err != nil {
+			return err
+		}
+		return writeCarrier(c.conn, second)
+	}
 }
 
 // WriteControl writes a control message with the given deadline. The allowed
@@ -467,7 +491,7 @@ func (c *Conn) WriteControl(messageType int, data []byte, deadline time.Time) er
 	}
 
 	c.conn.SetWriteDeadline(deadline)
-	_, err = c.conn.Write(buf)
+	err = writeCarrier(c.conn, buf)
 	if err != nil {
 		return c.writeFatal(err)
 	}
