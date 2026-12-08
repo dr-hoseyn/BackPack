@@ -9,7 +9,10 @@ package websocket
 import (
 	"fmt"
 	"testing"
+	"unsafe"
 )
+
+const nativeWordSize = int(unsafe.Sizeof(uintptr(0)))
 
 func maskBytesByByte(key [4]byte, pos int, b []byte) int {
 	for i := range b {
@@ -31,11 +34,14 @@ func notzero(b []byte) int {
 func TestMaskBytes(t *testing.T) {
 	key := [4]byte{1, 2, 3, 4}
 	for size := 1; size <= 1024; size++ {
-		for align := 0; align < wordSize; align++ {
+		for align := 0; align < 8; align++ {
 			for pos := 0; pos < 4; pos++ {
 				b := make([]byte, size+align)[align:]
-				maskBytes(key, pos, b)
-				maskBytesByByte(key, pos, b)
+				got := maskBytes(key, pos, b)
+				want := maskBytesByByte(key, pos, b)
+				if got != want {
+					t.Fatalf("size:%d, align:%d, pos:%d, next position %d, want %d", size, align, pos, got, want)
+				}
 				if i := notzero(b); i >= 0 {
 					t.Errorf("size:%d, align:%d, pos:%d, offset:%d", size, align, pos, i)
 				}
@@ -47,7 +53,7 @@ func TestMaskBytes(t *testing.T) {
 func BenchmarkMaskBytes(b *testing.B) {
 	for _, size := range []int{2, 4, 8, 16, 32, 512, 1024} {
 		b.Run(fmt.Sprintf("size-%d", size), func(b *testing.B) {
-			for _, align := range []int{wordSize / 2} {
+			for _, align := range []int{nativeWordSize / 2} {
 				b.Run(fmt.Sprintf("align-%d", align), func(b *testing.B) {
 					for _, fn := range []struct {
 						name string
