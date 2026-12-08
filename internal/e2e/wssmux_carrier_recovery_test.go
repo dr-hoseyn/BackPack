@@ -103,6 +103,7 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	firstVictimCarrier := victimCarrier
 	type quietUser struct {
 		conn, carrier net.Conn
+		idleSince     time.Time
 	}
 	var quiet []quietUser
 	if cuts != 1 {
@@ -114,7 +115,8 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = user.Close() })
-			quiet = append(quiet, quietUser{user, wssmuxEchoCarrier(t, path, user, payload[:8<<10])})
+			carrier := wssmuxEchoCarrier(t, path, user, payload[:8<<10])
+			quiet = append(quiet, quietUser{conn: user, carrier: carrier, idleSince: time.Now()})
 		}
 	}
 
@@ -214,7 +216,27 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 			displaced++
 			continue
 		}
-		if err := wssmuxRecoveryEcho(user.conn, payload); err != nil {
+		idle := time.Since(user.idleSince)
+		onReplyError := func(reply []byte, n int, err error) {
+			path.sampleQuietRecovery(t, user.conn, user.carrier)
+			var timeout net.Error
+			if !errors.As(err, &timeout) || !timeout.Timeout() {
+				return
+			}
+			// Keep the original result. Observe an already outstanding reply
+			// to distinguish late delivery from a persistent stall.
+			start := time.Now()
+			if err := user.conn.SetReadDeadline(start.Add(8 * time.Second)); err != nil {
+				t.Logf("quiet reply observation could not extend the read deadline: %v", err)
+				return
+			}
+			m, err := io.ReadFull(user.conn, reply[n:])
+			t.Logf("quiet reply after the original timeout: idle=%s extra=%s bytes=%d/%d exact=%t err=%v",
+				idle.Round(time.Millisecond), time.Since(start).Round(time.Millisecond), n+m, len(reply),
+				n+m == len(reply) && bytes.Equal(reply, payload), err)
+			path.sampleQuietRecovery(t, user.conn, user.carrier)
+		}
+		if err := wssmuxEchoObserved(user.conn, payload, wssmuxEchoTimeout, onReplyError); err != nil {
 			carriers := path.transferred()
 			_, live := carriers[user.carrier]
 			t.Fatalf("quiet user %d/%d after %d cuts, verified=%d closed=%d carrier=%s live=%t carriers=%d tcp=%+v: %v",
@@ -230,6 +252,25 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 			t.Fatal("no quiet users covered a surviving data carrier")
 		}
 		t.Logf("quiet users after %d cuts: %d verified survivors, %d closed on the cut carrier", cuts, survived, displaced)
+	}
+}
+
+func (p *controlledPath) sampleQuietRecovery(t *testing.T, user, carrier net.Conn) {
+	t.Helper()
+	p.mu.Lock()
+	flow := p.active[carrier]
+	var upstream net.Conn
+	var written int64
+	if flow != nil {
+		upstream = flow.upstream
+		written = flow.bytes.Load()
+	}
+	p.mu.Unlock()
+	t.Logf("quiet timeout sockets: user=%+v carrier client-side=%+v proxy written=%d",
+		network.SampleMuxTCP(user), network.SampleMuxTCP(carrier), written)
+	if upstream != nil {
+		t.Logf("quiet timeout carrier server-side: %s to %s TCP %+v",
+			upstream.LocalAddr(), upstream.RemoteAddr(), network.SampleMuxTCP(upstream))
 	}
 }
 
@@ -459,6 +500,10 @@ func wssmuxRecoveryEcho(conn net.Conn, payload []byte) error {
 }
 
 func wssmuxEchoWithin(conn net.Conn, payload []byte, timeout time.Duration) error {
+	return wssmuxEchoObserved(conn, payload, timeout, nil)
+}
+
+func wssmuxEchoObserved(conn net.Conn, payload []byte, timeout time.Duration, onReplyError func([]byte, int, error)) error {
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
@@ -467,6 +512,9 @@ func wssmuxEchoWithin(conn net.Conn, payload []byte, timeout time.Duration) erro
 	}
 	reply := make([]byte, len(payload))
 	if n, err := io.ReadFull(conn, reply); err != nil {
+		if onReplyError != nil {
+			onReplyError(reply, n, err)
+		}
 		return fmt.Errorf("read %d of %d reply bytes: %w", n, len(payload), err)
 	}
 	if !bytes.Equal(payload, reply) {

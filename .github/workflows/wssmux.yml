@@ -14,13 +14,17 @@ on:
         default: false
         type: boolean
       large_recovery:
-        description: Verify 1,000 quiet users under delay and loss with and without carrier cuts
+        description: Verify 1,000 quiet users under delay and loss after five carrier cuts
         default: false
         type: boolean
       large_recovery_seed:
         description: Packet-loss seed for the 1,000-user runs
         default: '42'
         type: string
+      large_recovery_control:
+        description: Also run the comparison without carrier cuts
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -59,7 +63,7 @@ jobs:
           sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
             unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxReplacesFailedDataCarriersRepeatedly$" -test.v -test.timeout 12m'
       - name: Verify the 1,000-user control without carrier cuts
-        if: ${{ !cancelled() && inputs.large_recovery && steps.recovery.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.large_recovery && inputs.large_recovery_control && steps.recovery.outcome == 'success' }}
         env:
           RECOVERY_SEED: ${{ inputs.large_recovery_seed }}
         run: |
