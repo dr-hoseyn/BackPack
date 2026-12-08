@@ -88,6 +88,12 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 	defer stop()
 	total := time.Duration(seconds) * time.Second
 	started := time.Now()
+	logChurnInterval := func(final bool) {
+		window := latencies.take()
+		if !final || window.count != 0 {
+			t.Logf("SCALE_CHURN_INTERVAL elapsed_s=%.3f verified=%d p50_us=%d p95_us=%d p99_us=%d over_20s=%d final=%t", time.Since(started).Seconds(), window.count, window.p50, window.p95, window.p99, window.overflow, final)
+		}
+	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	deadline := time.NewTimer(total)
@@ -105,8 +111,7 @@ sampling:
 			var mem runtime.MemStats
 			runtime.ReadMemStats(&mem)
 			t.Logf("SCALE_SAMPLE elapsed_s=%.0f completed=%d goroutines=%d fd=%d heap_bytes=%d total_alloc_bytes=%d gc=%d", time.Since(started).Seconds(), completed.Load(), s.goroutines, s.openFiles, mem.HeapAlloc, mem.TotalAlloc-initial.TotalAlloc, mem.NumGC-initial.NumGC)
-			window := latencies.take()
-			t.Logf("SCALE_CHURN_INTERVAL elapsed_s=%.0f verified=%d p50_us=%d p95_us=%d p99_us=%d over_20s=%d", time.Since(started).Seconds(), window.count, window.p50, window.p95, window.p99, window.overflow)
+			logChurnInterval(false)
 			if time.Since(started) >= total/4 {
 				samples = append(samples, s)
 			}
@@ -121,7 +126,9 @@ sampling:
 	if completed.Load() == 0 || len(samples) < 6 {
 		t.Fatal("insufficient traffic or samples")
 	}
-	latencies.take()
+	// Requests that finish after the last tick still need an interval of
+	// their own, since a late stall can disappear in the overall percentile.
+	logChurnInterval(true)
 	latency := latencies.total.stats()
 	if latency.count != uint64(completed.Load()) {
 		t.Fatalf("measured %d round trips, want %d verified transfers", latency.count, completed.Load())

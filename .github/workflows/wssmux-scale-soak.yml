@@ -12,6 +12,8 @@ on:
       - 'internal/client/transport/*pool*.go'
       - 'internal/utils/network/ws*.go'
       - 'internal/utils/handlers/*relay*.go'
+      - 'third_party/smux/*.go'
+      - 'third_party/websocket/*.go'
       - 'config/**'
       - 'cmd/defaults.go'
   workflow_dispatch:
