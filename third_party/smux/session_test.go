@@ -882,6 +882,31 @@ func TestRandomFrame(t *testing.T) {
 	}
 }
 
+func TestStreamFrameTimerCanExpireBetweenSuccessfulWrites(t *testing.T) {
+	session := &Session{shaper: make(chan writeRequest), die: make(chan struct{})}
+	defer close(session.die)
+	frame := newFrame(2, cmdSYN, 1)
+
+	writeSuccessfully := func() {
+		t.Helper()
+		go func() {
+			select {
+			case req := <-session.shaper:
+				req.result <- writeResult{}
+			case <-session.die:
+			}
+		}()
+		if _, err := session.writeFrameWithTimeout(frame, time.Second, CLSCTRL); err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	}
+	writeSuccessfully()
+	if _, err := session.writeFrameWithTimeout(frame, time.Millisecond, CLSCTRL); err != ErrTimeout {
+		t.Fatalf("write without a receiver = %v, want timeout", err)
+	}
+	writeSuccessfully()
+}
+
 func TestWriteFrameInternal(t *testing.T) {
 	addr, stop, cli, err := setupServer(t)
 	if err != nil {
