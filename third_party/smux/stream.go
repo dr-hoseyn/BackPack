@@ -59,6 +59,7 @@ type stream struct {
 	forcedClose atomic.Uint32 // Set when Close or Session.Close aborts the stream.
 
 	v2WriteLock sync.Mutex // Serializes v2 window reservations between writers.
+	dataWriteMu sync.Mutex // Orders data admission before the local FIN.
 
 	// to handle FIN event(i.e. EOF from remote)
 	chFinEvent   chan struct{}
@@ -610,8 +611,7 @@ func (s *stream) writeV1(b []byte) (n int, err error) {
 		size := min(len(b), s.frameSize)
 
 		frame.data = b[:size]
-		s.numWritten.Add(uint32(size))
-		n, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
+		n, err := s.writeDataFrame(frame)
 		sent += n
 		if err != nil {
 			return sent, err
@@ -670,8 +670,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 				size := min(len(bts), s.frameSize)
 				frame.data = bts[:size]
 
-				s.numWritten.Add(uint32(size))
-				nw, err := writeFrameInternal(s.sess, frame, s.writeDeadline.Done(), CLSDATA)
+				nw, err := s.writeDataFrame(frame)
 				sent += nw
 				if err != nil {
 					return sent, err
@@ -704,6 +703,38 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	}
 }
 
+// writeDataFrame serializes admission with FIN. Release the lock before
+// waiting on the carrier so a close can queue behind a write in progress.
+func (s *stream) writeDataFrame(frame Frame) (int, error) {
+	s.dataWriteMu.Lock()
+	if err := s.checkWriteClosed(); err != nil {
+		s.dataWriteMu.Unlock()
+		return 0, err
+	}
+
+	deadline := s.writeDeadline.Done()
+	size := uint32(len(frame.data))
+	s.numWritten.Add(size)
+	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, s.chWriteClosed)
+	if err != nil {
+		// The peer can only acknowledge an admitted frame.
+		s.numWritten.Add(0 - size)
+	}
+	s.dataWriteMu.Unlock()
+
+	if err != nil {
+		return 0, err
+	}
+	return waitWriteFrame(s.sess, result, deadline)
+}
+
+// waitDataAdmission runs after chWriteClosed is closed. New data admissions
+// see the close, and a writer blocked on a full shaper wakes on that channel.
+func (s *stream) waitDataAdmission() {
+	s.dataWriteMu.Lock()
+	s.dataWriteMu.Unlock()
+}
+
 // CloseWrite implements half-close by closing the write side of the stream.
 // After CloseWrite, the stream can still receive data from the peer,
 // but any further writes will return io.ErrClosedPipe.
@@ -718,6 +749,7 @@ func (s *stream) CloseWrite() error {
 	if !once {
 		return io.ErrClosedPipe
 	}
+	s.waitDataAdmission()
 
 	// Notify the peer that no more data will be written on this stream.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
@@ -753,6 +785,7 @@ func (s *stream) Close() error {
 	s.writeClosedOnce.Do(func() {
 		close(s.chWriteClosed)
 	})
+	s.waitDataAdmission()
 
 	// Send FIN after prior data frames so the peer observes them in order.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
