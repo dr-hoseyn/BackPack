@@ -122,10 +122,52 @@ func (p *binaryBuffersPool) Put(buffer interface{}) {
 type partialBinaryWrite struct {
 	err   error
 	calls int
+	skip  int
+}
+
+func TestCarrierShortWriteWithNoErrorIsFatal(t *testing.T) {
+	tests := []struct {
+		name   string
+		server bool
+		skip   int
+		write  func(*Conn) error
+	}{
+		{"client data", false, 0, func(c *Conn) error {
+			_, err := c.WriteUncompressedBinaryBuffers(nil, [][]byte{make([]byte, 12)})
+			return err
+		}},
+		{"server vectored prefix", true, 0, func(c *Conn) error {
+			return c.WriteMessage(BinaryMessage, make([]byte, 40))
+		}},
+		{"server vectored tail", true, 1, func(c *Conn) error {
+			return c.WriteMessage(BinaryMessage, make([]byte, 40))
+		}},
+		{"control", true, 0, func(c *Conn) error {
+			return c.WriteControl(PingMessage, []byte{1, 2, 3}, time.Now().Add(time.Second))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sink := &partialBinaryWrite{skip: tt.skip}
+			c := newConn(fakeNetConn{Writer: sink}, tt.server, 256, 16, &sync.Pool{}, nil, nil)
+			if err := tt.write(c); !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("short write returned %v, want io.ErrShortWrite", err)
+			}
+			if err := c.WriteMessage(BinaryMessage, []byte{4}); !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("write after truncated frame returned %v, want io.ErrShortWrite", err)
+			}
+			if want := tt.skip + 1; sink.calls != want {
+				t.Fatalf("carrier received %d total calls after truncation, want %d", sink.calls, want)
+			}
+		})
+	}
 }
 
 func (w *partialBinaryWrite) Write(frame []byte) (int, error) {
 	w.calls++
+	if w.calls <= w.skip {
+		return len(frame), nil
+	}
 	return len(frame) / 2, w.err
 }
 
