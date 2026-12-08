@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 // Opt-in: this is intentionally separate from the short TCP soak and the
@@ -34,6 +36,8 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 	}
 	count := setting("BP_WSSMUX_SOAK_USERS", 1000, 1, 25000)
 	seconds := setting("BP_WSSMUX_SOAK_SECONDS", 600, 60, 7200)
+	churnTickMS := setting("BP_WSSMUX_SOAK_CHURN_TICK_MS", 10, 10, 1000)
+	const churnWorkers = 8
 	backend := startEchoBackend(t)
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "wssmux-scale-soak-test-token-0123456789"
@@ -53,20 +57,42 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 		t.Fatal(err)
 	}
 	connections := resourceIdleConnections(t, tun, count)
+	resourceField, resourceLabel := "fd", "WSSMux descriptors"
+	var windowsProcess *process.Process
+	if runtime.GOOS == "windows" {
+		self, err := process.NewProcess(int32(os.Getpid()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		windowsProcess = self
+		resourceField, resourceLabel = "handles", "WSSMux process handles"
+	}
+	takeScaleSample := func() sample {
+		if windowsProcess == nil {
+			return takeSample()
+		}
+		handles, err := windowsProcess.NumFDs()
+		if err != nil {
+			t.Fatalf("count Windows process handles: %v", err)
+		}
+		return sample{goroutines: runtime.NumGoroutine(), openFiles: int(handles)}
+	}
 	var latencies wssMuxSoakLatencies
 	runtime.GC()
 	var initial runtime.MemStats
 	runtime.ReadMemStats(&initial)
-	t.Logf("SCALE_READY users=%d goroutines=%d fd=%d heap_bytes=%d", count, runtime.NumGoroutine(), countOpenFiles(), initial.HeapAlloc)
+	ready := takeScaleSample()
+	t.Logf("SCALE_READY users=%d goroutines=%d %s=%d heap_bytes=%d", count, ready.goroutines, resourceField, ready.openFiles, initial.HeapAlloc)
+	t.Logf("SCALE_PROFILE churn_workers=%d churn_tick_ms=%d", churnWorkers, churnTickMS)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var workers sync.WaitGroup
 	var completed atomic.Int64
-	errors := make(chan error, 8)
+	errors := make(chan error, churnWorkers)
 	payload := randomPayload(t, 4096)
-	for range 8 {
+	for range churnWorkers {
 		workers.Go(func() {
-			tick := time.NewTicker(10 * time.Millisecond)
+			tick := time.NewTicker(time.Duration(churnTickMS) * time.Millisecond)
 			defer tick.Stop()
 			for {
 				select {
@@ -107,10 +133,10 @@ sampling:
 		case <-deadline.C:
 			break sampling
 		case <-tick.C:
-			s := takeSample()
+			s := takeScaleSample()
 			var mem runtime.MemStats
 			runtime.ReadMemStats(&mem)
-			t.Logf("SCALE_SAMPLE elapsed_s=%.0f completed=%d goroutines=%d fd=%d heap_bytes=%d total_alloc_bytes=%d gc=%d", time.Since(started).Seconds(), completed.Load(), s.goroutines, s.openFiles, mem.HeapAlloc, mem.TotalAlloc-initial.TotalAlloc, mem.NumGC-initial.NumGC)
+			t.Logf("SCALE_SAMPLE elapsed_s=%.0f completed=%d goroutines=%d %s=%d heap_bytes=%d total_alloc_bytes=%d gc=%d", time.Since(started).Seconds(), completed.Load(), s.goroutines, resourceField, s.openFiles, mem.HeapAlloc, mem.TotalAlloc-initial.TotalAlloc, mem.NumGC-initial.NumGC)
 			logChurnInterval(false)
 			if time.Since(started) >= total/4 {
 				samples = append(samples, s)
@@ -138,7 +164,7 @@ sampling:
 	early, late := samples[:third], samples[len(samples)-third:]
 	checkNoSustainedRise(t, "WSSMux goroutines", meanInt(early, func(s sample) int { return s.goroutines }), meanInt(late, func(s sample) int { return s.goroutines }), 1.30)
 	if early[0].openFiles > 0 {
-		checkNoSustainedRise(t, "WSSMux descriptors", meanInt(early, func(s sample) int { return s.openFiles }), meanInt(late, func(s sample) int { return s.openFiles }), 1.30)
+		checkNoSustainedRise(t, resourceLabel, meanInt(early, func(s sample) int { return s.openFiles }), meanInt(late, func(s sample) int { return s.openFiles }), 1.30)
 	}
 	// Verify every quiet stream, not just an arbitrary survivor.
 	for i, conn := range connections {
