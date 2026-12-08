@@ -525,12 +525,16 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
 func (s *stream) sendWindowUpdate(consumed uint32) error {
+	return s.writeWindowUpdate(consumed, nil)
+}
+
+func (s *stream) writeWindowUpdate(consumed uint32, stop <-chan struct{}) error {
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
 	frame.data = hdr[:]
-	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
+	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop) // Keep flow-control updates ahead of data frames.
 	if err == ErrTimeout {
 		s.windowUpdatePending.Store(true)
 		// A second reader may have started waiting before the timeout.
@@ -556,8 +560,14 @@ func (s *stream) waitReadV2() error {
 		s.bufferLock.Lock()
 		consumed := s.numRead
 		s.bufferLock.Unlock()
-		if err := s.sendWindowUpdate(consumed); err != nil {
-			return err
+		if err := s.writeWindowUpdate(consumed, s.chFinEvent); err != nil {
+			select {
+			case <-s.chFinEvent:
+				// The peer has finished sending and needs no more credit.
+				return s.waitRead()
+			default:
+				return err
+			}
 		}
 	}
 	return s.waitRead()
@@ -755,7 +765,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline)
+	return waitWriteFrame(s.sess, result, deadline, nil)
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions

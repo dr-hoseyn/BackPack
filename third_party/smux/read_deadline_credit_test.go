@@ -138,9 +138,18 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 		}
 	}
 
-	_ = in.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_ = out.SetWriteDeadline(time.Now().Add(400 * time.Millisecond))
 	release()
+	// Flush the backlog on stream 0 before testing credit recovery. The
+	// new caller's deadline should measure recovery after the carrier
+	// becomes writable, rather than how long these dummy frames take.
+	drainDeadline := time.NewTimer(4 * time.Second)
+	defer drainDeadline.Stop()
+	if _, err := writeFrameInternal(receiving, newFrame(2, cmdNOP, 0), drainDeadline.C, CLSCTRL); err != nil {
+		t.Fatal(err)
+	}
+	recoveryDeadline := time.Now().Add(4 * time.Second)
+	_ = in.SetReadDeadline(recoveryDeadline)
+	_ = out.SetWriteDeadline(recoveryDeadline)
 	tail := []byte{0x79}
 	readDone := make(chan error, 1)
 	go func() {
@@ -159,5 +168,56 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 	}
 	if err := <-readDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReadCreditRetryStopsAtPeerFIN(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		shaperSpace int
+	}{
+		{name: "before admission"},
+		{name: "after admission", shaperSpace: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Version = 2
+			sess := &Session{config: cfg, die: make(chan struct{}), shaper: make(chan writeRequest, test.shaperSpace)}
+			defer close(sess.die)
+			in := newStream(3, cfg.MaxFrameSize, sess)
+			in.windowUpdatePending.Store(true)
+			done := make(chan error, 1)
+			go func() {
+				var buf [1]byte
+				_, err := in.Read(buf[:])
+				done <- err
+			}()
+			if test.shaperSpace != 0 {
+				select {
+				case <-sess.shaper:
+					// Keep the admitted frame from completing the write.
+				case <-time.After(time.Second):
+					t.Fatal("credit retry did not enter the shaper")
+				}
+			} else {
+				limit := time.Now().Add(time.Second)
+				for in.windowUpdatePending.Load() {
+					if time.Now().After(limit) {
+						t.Fatal("reader did not attempt the credit retry")
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+
+			in.fin()
+			select {
+			case err := <-done:
+				if err != io.EOF {
+					t.Fatalf("read returned %v, want EOF", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("read still blocked after peer FIN")
+			}
+		})
 	}
 }
