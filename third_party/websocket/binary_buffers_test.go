@@ -102,7 +102,7 @@ func TestWriteUncompressedBinaryBuffersWire(t *testing.T) {
 }
 
 type binaryBuffersPool struct {
-	buffer writePoolData
+	buffer *writePoolData
 	gets   int
 	puts   int
 }
@@ -110,13 +110,13 @@ type binaryBuffersPool struct {
 func (p *binaryBuffersPool) Get() interface{} {
 	p.gets++
 	buffer := p.buffer
-	p.buffer = writePoolData{}
+	p.buffer = nil
 	return buffer
 }
 
 func (p *binaryBuffersPool) Put(buffer interface{}) {
 	p.puts++
-	p.buffer = buffer.(writePoolData)
+	p.buffer = buffer.(*writePoolData)
 }
 
 type partialBinaryWrite struct {
@@ -185,15 +185,15 @@ func TestWriteUncompressedBinaryBuffersPartialFailure(t *testing.T) {
 	} {
 		for _, server := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/server=%t", tc.name, server), func(t *testing.T) {
-				buffer := make([]byte, 16+maxFrameHeaderSize)
-				pool := &binaryBuffersPool{buffer: writePoolData{buf: buffer}}
+				entry := &writePoolData{buf: make([]byte, 16+maxFrameHeaderSize)}
+				pool := &binaryBuffersPool{buffer: entry}
 				sink := &partialBinaryWrite{err: writeErr}
 				c := newConn(fakeNetConn{Writer: sink}, server, 256, 16, pool, nil, nil)
 				n, err := c.WriteUncompressedBinaryBuffers(tc.prefix, tc.parts)
 				if n != tc.want || !errors.Is(err, writeErr) {
 					t.Fatalf("got (%d, %v), want (%d, %v)", n, err, tc.want, writeErr)
 				}
-				if c.writer != nil || c.writeBuf != nil || pool.gets != 1 || pool.puts != 1 || &pool.buffer.buf[0] != &buffer[0] {
+				if c.writer != nil || c.writeBuf != nil || pool.gets != 1 || pool.puts != 1 || pool.buffer != entry {
 					t.Fatal("write failure did not return the same pool buffer exactly once")
 				}
 				n, err = c.WriteUncompressedBinaryBuffers(nil, tc.parts)

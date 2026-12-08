@@ -1,0 +1,151 @@
+package smux
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"testing"
+	"time"
+)
+
+type heldPayloadWire struct {
+	net.Conn
+	queued  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (w *heldPayloadWire) WriteBuffers(frame [][]byte) (int, error) {
+	if frame[0][1] == cmdPSH {
+		w.once.Do(func() {
+			close(w.queued)
+			<-w.release
+		})
+	}
+	var written int
+	for _, part := range frame {
+		n, err := w.Conn.Write(part)
+		written += n
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+func TestQueuedWritePayloadLimitPreservesControlAdmission(t *testing.T) {
+	sess := &Session{
+		shaper:            make(chan writeRequest, 2),
+		writePayloadReady: make(chan struct{}, 1),
+	}
+	sess.writePayloads.Store(maxWritePayloads - 1)
+	data := newFrame(2, cmdPSH, 1)
+	data.data = []byte("hello")
+	if _, err := queueWriteFrame[struct{}](sess, data, nil, CLSDATA, writeCancellation{}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.NewTimer(time.Millisecond)
+	defer deadline.Stop()
+	if _, err := queueWriteFrame(sess, data, deadline.C, CLSDATA, writeCancellation{}); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("second data frame = %v, want timeout while the only payload slot is in use", err)
+	}
+	control := newFrame(2, cmdNOP, 0)
+	if _, err := queueWriteFrame[struct{}](sess, control, nil, CLSCTRL, writeCancellation{}); err != nil {
+		t.Fatal(err)
+	}
+	sess.discardPendingWrites(io.ErrClosedPipe)
+	if slots := sess.writePayloads.Load(); slots != maxWritePayloads-1 {
+		t.Fatalf("discard left %d payload slots in use, want %d", slots, maxWritePayloads-1)
+	}
+}
+
+func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
+	for name, version := range map[string]int{"v1": 1, "v2": 2} {
+		t.Run(name, func(t *testing.T) {
+			a, b := net.Pipe()
+			t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+			wire := &heldPayloadWire{Conn: a, queued: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(wire.release) })
+			t.Cleanup(release)
+			cfg := DefaultConfig()
+			cfg.Version = version
+			cfg.KeepAliveDisabled = true
+			client, err := Client(wire, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, err := Server(b, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { release(); _ = client.Close(); _ = server.Close() })
+			sender, err := client.OpenStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			receiver, err := server.AcceptStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := []byte("first write must own its payload")
+			input := bytes.Clone(want)
+			result := make(chan writeResult, 1)
+			go func() {
+				n, err := sender.Write(input)
+				result <- writeResult{n: n, err: err}
+			}()
+			select {
+			case <-wire.queued:
+			case <-time.After(2 * time.Second):
+				t.Fatal("carrier did not enter the payload write")
+			}
+			if err := sender.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-result:
+				if got.n != len(want) || !errors.Is(got.err, ErrTimeout) {
+					t.Fatalf("write = (%d, %v), want (%d, timeout)", got.n, got.err, len(want))
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("write did not return after its deadline")
+			}
+			clear(input)
+			release()
+
+			_ = receiver.SetReadDeadline(time.Now().Add(2 * time.Second))
+			got := make([]byte, len(want))
+			if _, err := io.ReadFull(receiver, got); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("peer received %q after caller reused its buffer, want %q", got, want)
+			}
+
+			// A second write with its deadline already expired cannot take
+			// credit or add bytes to the carrier.
+			if n, err := sender.Write(input); n != 0 || !errors.Is(err, ErrTimeout) {
+				t.Fatalf("expired write = (%d, %v), want (0, timeout)", n, err)
+			}
+			if written := sender.numWritten.Load(); written != uint32(len(want)) {
+				t.Fatalf("reserved bytes = %d, want %d", written, len(want))
+			}
+
+			tail := []byte("only fresh bytes follow the first write")
+			_ = sender.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if n, err := sender.Write(tail); n != len(tail) || err != nil {
+				t.Fatalf("next write = (%d, %v), want (%d, nil)", n, err, len(tail))
+			}
+			if err := sender.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(receiver); !bytes.Equal(got, tail) || err != nil {
+				t.Fatalf("remaining bytes = (%q, %v), want (%q, nil)", got, err, tail)
+			}
+		})
+	}
+}

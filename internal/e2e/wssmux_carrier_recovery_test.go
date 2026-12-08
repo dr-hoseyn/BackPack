@@ -93,17 +93,23 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	}
 
 	firstVictimCarrier := victimCarrier
-	quiet := make(map[net.Conn]net.Conn)
+	type quietUser struct {
+		conn, carrier net.Conn
+		readyAt       time.Time
+	}
+	var quiet []quietUser
 	if cuts > 1 {
 		// Leave room for the original streams and new admissions during
 		// recovery. Attribute each quiet user before starting the bulk copy.
+		quiet = make([]quietUser, 0, quietUsers)
 		for range quietUsers {
 			user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = user.Close() })
-			quiet[user] = wssmuxEchoCarrier(t, path, user, payload[:8<<10])
+			carrier := wssmuxEchoCarrier(t, path, user, payload[:8<<10])
+			quiet = append(quiet, quietUser{conn: user, carrier: carrier, readyAt: time.Now()})
 		}
 	}
 
@@ -183,14 +189,17 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 		t.Fatalf("traffic on the healthy carrier failed: %v", err)
 	}
 	var survived, displaced int
-	for user, carrier := range quiet {
-		if carrier == firstVictimCarrier {
-			wssmuxWaitForClosedUser(t, user)
+	for i, user := range quiet {
+		if user.carrier == firstVictimCarrier {
+			wssmuxWaitForClosedUser(t, user.conn)
 			displaced++
 			continue
 		}
-		if err := wssmuxRecoveryEcho(user, payload); err != nil {
-			t.Fatalf("quiet user on a surviving carrier failed after %d cuts: %v", cuts, err)
+		idle := time.Since(user.readyAt).Round(time.Millisecond)
+		if err := wssmuxRecoveryEcho(user.conn, payload); err != nil {
+			_, carrierLive := path.transferred()[user.carrier]
+			t.Fatalf("quiet user %d/%d failed after %d cuts and %s idle (%d survivors verified, carrier %s live=%t): %v",
+				i+1, len(quiet), cuts, idle, survived, user.carrier.RemoteAddr(), carrierLive, err)
 		}
 		survived++
 	}
@@ -431,12 +440,12 @@ func wssmuxEchoWithin(conn net.Conn, payload []byte, timeout time.Duration) erro
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
-	if _, err := io.Copy(conn, bytes.NewReader(payload)); err != nil {
-		return err
+	if n, err := io.Copy(conn, bytes.NewReader(payload)); err != nil {
+		return fmt.Errorf("wrote %d/%d bytes: %w", n, len(payload), err)
 	}
 	reply := make([]byte, len(payload))
-	if _, err := io.ReadFull(conn, reply); err != nil {
-		return err
+	if n, err := io.ReadFull(conn, reply); err != nil {
+		return fmt.Errorf("read %d/%d bytes: %w", n, len(payload), err)
 	}
 	if !bytes.Equal(payload, reply) {
 		return fmt.Errorf("echo mismatch after transferring %d bytes", len(payload))

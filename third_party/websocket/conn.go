@@ -239,9 +239,8 @@ type BufferPool interface {
 	Put(interface{})
 }
 
-// writePoolData is the type added to the write buffer pool. This wrapper is
-// used to prevent applications from peeking at and depending on the values
-// added to the pool.
+// The write buffer pool keeps *writePoolData entries. Return the same entry
+// after each message so returning its slice header needs no new allocation.
 type writePoolData struct{ buf []byte }
 
 // The Conn type represents a WebSocket connection.
@@ -283,6 +282,7 @@ type Conn struct {
 	handleClose   func(int, string) error
 	readErrCount  int
 	messageReader *messageReader // the current low-level reader
+	payloadReader messageReader  // storage used only by NextMessage
 
 	readDecompress         bool // whether last read frame had RSV1 set
 	newDecompressionReader func(io.Reader) io.ReadCloser
@@ -527,12 +527,12 @@ func (c *Conn) beginMessage(mw *messageWriter, messageType int) error {
 	mw.pos = maxFrameHeaderSize
 
 	if c.writeBuf == nil {
-		wpd, ok := c.writePool.Get().(writePoolData)
-		if ok {
-			c.writeBuf = wpd.buf
-		} else {
-			c.writeBuf = make([]byte, c.writeBufSize)
+		entry, _ := c.writePool.Get().(*writePoolData)
+		if entry == nil {
+			entry = &writePoolData{buf: make([]byte, c.writeBufSize)}
 		}
+		mw.poolData = entry
+		c.writeBuf = entry.buf
 	}
 	return nil
 }
@@ -561,6 +561,7 @@ func (c *Conn) NextWriter(messageType int) (io.WriteCloser, error) {
 
 type messageWriter struct {
 	c         *Conn
+	poolData  *writePoolData
 	compress  bool // whether next call to flushFrame should set RSV1
 	pos       int  // end of data in writeBuf.
 	frameType int  // type of the current frame.
@@ -574,9 +575,10 @@ func (w *messageWriter) endMessage(err error) error {
 	c := w.c
 	w.err = err
 	c.writer = nil
-	if c.writePool != nil {
-		c.writePool.Put(writePoolData{buf: c.writeBuf})
+	if entry := w.poolData; entry != nil {
+		w.poolData = nil
 		c.writeBuf = nil
+		c.writePool.Put(entry)
 	}
 	return err
 }
@@ -1026,6 +1028,29 @@ func (c *Conn) handleProtocolError(message string) error {
 // permanent. Once this method returns a non-nil error, all subsequent calls to
 // this method return the same error.
 func (c *Conn) NextReader() (messageType int, r io.Reader, err error) {
+	return c.nextReader(nil)
+}
+
+// NextMessage returns the type of the next data message and discards any
+// unread data from the previous message, just like NextReader. Use
+// ReadMessagePayload to read the message without allocating a reader per
+// uncompressed message. Read errors are permanent.
+func (c *Conn) NextMessage() (messageType int, err error) {
+	messageType, _, err = c.nextReader(&c.payloadReader)
+	return messageType, err
+}
+
+// ReadMessagePayload reads from the current message opened by NextMessage or
+// NextReader. It returns io.EOF at the end of that message. The caller must
+// serialize NextMessage and ReadMessagePayload with all other read methods.
+func (c *Conn) ReadMessagePayload(p []byte) (int, error) {
+	if c.reader == nil {
+		return 0, io.EOF
+	}
+	return c.reader.Read(p)
+}
+
+func (c *Conn) nextReader(reuse *messageReader) (messageType int, r io.Reader, err error) {
 	// Close previous reader, only relevant for decompression.
 	if c.reader != nil {
 		c.reader.Close()
@@ -1043,7 +1068,11 @@ func (c *Conn) NextReader() (messageType int, r io.Reader, err error) {
 		}
 
 		if frameType == TextMessage || frameType == BinaryMessage {
-			c.messageReader = &messageReader{c}
+			if reuse == nil {
+				reuse = &messageReader{}
+			}
+			reuse.c = c
+			c.messageReader = reuse
 			c.reader = c.messageReader
 			if c.readDecompress {
 				c.reader = c.newDecompressionReader(c.reader)
