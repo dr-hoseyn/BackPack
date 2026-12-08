@@ -32,9 +32,20 @@ type RelayReadFrames struct {
 	HalfClose time.Duration
 	// MuxProgress reports frames sent inside a still-in-progress smux Write.
 	MuxProgress *network.MuxWriteProgress
+	// MuxCarrierDone marks WSSMux relays that report an interrupted reply
+	// as a TCP error when their physical session closes before stream EOF.
+	MuxCarrierDone <-chan struct{}
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
+	var sizes RelayReadFrames
+	if len(frames) != 0 {
+		sizes = frames[0]
+	}
+	if sizes.MuxCarrierDone != nil {
+		from = wrapMuxRelayTCP(from, sizes.MuxCarrierDone)
+		to = wrapMuxRelayTCP(to, sizes.MuxCarrierDone)
+	}
 	stop := context.AfterFunc(ctx, func() { closeRelayPair(from, to) })
 	defer stop()
 
@@ -53,10 +64,6 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	// two additional goroutines for the lifetime of every forwarded stream.
 	// Still join both copies, preserving directional EOF and quota lifetime.
 	done := make(chan struct{}, 2)
-	var sizes RelayReadFrames
-	if len(frames) != 0 {
-		sizes = frames[0]
-	}
 	// A half-close timeout only applies where both ends carry directional EOF,
 	// which is the same condition that selects the directional await below.
 	var guard *halfCloseGuard
@@ -382,6 +389,9 @@ func relayEndpoint(c net.Conn, forWriteBatch bool) net.Conn {
 // TCP, QUIC and smux carry directional EOF without changing the tunnel wire.
 // Other transports retain their existing full-close behavior.
 func halfCloser(c net.Conn) interface{ CloseWrite() error } {
+	if conn, ok := c.(*muxRelayTCP); ok {
+		return conn
+	}
 	switch conn := relayConn(c).(type) {
 	case *net.TCPConn:
 		return conn
