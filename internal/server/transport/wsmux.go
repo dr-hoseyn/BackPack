@@ -342,8 +342,18 @@ func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
 // and the forwarded ports stay up for the next client.
 func (s *WsMuxTransport) vacate(g *wsMuxGen) {
 	g.carrierRepairs = nil
-	s.controlChannel.Close()
-	s.controlChannel.Clear()
+	if s.config.Mode == config.WSSMUX {
+		// The seat already canceled this owner. Detach its socket before
+		// closing it so a slow close cannot hold up the replacement.
+		control := s.controlChannel.Get()
+		s.controlChannel.Clear()
+		if control != nil {
+			go control.Close()
+		}
+	} else {
+		s.controlChannel.Close()
+		s.controlChannel.Clear()
+	}
 	if s.config.Mode == config.WSSMUX && len(g.admissionSlots) == 0 &&
 		len(g.tunnelChannel) == 0 && atomic.LoadInt32(&s.sessionCounter) == 0 {
 		// The old control peer can have received a capacity request
@@ -683,7 +693,7 @@ func (s *WsMuxTransport) handleLoop(g *wsMuxGen) {
 }
 
 func (s *WsMuxTransport) startCarrier(g *wsMuxGen, session pooledMuxSession) {
-	if session.owner.Err() != nil || !s.countCarrier(g, session.drainPeer, 1) {
+	if session.owner.Err() != nil || !session.claimForRelay() || !s.countCarrier(g, session.drainPeer, 1) {
 		session.Close()
 		return
 	}
