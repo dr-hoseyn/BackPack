@@ -433,16 +433,18 @@ func (s *Session) streamClosed(sid uint32) {
 
 	if n := stream.recycleTokens(); n > 0 {
 		// Restore receive capacity held by unread data from this stream.
-		if atomic.AddInt32(&s.bucket, int32(n)) > 0 {
-			s.notifyBucket()
-		}
+		s.returnTokens(n)
 	}
 	delete(s.streams, sid)
 }
 
 // returnTokens returns receive-buffer capacity after a stream reads data.
 func (s *Session) returnTokens(n int) {
-	if atomic.AddInt32(&s.bucket, int32(n)) > 0 {
+	returned := int32(n)
+	available := atomic.AddInt32(&s.bucket, returned)
+	// Only recvLoop charges the bucket, and it waits only while the
+	// balance is non-positive. Wake it when capacity becomes available.
+	if available > 0 && available <= returned {
 		s.notifyBucket()
 	}
 }
@@ -816,7 +818,7 @@ func (s *Session) writeControlFrame(f Frame) (n int, err error) {
 
 // sendWriteRequest queues a frame before deadline, session shutdown, or a
 // connection write error.
-func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T) error {
+func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T, stop <-chan struct{}) error {
 	s.writeReqLock.RLock()
 	defer s.writeReqLock.RUnlock()
 
@@ -835,6 +837,8 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T) er
 		return nil
 	case <-s.die:
 		return io.ErrClosedPipe
+	case <-stop:
+		return io.ErrClosedPipe
 	case <-s.chSocketWriteError:
 		return s.socketWriteError
 	case <-deadline:
@@ -843,7 +847,7 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T) er
 }
 
 // queueWriteFrame returns the result channel once the frame is admitted.
-func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSID) (chan writeResult, error) {
+func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSID, stop <-chan struct{}) (chan writeResult, error) {
 	resultCh := resultChanPool.Get().(chan writeResult)
 	request := writeRequest{class: class, frame: f, seq: s.requestID.Add(1), result: resultCh}
 	if f.cmd == cmdPSH && len(f.data) > 0 {
@@ -853,7 +857,7 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 		copy(*request.payload, f.data)
 		request.frame.data = *request.payload
 	}
-	if err := sendWriteRequest(s, request, deadline); err != nil {
+	if err := sendWriteRequest(s, request, deadline, stop); err != nil {
 		request.releasePayload()
 		resultChanPool.Put(resultCh)
 		return nil, err
@@ -885,7 +889,7 @@ func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-cha
 
 // writeFrameInternal queues a protocol frame and waits for its result or deadline.
 func writeFrameInternal[T any](s *Session, f Frame, deadline <-chan T, class CLASSID) (int, error) {
-	resultCh, err := queueWriteFrame(s, f, deadline, class)
+	resultCh, err := queueWriteFrame(s, f, deadline, class, nil)
 	if err != nil {
 		return 0, err
 	}

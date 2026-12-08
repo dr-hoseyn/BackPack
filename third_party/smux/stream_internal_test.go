@@ -929,3 +929,68 @@ func TestWriteV2CounterWraparound(t *testing.T) {
 		}
 	}
 }
+
+func TestV2FullyConsumedWindowIsAcknowledgedAtRollover(t *testing.T) {
+	for _, readWith := range []string{"Read", "WriteTo"} {
+		t.Run(readWith, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Version = 2
+			cfg.MaxStreamBuffer = 4096
+			senderConn, receiverConn := net.Pipe()
+			t.Cleanup(func() { senderConn.Close(); receiverConn.Close() })
+			sender, err := Client(senderConn, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { sender.Close() })
+			receiver, err := Server(receiverConn, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { receiver.Close() })
+			out, err := sender.OpenStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := receiver.AcceptStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Start at an acknowledged position one full window before rollover.
+			start := ^uint32(0) - uint32(cfg.MaxStreamBuffer) + 1
+			out.numWritten.Store(start)
+			out.peerConsumed.Store(start)
+			out.peerWindow = uint32(cfg.MaxStreamBuffer)
+			in.numRead = start
+			deadline := time.Now().Add(time.Second)
+			out.SetWriteDeadline(deadline)
+			in.SetReadDeadline(deadline)
+
+			want := bytes.Repeat([]byte{0x5a}, cfg.MaxStreamBuffer+1)
+			written := make(chan error, 1)
+			go func() {
+				_, err := out.Write(want)
+				if err == nil {
+					err = out.CloseWrite()
+				}
+				written <- err
+			}()
+
+			var got []byte
+			if readWith == "Read" {
+				got = make([]byte, len(want))
+				var n int
+				n, err = io.ReadFull(in, got)
+				got = got[:n]
+			} else {
+				var dst bytes.Buffer
+				_, err = in.WriteTo(&dst)
+				got = dst.Bytes()
+			}
+			if writeErr := <-written; err != nil || writeErr != nil || !bytes.Equal(got, want) {
+				t.Fatalf("read %d/%d bytes through rollover, read error %v, write error %v", len(got), len(want), err, writeErr)
+			}
+		})
+	}
+}
