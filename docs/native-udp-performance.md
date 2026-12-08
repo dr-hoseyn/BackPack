@@ -134,5 +134,5 @@ deployment capacity still needs measurements on the actual two hosts and path.
 
 </div>
 
-*Last verified against Backpack v1.28.0 (2026-12-05)
+*Last verified against Backpack v1.28.1 (2026-12-08)
 Link-only measurements: 2026-10-18. Engine measurements: candidate d4b6fe1e, 2026-10-22.*

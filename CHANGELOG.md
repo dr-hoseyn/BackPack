@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.28.1 — 2026-12-08
+
+- Recover WSSMux data capacity sooner after interrupted upgrades or control
+  reconnections. Refill warm and interactive carriers as replacements become
+  ready, and preserve queued connections and pairing deadlines.
+- Keep WSSMux control frames moving when data reads are backpressured. Reduce
+  memory allocations in WebSocket and smux writes, and combine ready bulk relay
+  chunks to make fewer writes to local TCP sockets.
+- Limit memory held by forwarded UDP queues, return large buffers to the pool
+  sooner, and preserve the local source address of UDP replies. Keep UDP
+  forwarding available when the TCP listener cannot bind.
+- Check WSSMux fallback and route settings during preview and apply. Match route
+  overrides to normalized endpoints, honor configured TCP socket buffers, and
+  report the active carrier pool in Health.
+- Retry loading the configured private CA after temporary failures, recognize
+  replacements of the TLS certificate and key, and preserve reverse fallback
+  transports when applying setup links from the menu.
+- Scope automatically reserved Throughput preset ports to the current boot.
+
+<div dir="rtl">
+
+با قطع یا تعویض کانال کنترل WSSMux، ظرفیت مسیرهای داده زودتر بازیابی می‌شود
+و اتصال‌های منتظر در صف می‌مانند. پردازش پیام‌های کنترل هنگام فشار روی مسیر
+داده ادامه پیدا می‌کند و ارسال‌های WebSocket و smux تخصیص حافظهٔ کمتری دارند.
+
+صف UDP حافظهٔ محدودتری نگه می‌دارد و پاسخ‌ها با آدرس مبدأ محلی درست ارسال
+می‌شوند. اعتبارسنجی مسیرهای پشتیبان و تنظیمات WSSMux پیش از اعمال دقیق‌تر
+شده و گزارش سلامت، وضعیت مسیر فعال را نشان می‌دهد.
+
+</div>
+
 ## v1.28.0 — 2026-12-05
 
 - Replace failed WSSMux data carriers as soon as their session slots are free,

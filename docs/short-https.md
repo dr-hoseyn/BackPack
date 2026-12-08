@@ -2,7 +2,7 @@
 
 Requires BackPack v1.11.0 or later on both machines for managed mode.
 
-*Last verified against Backpack v1.28.0 (2026-12-05)*
+*Last verified against Backpack v1.28.1 (2026-12-08)*
 
 `backpack short-https` is an **experimental, standalone TCP port relay** for
 paths that allow short HTTPS exchanges but stop established connections after

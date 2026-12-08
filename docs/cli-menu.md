@@ -523,7 +523,7 @@ FEC؛ و zero-copy (فقط روی tcp ساده).
 
 ---
 
-*Last verified against Backpack v1.28.0 (2026-12-05)*
+*Last verified against Backpack v1.28.1 (2026-12-08)*
 
 
 Connection Test also provides [saved history and repeated-run comparison](connection-test-history.md)

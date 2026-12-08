@@ -1,5 +1,9 @@
 # dr-hoseyn fork
 
+**v1.28.1** restores WSSMux data capacity sooner after interruptions, uses
+fewer memory allocations for writes, and improves forwarded UDP and fallback
+validation. [Release notes](CHANGELOG.md#v1281--2026-12-08).
+
 **v1.28.0** improves WSSMux recovery after carrier loss, keeps interactive
 traffic on responsive carriers, and adds an optional idle timeout for
 half-closed WS Mux and WSSMux relays.
