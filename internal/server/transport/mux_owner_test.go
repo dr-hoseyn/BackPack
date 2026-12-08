@@ -105,6 +105,42 @@ func TestQueuedMuxSessionClosesWhenItsOwnerEnds(t *testing.T) {
 	}
 }
 
+func TestQueuedWSMuxOwnerCancellationRunsDiscardOnce(t *testing.T) {
+	owner, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	session, err := smux.Client(conn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	discard := make(chan struct{}, 2)
+	queue := make(chan pooledMuxSession, 1)
+	if !tryEnqueueMuxEntry(queue, pooledMuxSession{
+		Session: session,
+		owner:   owner,
+		onDiscard: func() {
+			discard <- struct{}{}
+		},
+	}) {
+		t.Fatal("carrier was rejected while owner was active")
+	}
+	cancel()
+	select {
+	case <-discard:
+	case <-time.After(time.Second):
+		t.Fatal("canceled queued carrier did not run its discard hook")
+	}
+	(<-queue).Close()
+	select {
+	case <-discard:
+		t.Fatal("draining the canceled entry repeated its discard hook")
+	default:
+	}
+}
+
 func TestQueuedMuxSessionRetiresAfterProtocolError(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer peer.Close()
@@ -128,5 +164,45 @@ func TestQueuedMuxSessionRetiresAfterProtocolError(t *testing.T) {
 	case <-session.CloseChan():
 	case <-time.After(time.Second):
 		t.Fatal("the protocol error left an unusable session in the pool")
+	}
+}
+
+func TestClaimedWSMuxOwnerCancellationLeavesRepairToRelay(t *testing.T) {
+	owner, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	session, err := smux.Client(conn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	discard := make(chan struct{}, 2)
+	queue := make(chan pooledMuxSession, 1)
+	if !tryEnqueueMuxEntry(queue, pooledMuxSession{
+		Session: session,
+		owner:   owner,
+		onDiscard: func() {
+			discard <- struct{}{}
+		},
+	}) {
+		t.Fatal("carrier was rejected while owner was active")
+	}
+	entry := <-queue
+	if !entry.claimForRelay() {
+		t.Fatal("live queued carrier could not transfer to relay")
+	}
+	cancel()
+	select {
+	case <-session.CloseChan():
+	case <-time.After(time.Second):
+		t.Fatal("claimed carrier was not closed on owner cancellation")
+	}
+	entry.Close()
+	select {
+	case <-discard:
+		t.Fatal("owner cancellation ran the queued discard hook on a claimed carrier")
+	default:
 	}
 }
