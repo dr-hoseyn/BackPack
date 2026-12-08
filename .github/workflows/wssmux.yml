@@ -42,7 +42,7 @@ on:
         description: Optional same-runner comparison for the no-cut control
         type: choice
         default: 'none'
-        options: ['none', 'loss', 'congestion']
+        options: ['none', 'loss', 'congestion', 'congestion-reversed']
 
 permissions:
   contents: read
@@ -91,10 +91,12 @@ jobs:
           RECOVERY_MUX_VERSION: ${{ inputs.large_recovery_mux_version }}
           RECOVERY_COMPARISON: ${{ inputs.large_recovery_comparison }}
         run: |
+          set -o pipefail
           arms=("$RECOVERY_LOSS:")
           case "$RECOVERY_COMPARISON" in
             loss) if [[ "$RECOVERY_LOSS" != "0" ]]; then arms=("0:" "${arms[@]}"); fi ;;
             congestion) arms=("$RECOVERY_LOSS:bbr" "$RECOVERY_LOSS:cubic") ;;
+            congestion-reversed) arms=("$RECOVERY_LOSS:cubic" "$RECOVERY_LOSS:bbr") ;;
           esac
           failed=0
           for arm in "${arms[@]}"; do
@@ -104,9 +106,16 @@ jobs:
             sudo env BP_WSSMUX_RECOVERY_NETEM=1 BP_WSSMUX_RECOVERY_QUIET_USERS=1000 BP_RESOURCE_NETEM_SEED="$RECOVERY_SEED" \
               BP_RESOURCE_NETEM_LOSS_PERCENT="$loss" BP_WSSMUX_RECOVERY_MUX_VERSION="$RECOVERY_MUX_VERSION" \
               BP_WSSMUX_RECOVERY_CONGESTION="$congestion" GOMAXPROCS=4 BIN="$RUNNER_TEMP/wssmux-recovery" \
-              unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxQuietRecoveryWithoutCarrierCuts$" -test.v -test.timeout 12m' || failed=1
+              unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxQuietRecoveryWithoutCarrierCuts$" -test.v -test.timeout 12m' \
+              2>&1 | tee "$RUNNER_TEMP/quiet-recovery-${congestion:-default}-$loss.log" || failed=1
           done
           exit "$failed"
+      - name: Save quiet-recovery diagnostic logs
+        if: ${{ !cancelled() && inputs.large_recovery && inputs.large_recovery_control && steps.recovery.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: quiet-recovery-diagnostics
+          path: ${{ runner.temp }}/quiet-recovery-*.log
       - name: Bound control messages and recover silent peers
         run: >-
           go test -race ./internal/controlwire ./internal/server/transport ./internal/utils/network
