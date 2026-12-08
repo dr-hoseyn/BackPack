@@ -713,6 +713,12 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	}
 
 	deadline := s.writeDeadline.Done()
+	select {
+	case <-deadline:
+		s.dataWriteMu.Unlock()
+		return 0, ErrTimeout
+	default:
+	}
 	size := uint32(len(frame.data))
 	s.numWritten.Add(size)
 	result, err := queueWriteFrame(s.sess, frame, deadline, CLSDATA, s.chWriteClosed)
@@ -725,7 +731,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s.sess, result, deadline)
+	return waitWriteFrame(s.sess, result, deadline, int(size))
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
