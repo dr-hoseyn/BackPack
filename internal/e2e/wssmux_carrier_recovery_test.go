@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -45,6 +46,15 @@ func TestWSSMuxQuietRecoveryWithoutCarrierCuts(t *testing.T) {
 
 func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	t.Helper()
+	congestion := os.Getenv("BP_WSSMUX_RECOVERY_CONGESTION")
+	if congestion != "" {
+		if congestion != "bbr" && congestion != "cubic" {
+			t.Fatalf("BP_WSSMUX_RECOVERY_CONGESTION must be bbr or cubic, got %q", congestion)
+		}
+		previous := network.TCPCongestion
+		network.TCPCongestion = congestion
+		t.Cleanup(func() { network.TCPCongestion = previous })
+	}
 	backend := startEchoBackend(t)
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "wssmux-data-carrier-recovery-test-token"
@@ -108,6 +118,9 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	}
 	if sibling == nil {
 		t.Fatal("could not establish a user on a separate data carrier")
+	}
+	if congestion != "" {
+		logQuietRecoveryTCP(t, "initial", victim, victimCarrier)
 	}
 
 	firstVictimCarrier := victimCarrier
@@ -219,7 +232,19 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	if err := <-bulkDone; err != nil {
 		t.Fatalf("traffic on the healthy carrier failed: %v", err)
 	}
-	var survived, displaced int
+	var survived, displaced, late int
+	replyTimes := make([]time.Duration, 0, len(quiet))
+	defer func() {
+		if len(replyTimes) == 0 {
+			return
+		}
+		slices.Sort(replyTimes)
+		percentile := func(percent int) time.Duration {
+			return replyTimes[(len(replyTimes)*percent+99)/100-1].Round(time.Millisecond)
+		}
+		t.Logf("quiet reply durations: cuts=%d exact=%d late=%d p50=%s p95=%s p99=%s max=%s",
+			cuts, len(replyTimes), late, percentile(50), percentile(95), percentile(99), percentile(100))
+	}()
 	for i, user := range quiet {
 		if cuts != 0 && user.carrier == firstVictimCarrier {
 			wssmuxWaitForClosedUser(t, user.conn)
@@ -227,6 +252,8 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 			continue
 		}
 		idle := time.Since(user.idleSince)
+		echoStart := time.Now()
+		var lateDuration time.Duration
 		onReplyError := func(reply []byte, n int, err error) {
 			start := time.Now()
 			path.sampleQuietRecovery(t, user.conn, user.carrier)
@@ -249,17 +276,31 @@ func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 				return
 			}
 			m, err := io.ReadFull(user.conn, reply[n:])
+			extra := time.Since(start)
+			exact := n+m == len(reply) && bytes.Equal(reply, payload)
+			if exact && err == nil {
+				lateDuration = time.Since(echoStart)
+			}
 			t.Logf("quiet reply after the original timeout: idle=%s extra=%s bytes=%d/%d exact=%t err=%v",
-				idle.Round(time.Millisecond), time.Since(start).Round(time.Millisecond), n+m, len(reply),
-				n+m == len(reply) && bytes.Equal(reply, payload), err)
+				idle.Round(time.Millisecond), extra.Round(time.Millisecond), n+m, len(reply), exact, err)
 			path.sampleQuietRecovery(t, user.conn, user.carrier)
 			logQuietRecoveryTCP(t, "after observation", user.conn, user.carrier)
 		}
 		if err := wssmuxEchoObserved(user.conn, payload, wssmuxEchoTimeout, onReplyError); err != nil {
 			carriers := path.transferred()
 			_, live := carriers[user.carrier]
-			t.Fatalf("quiet user %d/%d after %d cuts, verified=%d closed=%d carrier=%s live=%t carriers=%d tcp=%+v: %v",
+			message := fmt.Sprintf("quiet user %d/%d after %d cuts, verified=%d closed=%d carrier=%s live=%t carriers=%d tcp=%+v: %v",
 				i+1, len(quiet), cuts, survived, displaced, user.carrier.RemoteAddr(), live, len(carriers), network.SampleMuxTCP(user.carrier), err)
+			if lateDuration == 0 {
+				t.Fatal(message)
+			}
+			// A byte-exact late reply still fails the original gate. Keep
+			// measuring the other quiet users to estimate its frequency.
+			t.Error(message)
+			late++
+			replyTimes = append(replyTimes, lateDuration)
+		} else {
+			replyTimes = append(replyTimes, time.Since(echoStart))
 		}
 		survived++
 		if survived%100 == 0 {
