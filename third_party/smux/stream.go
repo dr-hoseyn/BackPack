@@ -72,9 +72,10 @@ type stream struct {
 	readDeadline, writeDeadline *deadline.Deadline
 
 	// v2 stream fields(flow control)
-	numRead    uint32        // count num of bytes read
-	numWritten atomic.Uint32 // count num of bytes written
-	incr       uint32        // bytes sent since last window update
+	numRead             uint32        // count num of bytes read
+	numWritten          atomic.Uint32 // count num of bytes written
+	incr                uint32        // bytes sent since last window update
+	windowUpdatePending bool          // unconfirmed update, guarded by bufferLock
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -257,7 +258,7 @@ func (s *stream) read(b []byte, coalesce bool) (n int, err error) {
 			if err != ErrWouldBlock {
 				return n, err
 			}
-			if ew := s.waitRead(); ew != nil {
+			if ew := s.waitReadV2(); ew != nil {
 				if ew == io.ErrClosedPipe && s.isNormalHalfClosed() {
 					continue
 				}
@@ -505,7 +506,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 				}
 			}
 			s.tryHalfCloseCleanup()
-		} else if ew := s.waitRead(); ew != nil {
+		} else if ew := s.waitReadV2(); ew != nil {
 			if ew == io.EOF {
 				if s.isForcedClosed() {
 					return n, io.ErrClosedPipe
@@ -528,7 +529,34 @@ func (s *stream) sendWindowUpdate(consumed uint32) error {
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
 	frame.data = hdr[:]
 	_, err := writeFrameInternal(s.sess, frame, s.readDeadline.Done(), CLSCTRL) // Keep flow-control updates ahead of data frames.
+	if err == ErrTimeout {
+		s.bufferLock.Lock()
+		s.windowUpdatePending = true
+		s.bufferLock.Unlock()
+	}
 	return err
+}
+
+func (s *stream) waitReadV2() error {
+	// A timed-out update may have missed admission. If the peer is out
+	// of credit, waiting for more data before retrying would deadlock.
+	select {
+	case <-s.chFinEvent:
+		return s.waitRead()
+	case <-s.die:
+		return s.waitRead()
+	default:
+	}
+	s.bufferLock.Lock()
+	pending, consumed := s.windowUpdatePending, s.numRead
+	s.windowUpdatePending = false
+	s.bufferLock.Unlock()
+	if pending {
+		if err := s.sendWindowUpdate(consumed); err != nil {
+			return err
+		}
+	}
+	return s.waitRead()
 }
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
