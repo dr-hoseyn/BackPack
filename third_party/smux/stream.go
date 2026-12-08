@@ -71,6 +71,8 @@ type stream struct {
 	chWriteClosed        chan struct{}
 	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
 	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
+	finSent              atomic.Bool
+	preservePeerTail     atomic.Bool
 
 	// read/write deadline
 	readDeadline, writeDeadline *deadline.Deadline
@@ -835,6 +837,9 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	}
 	s.finAwaitingAdmission.Store(false)
 	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
+	if err == nil {
+		s.finSent.Store(true)
+	}
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -883,6 +888,19 @@ func (s *stream) Close() error {
 // GetDieCh returns a channel that is closed when the stream is closed.
 func (s *stream) GetDieCh() <-chan struct{} {
 	return s.die
+}
+
+// PreserveCompletedReads lets this stream's reader consume its already
+// buffered data after session shutdown once both FINs have completed.
+// The caller must Close the stream when it finishes reading or aborts.
+func (s *stream) PreserveCompletedReads() {
+	s.preservePeerTail.Store(true)
+}
+
+// CanDrainCompletedReads reports that the opted-in stream has exchanged both
+// FINs and can deliver its complete receive tail without the carrier.
+func (s *stream) CanDrainCompletedReads() bool {
+	return s.preservePeerTail.Load() && s.finSent.Load() && s.isNormalHalfClosed()
 }
 
 // SetReadDeadline sets the read deadline as defined by
