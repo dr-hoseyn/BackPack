@@ -10,6 +10,27 @@ import (
 	"time"
 )
 
+func TestBufferRingAllocatesOnFirstPush(t *testing.T) {
+	stream := newUnitTestStream()
+	ring := &stream.bufferRing
+	if ring.bufs != nil {
+		t.Fatal("idle stream has receive storage")
+	}
+	data := []byte{1, 2}
+	ring.push(data, &data)
+
+	var first [1]byte
+	if n, recycled := ring.consumeFront(first[:]); n != 1 || first[0] != 1 || recycled != nil {
+		t.Fatalf("partial read: n=%d data=%v recycled=%v", n, first, recycled)
+	}
+	if remaining, owner, ok := ring.pop(); !ok || !bytes.Equal(remaining, []byte{2}) || owner != &data {
+		t.Fatalf("remaining piece: data=%v allocator handle=%p ok=%t", remaining, owner, ok)
+	}
+	if ring.bufs[0].buf != nil || ring.bufs[0].data != nil {
+		t.Fatal("drained ring retained the allocator buffer")
+	}
+}
+
 func TestBufferRingPushPopOrder(t *testing.T) {
 	r := newBufferRing(2)
 	b1 := []byte{1}

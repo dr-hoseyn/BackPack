@@ -79,17 +79,20 @@ type stream struct {
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
 	peerWindow            uint32        // peer window, initialized to 256KB, updated by peer
-	chUpdate              chan struct{} // notify of remote data consuming and window update
 	windowUpdateThreshold uint32        // cached threshold for window update (MaxStreamBuffer/2)
 }
 
+type receivePiece struct {
+	data []byte
+	buf  *[]byte // allocator handle for the entire frame, even after a partial read
+}
+
 type bufferRing struct {
-	bufs  [][]byte
-	heads []*[]byte
-	head  int
-	tail  int
-	size  int
-	mask  int // bitmask for fast modulo when capacity is power of 2
+	bufs []receivePiece
+	head int
+	tail int
+	size int
+	mask int // bitmask for fast modulo when capacity is power of 2
 }
 
 const defaultBufferRingCapacity = 8
@@ -105,9 +108,8 @@ func newBufferRing(capacity int) bufferRing {
 		cap <<= 1
 	}
 	return bufferRing{
-		bufs:  make([][]byte, cap),
-		heads: make([]*[]byte, cap),
-		mask:  cap - 1,
+		bufs: make([]receivePiece, cap),
+		mask: cap - 1,
 	}
 }
 
@@ -118,16 +120,13 @@ func (r *bufferRing) len() int {
 
 // grow doubles the ring capacity while preserving buffer order.
 func (r *bufferRing) grow() {
-	newCap := max(len(r.bufs)*2, 1)
-	newBufs := make([][]byte, newCap)
-	newHeads := make([]*[]byte, newCap)
+	newCap := len(r.bufs) * 2
+	newBufs := make([]receivePiece, newCap)
 	for i := 0; i < r.size; i++ {
 		idx := (r.head + i) & r.mask
 		newBufs[i] = r.bufs[idx]
-		newHeads[i] = r.heads[idx]
 	}
 	r.bufs = newBufs
-	r.heads = newHeads
 	r.head = 0
 	r.tail = r.size
 	r.mask = newCap - 1
@@ -135,11 +134,12 @@ func (r *bufferRing) grow() {
 
 // push appends a buffer and its allocator handle to the ring.
 func (r *bufferRing) push(buf []byte, head *[]byte) {
-	if r.size == len(r.bufs) {
+	if r.bufs == nil {
+		*r = newBufferRing(defaultBufferRingCapacity)
+	} else if r.size == len(r.bufs) {
 		r.grow()
 	}
-	r.bufs[r.tail] = buf
-	r.heads[r.tail] = head
+	r.bufs[r.tail] = receivePiece{data: buf, buf: head}
 	r.tail = (r.tail + 1) & r.mask
 	r.size++
 }
@@ -149,17 +149,19 @@ func (r *bufferRing) pop() (buf []byte, head *[]byte, ok bool) {
 	if r.size == 0 {
 		return nil, nil, false
 	}
-	buf = r.bufs[r.head]
-	head = r.heads[r.head]
-	r.bufs[r.head] = nil
-	r.heads[r.head] = nil
+	piece := r.bufs[r.head]
+	r.removeFront()
+	return piece.data, piece.buf, true
+}
+
+func (r *bufferRing) removeFront() {
+	r.bufs[r.head] = receivePiece{}
 	r.head = (r.head + 1) & r.mask
 	r.size--
 	if r.size == 0 {
 		r.tail = r.head
 		r.shrinkIfEmpty()
 	}
-	return buf, head, true
 }
 
 // shrinkIfEmpty restores the default capacity after a large ring is drained.
@@ -176,20 +178,14 @@ func (r *bufferRing) consumeFront(b []byte) (n int, recycled *[]byte) {
 	if r.size == 0 {
 		return 0, nil
 	}
-	n = copy(b, r.bufs[r.head])
-	r.bufs[r.head] = r.bufs[r.head][n:]
+	piece := &r.bufs[r.head]
+	n = copy(b, piece.data)
+	piece.data = piece.data[n:]
 
 	// Release the allocator buffer once all of its data has been consumed.
-	if len(r.bufs[r.head]) == 0 {
-		recycled = r.heads[r.head]
-		r.bufs[r.head] = nil
-		r.heads[r.head] = nil
-		r.head = (r.head + 1) & r.mask
-		r.size--
-		if r.size == 0 {
-			r.tail = r.head
-			r.shrinkIfEmpty()
-		}
+	if len(piece.data) == 0 {
+		recycled = piece.buf
+		r.removeFront()
 	}
 	return n, recycled
 }
@@ -200,7 +196,7 @@ func (r *bufferRing) consumeRead(b []byte, coalesce bool, updateAt int) (n int, 
 	n, first = r.consumeFront(b)
 	if coalesce && n > 0 && n >= len(b)/4 && r.size > 0 {
 		// Keep short queued pieces on the normal read path as well.
-		next := len(r.bufs[r.head])
+		next := len(r.bufs[r.head].data)
 		// If consuming the second piece would trigger a synchronous
 		// window update, let the caller forward the first piece now.
 		advancesUpdate := n < updateAt && next >= updateAt-n
@@ -219,7 +215,6 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.id = id
 	s.chReaderWakeup = make(chan struct{}, 1)
 	s.chWriterWakeup = make(chan struct{}, 1)
-	s.chUpdate = make(chan struct{}, 1)
 	s.frameSize = frameSize
 	s.sess = sess
 	s.die = make(chan struct{})
@@ -227,9 +222,6 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.chWriteClosed = make(chan struct{})                             // Signals local write-side closure.
 	s.peerWindow = initialPeerWindow                                  // Initial peer receive window.
 	s.windowUpdateThreshold = uint32(sess.config.MaxStreamBuffer / 2) // Cached update threshold.
-	// Preallocate the receive ring to reduce allocations during data transfer.
-	s.bufferRing = newBufferRing(defaultBufferRingCapacity)
-
 	s.readDeadline = deadline.New()
 	s.writeDeadline = deadline.New()
 
@@ -698,7 +690,7 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 		// Wait for more window space, closure, or the write deadline. Blocking
 		// here propagates flow control to the caller as backpressure.
 		select {
-		case <-s.chWriterWakeup: // The stream's writable state may have changed.
+		case <-s.chWriterWakeup: // Recheck the window and write deadline.
 		case <-s.chWriteClosed: // The local write side was half-closed.
 			return sent, io.ErrClosedPipe
 		case <-s.die:
@@ -707,8 +699,6 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			return sent, ErrTimeout
 		case <-s.sess.chSocketWriteError:
 			return sent, s.sess.socketWriteError
-		case <-s.chUpdate: // The peer consumed data or updated its receive window.
-			continue
 		}
 	}
 }
@@ -877,11 +867,7 @@ func (s *stream) update(consumed uint32, window uint32) {
 	s.peerConsumed.Store(consumed)
 	atomic.StoreUint32(&s.peerWindow, window)
 
-	// Wake a writer waiting for window space or a peer update.
-	select {
-	case s.chUpdate <- struct{}{}:
-	default:
-	}
+	s.wakeupWriter()
 }
 
 // fin records that the peer has closed its write side by sending FIN.

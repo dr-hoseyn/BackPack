@@ -735,10 +735,10 @@ func TestStreamUpdateNotifiesWriter(t *testing.T) {
 	}
 
 	select {
-	case <-s.chUpdate:
+	case <-s.chWriterWakeup:
 		// ok
 	default:
-		t.Fatal("expected chUpdate notification")
+		t.Fatal("expected writer wakeup after the window update")
 	}
 }
 
@@ -923,7 +923,7 @@ func TestWriteV2CounterWraparound(t *testing.T) {
 			break
 		}
 		select {
-		case <-clientStream.chUpdate:
+		case <-clientStream.chWriterWakeup:
 		case <-timer.C:
 			t.Fatalf("peerConsumed = %d; want %d", clientStream.peerConsumed.Load(), want)
 		}
