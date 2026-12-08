@@ -21,13 +21,25 @@ import (
 
 type heldWSMuxClientClose struct {
 	net.Conn
-	armed   *atomic.Bool
-	closing func()
-	resume  <-chan struct{}
+	armed       *atomic.Bool
+	closing     func()
+	resume      <-chan struct{}
+	calls       atomic.Int32
+	brokenWrite <-chan struct{}
+}
+
+func (c *heldWSMuxClientClose) Write(p []byte) (int, error) {
+	select {
+	case <-c.brokenWrite:
+		return 0, io.ErrUnexpectedEOF
+	default:
+		return c.Conn.Write(p)
+	}
 }
 
 func (c *heldWSMuxClientClose) Close() error {
 	if c.armed.Load() {
+		c.calls.Add(1)
 		c.closing()
 		<-c.resume
 	}
@@ -35,20 +47,30 @@ func (c *heldWSMuxClientClose) Close() error {
 }
 
 func TestWSSMuxClientKeepsPoolSlotUntilTheCarrierCloses(t *testing.T) {
-	testWSSMuxClientPoolClose(t, false)
+	testWSSMuxClientPoolClose(t, "session", false)
 }
 
 func TestWSSMuxClientCancellationReleasesSlotWhileCarrierCloses(t *testing.T) {
-	testWSSMuxClientPoolClose(t, true)
+	testWSSMuxClientPoolClose(t, "session", true)
 }
 
-func testWSSMuxClientPoolClose(t *testing.T, cancelDuringClose bool) {
+func TestWSSMuxClientReportsPeerLossWhileTheCarrierCloses(t *testing.T) {
+	testWSSMuxClientPoolClose(t, "read", false)
+}
+
+func TestWSSMuxClientReportsWriteFailureWhileTheCarrierCloses(t *testing.T) {
+	testWSSMuxClientPoolClose(t, "write", false)
+}
+
+func testWSSMuxClientPoolClose(t *testing.T, source string, cancelDuringClose bool) {
 	t.Helper()
 	upgrader := websocket.Upgrader{Subprotocols: []string{network.WSMuxBinaryProtocol}}
+	peerWire := make(chan *websocket.Conn, 1)
 	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err == nil {
 			defer conn.Close()
+			peerWire <- conn
 			_, _ = io.Copy(io.Discard, network.WSMuxStream(conn))
 		}
 	}))
@@ -57,6 +79,7 @@ func testWSSMuxClientPoolClose(t *testing.T, cancelDuringClose bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	closing, resume := make(chan struct{}), make(chan struct{})
+	brokenWrite := make(chan struct{})
 	var armed atomic.Bool
 	releaseClose := sync.OnceFunc(func() { close(resume) })
 	tlsDialer := tls.Dialer{Config: peer.Client().Transport.(*http.Transport).TLSClientConfig}
@@ -69,6 +92,7 @@ func testWSSMuxClientPoolClose(t *testing.T, cancelDuringClose bool) {
 			}
 			return &heldWSMuxClientClose{
 				Conn: conn, armed: &armed, closing: sync.OnceFunc(func() { close(closing) }), resume: resume,
+				brokenWrite: brokenWrite,
 			}, nil
 		},
 	}
@@ -111,11 +135,31 @@ func testWSSMuxClientPoolClose(t *testing.T, cancelDuringClose bool) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	go session.Close()
+	switch source {
+	case "read":
+		select {
+		case remote := <-peerWire:
+			if err := remote.Close(); err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("peer upgrade did not finish")
+		}
+	case "write":
+		close(brokenWrite)
+		go func() { _, _ = session.OpenStream() }()
+	case "session":
+		go session.Close()
+	}
 	select {
 	case <-closing:
 	case <-ctx.Done():
 		t.Fatal("data session never started closing its carrier")
+	}
+	select {
+	case <-session.CloseChan():
+	case <-time.After(time.Second):
+		t.Fatal("carrier shutdown did not reach smux while socket close was blocked")
 	}
 	if client.DataReady() {
 		t.Error("closing carrier still counted as usable")
@@ -157,6 +201,9 @@ func testWSSMuxClientPoolClose(t *testing.T, cancelDuringClose bool) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("carrier handler did not exit")
+	}
+	if got := conn.NetConn().(*heldWSMuxClientClose).calls.Load(); got != 1 {
+		t.Fatalf("physical close called %d times, want one", got)
 	}
 	finish, reserved = client.beginPoolDial(client.poolLimit())
 	if !reserved {

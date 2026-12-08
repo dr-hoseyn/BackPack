@@ -31,6 +31,10 @@ func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWri
 	if cfg == nil {
 		cfg = smux.DefaultConfig()
 	}
+	framed, _ := conn.(*webSocketStream)
+	if framed != nil {
+		framed.muxOwned.Store(true)
+	}
 	socket := &muxSocket{Conn: conn, timeout: cfg.KeepAliveTimeout, tuneBacklog: tune, onClose: onClose, progress: progress}
 	var wire net.Conn = socket
 	if writer, ok := conn.(muxVectorWriter); ok {
@@ -40,6 +44,9 @@ func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWri
 	}
 	session, err := start(wire, cfg)
 	if err != nil {
+		if framed != nil {
+			framed.muxOwned.Store(false)
+		}
 		return nil, err
 	}
 	socket.mu.Lock()
@@ -71,9 +78,9 @@ func (c *muxSocket) result(n int, err error) (int, error) {
 		c.failed = true
 		session := c.session
 		c.mu.Unlock()
-		if first && session != nil && !session.IsClosed() {
-			// Close outside smux's sender/receiver to avoid re-entering it.
-			go session.Close()
+		if first && session != nil {
+			// Mark the mux closed now and shut down the wire off its I/O loop.
+			session.CloseAsync()
 		}
 	}
 	return n, err
