@@ -36,6 +36,8 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 	}
 	count := setting("BP_WSSMUX_SOAK_USERS", 1000, 1, 25000)
 	seconds := setting("BP_WSSMUX_SOAK_SECONDS", 600, 60, 7200)
+	churnTickMS := setting("BP_WSSMUX_SOAK_CHURN_TICK_MS", 10, 10, 1000)
+	const churnWorkers = 8
 	backend := startEchoBackend(t)
 	tunnelPort, entryPort := freePort(t), freePort(t)
 	const token = "wssmux-scale-soak-test-token-0123456789"
@@ -81,15 +83,16 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 	runtime.ReadMemStats(&initial)
 	ready := takeScaleSample()
 	t.Logf("SCALE_READY users=%d goroutines=%d %s=%d heap_bytes=%d", count, ready.goroutines, resourceField, ready.openFiles, initial.HeapAlloc)
+	t.Logf("SCALE_PROFILE churn_workers=%d churn_tick_ms=%d", churnWorkers, churnTickMS)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var workers sync.WaitGroup
 	var completed atomic.Int64
-	errors := make(chan error, 8)
+	errors := make(chan error, churnWorkers)
 	payload := randomPayload(t, 4096)
-	for range 8 {
+	for range churnWorkers {
 		workers.Go(func() {
-			tick := time.NewTicker(10 * time.Millisecond)
+			tick := time.NewTicker(time.Duration(churnTickMS) * time.Millisecond)
 			defer tick.Stop()
 			for {
 				select {
