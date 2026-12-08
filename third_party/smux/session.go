@@ -985,7 +985,9 @@ func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-cha
 		// out of the pool to prevent another request from reusing it.
 		return 0, io.ErrClosedPipe
 	case <-stop.local:
-		return 0, io.ErrClosedPipe
+		// The admitted data frame still belongs to sendLoop and can reach
+		// the peer before FIN. Do not lose its byte count on stream close.
+		return admittedBytes, io.ErrClosedPipe
 	case <-stop.peer:
 		return 0, io.ErrClosedPipe
 	case <-s.chSocketWriteError:
