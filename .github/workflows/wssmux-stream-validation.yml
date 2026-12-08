@@ -1,0 +1,98 @@
+name: WSSMux stream lifetime validation
+
+on:
+  push:
+    branches: [codex/wssmux-stream-final-validation]
+permissions:
+  contents: read
+
+env:
+  GOMAXPROCS: '4'
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        workload: [carrier, 1000, 10000]
+    env:
+      WORKLOAD: ${{ matrix.workload }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build identical test fixtures
+        run: |
+          set -euo pipefail
+          mkdir results
+          git rev-parse HEAD~3 HEAD~1 | tee results/revisions.txt
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD~3
+          cp internal/utils/network/wssmux_stream_bench_test.go "$RUNNER_TEMP/base/internal/utils/network/"
+          for kind in base head; do
+            tree="$GITHUB_WORKSPACE"
+            if [[ "$kind" == base ]]; then tree="$RUNNER_TEMP/base"; fi
+            (
+              cd "$tree"
+              if [[ "$WORKLOAD" == carrier ]]; then
+                go test -c -o "$RUNNER_TEMP/network-$kind" ./internal/utils/network
+              fi
+              go test -c -o "$RUNNER_TEMP/e2e-$kind" ./internal/e2e
+            )
+          done
+      - name: Compare verified TLS carrier exchanges and tunnel churn
+        if: matrix.workload == 'carrier'
+        run: |
+          set -euo pipefail
+          for pair in {1..9}; do
+            order="base head"
+            if (( pair % 2 == 0 )); then order="head base"; fi
+            for kind in $order; do
+              "$RUNNER_TEMP/network-$kind" -test.run='^$' -test.bench='^BenchmarkWSSMuxStreamWorkloads$' \
+                -test.benchtime=750ms -test.benchmem -test.timeout=2m | tee "results/bench-$kind-$pair.log"
+              BP_WSSMUX_CHURN=1 "$RUNNER_TEMP/e2e-$kind" -test.run='^TestWSMuxConnectionChurnProfile$' \
+                -test.v -test.timeout=90s | tee "results/churn-$kind-$pair.log"
+            done
+          done
+          for kind in base head; do
+            "$RUNNER_TEMP/network-$kind" -test.run='^$' -test.bench='^BenchmarkWSSMuxStreamWorkloads$/^ShortLived$' \
+              -test.benchtime=4s -test.benchmem -test.timeout=40s -test.memprofilerate=16384 \
+              -test.cpuprofile="$PWD/results/$kind-cpu.pprof" -test.memprofile="$PWD/results/$kind-mem.pprof" \
+              -test.mutexprofile="$PWD/results/$kind-mutex.pprof" | tee "results/profile-$kind.log"
+            go tool pprof -top -alloc_objects "$RUNNER_TEMP/network-$kind" "results/$kind-mem.pprof" > "results/$kind-objects.txt"
+            go tool pprof -top -alloc_space "$RUNNER_TEMP/network-$kind" "results/$kind-mem.pprof" > "results/$kind-memory.txt"
+            go tool pprof -top "$RUNNER_TEMP/network-$kind" "results/$kind-cpu.pprof" > "results/$kind-cpu.txt"
+            go tool pprof -top "$RUNNER_TEMP/network-$kind" "results/$kind-mutex.pprof" > "results/$kind-mutex.txt"
+          done
+      - name: Hold idle users open under sustained verified churn
+        if: matrix.workload != 'carrier'
+        run: |
+          set -euo pipefail
+          sudo prlimit --pid "$$" --nofile=262144:262144
+          for kind in base head; do
+            BP_WSSMUX_SCALE_SOAK=1 BP_WSSMUX_SOAK_USERS="$WORKLOAD" BP_WSSMUX_SOAK_SECONDS=60 \
+              "$RUNNER_TEMP/e2e-$kind" -test.run='^TestWSSMuxScaleSoak$' -test.v -test.timeout=4m \
+              | tee "results/scale-$kind.log"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wssmux-stream-${{ matrix.workload }}
+          path: results/
+
+  smux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test github.com/xtaci/smux -timeout=4m
+      - run: go test -race github.com/xtaci/smux -run '^(TestBufferRing|TestStreamSetDeadline|TestStreamUpdateNotifiesWriter|TestWriteV2|TestHalfClose)' -count=20 -timeout=2m
