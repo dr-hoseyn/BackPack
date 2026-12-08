@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/controlwire"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
@@ -168,5 +169,105 @@ func TestWSSMuxRestartRejectsAControlClaimStillVacatingItsOldSeat(t *testing.T) 
 			t.Fatal("stale claim left its hijacked socket open")
 		}
 		break
+	}
+}
+
+type delayedWSSMuxListenerClose struct {
+	net.Listener
+	accepting, closing func()
+	resume             <-chan struct{}
+}
+
+func (l *delayedWSSMuxListenerClose) Accept() (net.Conn, error) {
+	l.accepting()
+	return l.Listener.Accept()
+}
+
+func (l *delayedWSSMuxListenerClose) Close() error {
+	err := l.Listener.Close()
+	l.closing()
+	<-l.resume
+	return err
+}
+
+func TestWSSMuxDelayedListenerCleanupKeepsTheReplacementControlSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	server := listenerRecoveryServer(t, config.WSSMUX, ln.Addr().String(), ctx)
+	t.Cleanup(func() { cancel(); server.run.stop(); server.Wait(context.Background()) })
+	old := server.run.context()
+	tlsCfg, err := network.ServerTLSConfig(server.tlsSettings(), server.logger.Warnf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepting, closing, resume := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	listener := &delayedWSSMuxListenerClose{
+		Listener: ln, resume: resume, accepting: sync.OnceFunc(func() { close(accepting) }),
+		closing: sync.OnceFunc(func() { close(closing) }),
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Model cleanup that runs past the listener wait budget.
+		server.serveWebSocketListener(old, &http.Server{TLSConfig: tlsCfg}, listener, config.WSSMUX,
+			&server.controlChannel, server.startAfterRestart)
+	}()
+	select {
+	case <-accepting:
+	case <-ctx.Done():
+		t.Fatal("old listener did not start")
+	}
+
+	server.Restart()
+	select {
+	case <-closing:
+	case <-ctx.Done():
+		t.Fatal("old listener did not begin shutdown")
+	}
+	var current *websocket.Conn
+	for current == nil {
+		current, err = network.WebSocketDialer(ctx, nil, server.config.BindAddr, "", "/channel",
+			time.Second, time.Second, true, server.config.Token, config.WSSMUX, false, 1, 0, 0, 0)
+		if current == nil {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("new generation did not open its listener: %v", err)
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	defer current.Close()
+	link := controlwire.WS(current)
+	_ = link.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := link.Receive(); err != nil {
+		t.Fatalf("replacement control did not start: %v", err)
+	}
+	release()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("old listener did not finish shutting down")
+	}
+	pong := false
+	current.SetPongHandler(func(string) error {
+		pong = true
+		return nil
+	})
+	deadline := time.Now().Add(time.Second)
+	if err := current.WriteControl(websocket.PingMessage, []byte("after listener cleanup"), deadline); err != nil {
+		t.Fatalf("replacement control could not send a ping: %v", err)
+	}
+	_ = link.SetReadDeadline(deadline)
+	for !pong {
+		if _, err := link.Receive(); err != nil {
+			t.Fatalf("old listener cleanup closed the replacement control: %v", err)
+		}
 	}
 }

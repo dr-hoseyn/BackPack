@@ -182,6 +182,17 @@ func (r *runState) updateCurrent(ctx context.Context, update func()) bool {
 	return true
 }
 
+// webSocketControl returns the socket the listener may close, even after its
+// own context ends. Taking a snapshot leaves the socket close outside the lock.
+func (r *runState) webSocketControl(ctx context.Context, control *wsControl) *websocket.Conn {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.ctx != ctx {
+		return nil
+	}
+	return control.Get()
+}
+
 // stop cancels the current run if there is one.
 func (r *runState) stop() {
 	// Let any in-flight publication finish before the restart closes its
