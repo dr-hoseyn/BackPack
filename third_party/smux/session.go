@@ -311,6 +311,11 @@ func (s *Session) closeStreams() {
 	defer s.streamLock.Unlock()
 
 	for k, stream := range s.streams {
+		if stream.CanDrainCompletedReads() {
+			// Its reader owns the final buffered data. Reading the tail
+			// or closing the stream removes it and returns its buffers.
+			continue
+		}
 		stream.sessionClose()
 		if n := stream.recycleTokens(); n > 0 {
 			atomic.AddInt32(&s.bucket, int32(n))

@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"container/heap"
 	"slices"
 	"sync"
 )
@@ -45,10 +44,9 @@ func (q *wssMuxCapacityQueue) offerOnce(deadline int64) {
 
 func (q *wssMuxCapacityQueue) push(deadline int64) {
 	if len(q.deadlines) < cap(q.deadlines) {
-		heap.Push(&q.deadlines, deadline)
+		q.deadlines.add(deadline)
 	} else if deadline > q.deadlines[0] {
-		q.deadlines[0] = deadline
-		heap.Fix(&q.deadlines, 0)
+		q.deadlines.replaceFirst(deadline)
 	}
 	q.notify()
 }
@@ -59,7 +57,7 @@ func (q *wssMuxCapacityQueue) take() (int64, bool) {
 	if len(q.deadlines) == 0 {
 		return 0, false
 	}
-	deadline := heap.Pop(&q.deadlines).(int64)
+	deadline := q.deadlines.removeFirst()
 	if len(q.deadlines) != 0 {
 		q.notify()
 	}
@@ -73,15 +71,48 @@ func (q *wssMuxCapacityQueue) notify() {
 	}
 }
 
+// capacityDeadlines is a min-heap. It stores deadlines directly to avoid
+// boxing them on every enqueue and dequeue.
 type capacityDeadlines []int64
 
-func (d capacityDeadlines) Len() int           { return len(d) }
-func (d capacityDeadlines) Less(i, j int) bool { return d[i] < d[j] }
-func (d capacityDeadlines) Swap(i, j int)      { d[i], d[j] = d[j], d[i] }
-func (d *capacityDeadlines) Push(x any)        { *d = append(*d, x.(int64)) }
-func (d *capacityDeadlines) Pop() any {
+func (d *capacityDeadlines) add(deadline int64) {
+	deadlines := append(*d, deadline)
+	i := len(deadlines) - 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if deadlines[parent] <= deadline {
+			break
+		}
+		deadlines[i] = deadlines[parent]
+		i = parent
+	}
+	deadlines[i] = deadline
+	*d = deadlines
+}
+
+func (d *capacityDeadlines) removeFirst() int64 {
+	first := (*d)[0]
 	last := len(*d) - 1
-	deadline := (*d)[last]
+	replacement := (*d)[last]
 	*d = (*d)[:last]
-	return deadline
+	if last > 0 {
+		d.replaceFirst(replacement)
+	}
+	return first
+}
+
+func (d capacityDeadlines) replaceFirst(deadline int64) {
+	i := 0
+	for i < len(d)/2 {
+		child := 2*i + 1
+		if right := child + 1; right < len(d) && d[right] < d[child] {
+			child = right
+		}
+		if deadline <= d[child] {
+			break
+		}
+		d[i] = d[child]
+		i = child
+	}
+	d[i] = deadline
 }

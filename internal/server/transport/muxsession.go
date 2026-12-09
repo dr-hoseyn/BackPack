@@ -509,6 +509,7 @@ func (m muxSession) run(session *smux.Session) {
 					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{
 						From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose,
 						MuxProgress: m.muxProgress, MuxCarrierDone: carrierDone,
+						MuxOwnerDone: owner.Done(),
 					})
 				if tracked != nil {
 					tracked.release()

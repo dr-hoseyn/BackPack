@@ -32,9 +32,10 @@ type RelayReadFrames struct {
 	HalfClose time.Duration
 	// MuxProgress reports frames sent inside a still-in-progress smux Write.
 	MuxProgress *network.MuxWriteProgress
-	// MuxCarrierDone marks WSSMux relays that report an interrupted reply
-	// as a TCP error when their physical session closes before stream EOF.
+	// MuxCarrierDone signals that the WSSMux physical session has closed.
 	MuxCarrierDone <-chan struct{}
+	// MuxOwnerDone ends any final local delivery when the tunnel owner stops.
+	MuxOwnerDone <-chan struct{}
 }
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool, frames ...RelayReadFrames) {
@@ -42,11 +43,31 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	if len(frames) != 0 {
 		sizes = frames[0]
 	}
+	var relayDone chan struct{}
+	var muxStream *smux.Stream
 	if sizes.MuxCarrierDone != nil {
 		from = wrapMuxRelayTCP(from, sizes.MuxCarrierDone)
 		to = wrapMuxRelayTCP(to, sizes.MuxCarrierDone)
+		fromLocal, fromTCP := from.(*muxRelayTCP)
+		toLocal, toTCP := to.(*muxRelayTCP)
+		if fromTCP {
+			muxStream, _ = relayConn(to).(*smux.Stream)
+			fromLocal.mux = muxStream
+		} else if toTCP {
+			muxStream, _ = relayConn(from).(*smux.Stream)
+			toLocal.mux = muxStream
+		}
+		if muxStream != nil {
+			muxStream.PreserveCompletedReads()
+			relayDone = make(chan struct{})
+			defer close(relayDone)
+		}
 	}
-	stop := context.AfterFunc(ctx, func() { closeRelayPair(from, to) })
+	stop := context.AfterFunc(ctx, func() {
+		if muxStream == nil || !waitForCompletedMuxRelay(muxStream, sizes.MuxCarrierDone, sizes.MuxOwnerDone, relayDone) {
+			closeRelayPair(from, to)
+		}
+	})
 	defer stop()
 
 	// Write Proxy Protocol V2 Header
@@ -92,7 +113,12 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	done <- struct{}{}
 
 	if halfCloser(from) != nil && halfCloser(to) != nil {
-		awaitDirectionalRelay(ctx, done, from, to)
+		canceled := ctx.Done()
+		if relayDone != nil {
+			// WSSMux cancellation lets a completed reply drain in the callback.
+			canceled = nil
+		}
+		awaitDirectionalRelay(canceled, done, from, to)
 	} else {
 		awaitRelay(ctx, done, from, to)
 	}
@@ -432,13 +458,13 @@ func closeRelayPair(from, to net.Conn) {
 	to.Close()
 }
 
-func awaitDirectionalRelay(ctx context.Context, done <-chan struct{}, from, to net.Conn) {
+func awaitDirectionalRelay(canceled <-chan struct{}, done <-chan struct{}, from, to net.Conn) {
 	finished := 0
 	for finished < 2 {
 		select {
 		case <-done:
 			finished++
-		case <-ctx.Done():
+		case <-canceled:
 			closeRelayPair(from, to)
 			for finished < 2 {
 				<-done
