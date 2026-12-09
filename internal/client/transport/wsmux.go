@@ -937,6 +937,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	}
 	if secure {
 		backend.carrierDone = session.CloseChan()
+		backend.muxOwnerDone = ctx.Done()
 		c.serveSessionWithClose(session, tunnelConn.RemoteAddr(), backend, session.CloseAsync)
 	} else {
 		c.serveSession(session, tunnelConn.RemoteAddr(), backend)
