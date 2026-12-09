@@ -33,6 +33,51 @@ func TestWSSMuxReplacesFailedDataCarriersRepeatedly(t *testing.T) {
 	testWSSMuxRepeatedCarrierRecovery(t, 5)
 }
 
+func TestWSSMuxCarrierLossReportsAnInterruptedTCPReply(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			backend := startEchoBackend(t)
+			tunnelPort, entryPort := freePort(t), freePort(t)
+			const token = "wssmux-interrupted-reply-test-token"
+			server := baseServerConfig("wssmux", tunnelPort, entryPort, backend.addr, token)
+			path := newControlledPath(t, server.BindAddr)
+			client := baseClientConfig("wssmux", path.addr, token, nil)
+			server.MuxVersion, client.MuxVersion = version, version
+			tun := runPair(t, server, client, entryPort, tunnelPort)
+			if err := tun.waitReady(tunnelReadyTimeout); err != nil {
+				t.Fatal(err)
+			}
+			user, err := net.DialTimeout("tcp", tun.Entry, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer user.Close()
+			// A complete first exchange leaves the reply direction open
+			// and the TCP socket free of unread user data.
+			payload := randomPayload(t, 64<<10)
+			carrier := wssmuxEchoCarrier(t, path, user, payload)
+			path.mu.Lock()
+			flow := path.active[carrier]
+			path.mu.Unlock()
+			if flow == nil {
+				t.Fatal("data carrier closed before the cut")
+			}
+			flow.stop()
+			_ = user.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var b [1]byte
+			n, err := user.Read(b[:])
+			var timeout net.Error
+			if n != 0 || err == nil || errors.Is(err, io.EOF) ||
+				(errors.As(err, &timeout) && timeout.Timeout()) {
+				t.Fatalf("interrupted reply read = (%d, %v), want a terminal TCP error", n, err)
+			}
+			if err := tun.roundTrip(payload); err != nil {
+				t.Fatalf("fresh user could not exchange data after a carrier cut: %v", err)
+			}
+		})
+	}
+}
+
 func testWSSMuxRepeatedCarrierRecovery(t *testing.T, cuts int) {
 	t.Helper()
 	backend := startEchoBackend(t)
