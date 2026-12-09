@@ -374,14 +374,15 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 
 		// Report consumption when the update threshold has been reached.
 		if notify {
-			err := s.sendWindowUpdate(consumed)
-			// The bytes are already consumed, so cleanup must proceed even if
-			// sending the update fails.
-			s.tryHalfCloseCleanup()
-			return n, err
+			err = s.sendWindowUpdate(consumed)
+			if err == ErrTimeout {
+				// The payload read succeeded. waitReadV2 retries pending
+				// credit and can report the deadline when we need more data.
+				err = nil
+			}
 		}
 		s.tryHalfCloseCleanup()
-		return n, nil
+		return n, err
 	}
 
 	select {
@@ -512,7 +513,9 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 			// Report consumed bytes so the peer can advance its send window.
 			if notify {
-				if err := s.sendWindowUpdate(consumed); err != nil {
+				// Keep draining buffered data when only the credit update
+				// timed out. waitReadV2 handles the pending update.
+				if err := s.sendWindowUpdate(consumed); err != nil && err != ErrTimeout {
 					s.tryHalfCloseCleanup()
 					return n, err
 				}

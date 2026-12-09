@@ -658,8 +658,14 @@ func TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate(t *testing.T) {
 	if n, err := s.ReadCoalesced(buf); n != piece || err != nil {
 		t.Fatalf("read before window update = %d bytes, %v; want one ready piece", n, err)
 	}
-	if n, err := s.ReadCoalesced(buf); n != piece || err != ErrTimeout {
-		t.Fatalf("read at window update = %d bytes, %v; want one piece and timeout", n, err)
+	if s.windowUpdatePending.Load() {
+		t.Fatal("first piece triggered an early window update")
+	}
+	if n, err := s.ReadCoalesced(buf); n != piece || err != nil {
+		t.Fatalf("read at window update = %d bytes, %v; want one ready piece", n, err)
+	}
+	if !s.windowUpdatePending.Load() {
+		t.Fatal("second piece did not trigger a window update")
 	}
 }
 

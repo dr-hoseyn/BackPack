@@ -41,6 +41,68 @@ func (c *relayBrokenBackend) Write([]byte) (int, error) {
 	return 0, io.ErrShortWrite
 }
 
+type relayResetDeadlineBackend struct {
+	net.Conn
+	source *smux.Stream
+}
+
+func (c relayResetDeadlineBackend) Write(p []byte) (int, error) {
+	// Clear the read deadline before the relay starts its next read.
+	_ = c.source.SetReadDeadline(time.Time{})
+	return c.Conn.Write(p)
+}
+
+func TestWSSMuxRelayContinuesAfterWindowUpdateDeadline(t *testing.T) {
+	left, right := net.Pipe()
+	updateStarted, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	wire := &relayFINWire{Conn: right, started: sync.OnceFunc(func() { close(updateStarted) }), resume: resume}
+	_, session, remote, stream := newHalfCloseMuxPairOn(t, left, wire, 64<<10)
+	end, peer := muxTCPDestination(t)
+	wire.hold.Store(true)
+
+	deadline := time.Now().Add(2 * time.Second)
+	_ = stream.SetReadDeadline(deadline)
+	_ = peer.SetReadDeadline(deadline)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		transferDataFramed(metrics.CountedConn(stream), relayResetDeadlineBackend{Conn: end, source: stream},
+			quietLogger(), nil, 0, false, 0, NewMuxRelayBufferBudget(2), nil)
+	}()
+	t.Cleanup(func() {
+		release()
+		session.Close()
+		<-done
+	})
+
+	const first, next = "first", "next"
+	if _, err := remote.Write([]byte(first)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-updateStarted:
+	case <-time.After(time.Second):
+		t.Fatal("carrier writer did not reach the window update")
+	}
+	// Let the read expire while its UPD is blocked in the carrier. TCP can
+	// still accept the payload and clear the deadline on progress.
+	_ = stream.SetReadDeadline(time.Now().Add(-time.Second))
+	got := make([]byte, len(first))
+	if _, err := io.ReadFull(peer, got); err != nil || string(got) != first {
+		t.Fatalf("first TCP payload = %q, %v", got, err)
+	}
+
+	release()
+	if _, err := remote.Write([]byte(next)); err != nil {
+		t.Fatal(err)
+	}
+	got = make([]byte, len(next))
+	if _, err := io.ReadFull(peer, got); err != nil || string(got) != next {
+		t.Fatalf("next TCP payload = %q, %v", got, err)
+	}
+}
+
 func TestWSMuxRelayClosesBackendWhileFINIsBlocked(t *testing.T) {
 	a, b := net.Pipe()
 	finStarted, resume := make(chan struct{}), make(chan struct{})

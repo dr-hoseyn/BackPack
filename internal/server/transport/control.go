@@ -170,13 +170,37 @@ func (r *runState) context() context.Context {
 	return r.ctx
 }
 
+// updateCurrent orders a live generation's state publication against set and stop.
+// The update must not wait on I/O.
+func (r *runState) updateCurrent(ctx context.Context, update func()) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.ctx != ctx || ctx.Err() != nil {
+		return false
+	}
+	update()
+	return true
+}
+
+// webSocketControl returns the socket the listener may close, even after its
+// own context ends. Taking a snapshot leaves the socket close outside the lock.
+func (r *runState) webSocketControl(ctx context.Context, control *wsControl) *websocket.Conn {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.ctx != ctx {
+		return nil
+	}
+	return control.Get()
+}
+
 // stop cancels the current run if there is one.
 func (r *runState) stop() {
-	r.mu.RLock()
-	cancel := r.cancel
-	r.mu.RUnlock()
-	if cancel != nil {
-		cancel()
+	// Let any in-flight publication finish before the restart closes its
+	// socket. Further updates will observe the canceled context.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cancel != nil {
+		r.cancel()
 	}
 }
 
