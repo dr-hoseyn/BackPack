@@ -13,7 +13,11 @@ if sys.argv[2:] == ["--buffers"]:
     anchor = "case <-tickerPing.C:\n"
     if text.count(anchor) != 1:
         raise SystemExit("expected exactly one smux keepalive send case")
-    session.write_text(text.replace(anchor, anchor + "\t\t\ts.traceReceiveAndWriteQueues()\n"))
+    text = text.replace(anchor, anchor + "\t\t\ts.traceReceiveAndWriteQueues()\n")
+    anchor = "func (s *Session) waitReceiveCapacity(streamClosed, peerFinished <-chan struct{}) bool {\n"
+    if text.count(anchor) != 1:
+        raise SystemExit("expected exactly one smux receive-capacity wait")
+    session.write_text(text.replace(anchor, anchor + "\tdefer s.traceReceivePressure(time.Now())\n"))
     stream = smux / "stream.go"
     text = stream.read_text()
     anchor = "func (s *stream) sendWindowUpdate(consumed uint32) error {\n"
@@ -35,9 +39,17 @@ func (s *Session) traceReceiveAndWriteQueues() {
         return
     }
     receive := s.config.MaxReceiveBuffer - int(atomic.LoadInt32(&s.bucket))
-    fmt.Fprintf(os.Stderr, "WSSMUX_BUFFER at_us=%d local=%s peer=%s streams=%d receive_bytes=%d shaper_input=%d shaper_ready=%d owned_payloads=%d\\n",
-        time.Now().UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.NumStreams(),
+    fmt.Fprintf(os.Stderr, "WSSMUX_BUFFER at_us=%d local=%s peer=%s version=%d streams=%d receive_bytes=%d shaper_input=%d shaper_ready=%d owned_payloads=%d\\n",
+        time.Now().UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.config.Version, s.NumStreams(),
         receive, len(s.shaper), s.sq.Len(), s.writePayloads.Load())
+}
+
+func (s *Session) traceReceivePressure(start time.Time) {
+    elapsed := time.Since(start)
+    if s.config.ReadControlWhenFull && elapsed >= 10*time.Millisecond {
+        fmt.Fprintf(os.Stderr, "WSSMUX_RECV_WAIT at_us=%d local=%s peer=%s version=%d wait_us=%d\\n",
+            start.UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.config.Version, elapsed.Microseconds())
+    }
 }
 
 func (s *stream) traceSlowWindowUpdate(start time.Time) {

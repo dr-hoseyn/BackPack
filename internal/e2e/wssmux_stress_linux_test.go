@@ -61,6 +61,9 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend, token)
 	client := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
 	configureBoundedWSMux(server, client)
+	if os.Getenv("BP_WSSMUX_STRESS_AUTO_MUX") == "1" {
+		server.MuxVersion, client.MuxVersion = 0, 0
+	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
 	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
 	legacyLink := os.Getenv("BP_WSSMUX_STRESS_LATE_MTU") == "1"
@@ -81,7 +84,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	if os.Getenv("BP_WSSMUX_STRESS_EQUAL_RTT") == "1" {
 		victims = nil
 	}
-	t.Logf("STRESS_PATH normal_carriers=%d delayed_carriers=%d", poolSize-len(victims), len(victims))
+	t.Logf("STRESS_PATH normal_carriers=%d delayed_carriers=%d configured_mux_version=%d", poolSize-len(victims), len(victims), server.MuxVersion)
 	if legacyLink {
 		configureAsymmetricLink(t)
 	}
