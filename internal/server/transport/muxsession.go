@@ -220,8 +220,10 @@ func (m muxSession) run(session *smux.Session) {
 	ctx, cancel := context.WithCancel(owner)
 	m.ctx = ctx
 	var relayBudget *handlers.MuxRelayBufferBudget
+	var carrierDone <-chan struct{}
 	if m.relayFrame > 0 {
 		relayBudget = handlers.NewMuxRelayBufferBudget(m.muxVersion)
+		carrierDone = session.CloseChan()
 	}
 	// The mux slot counter. Its capacity is the ceiling on streams in flight on
 	// this session: the loop blocks at the top when it is full, and every path
@@ -504,7 +506,10 @@ func (m muxSession) run(session *smux.Session) {
 				}
 				handlers.TCPConnectionHandler(m.ctx, false,
 					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
-					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose, MuxProgress: m.muxProgress})
+					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{
+						From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose,
+						MuxProgress: m.muxProgress, MuxCarrierDone: carrierDone,
+					})
 				if tracked != nil {
 					tracked.release()
 				}
