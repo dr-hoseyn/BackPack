@@ -174,7 +174,7 @@ func TestWSSMuxDrainAndCarrierLossPreserveQueuedDemand(t *testing.T) {
 	if _, ok := g.capacityRequests.take(); ok {
 		t.Fatal("drain asked for more physical capacity while all slots were still reserved")
 	}
-	repairs := g.carrierRepairs
+	repairs := g.carrierRepairs.wakeups()
 	select {
 	case <-repairs:
 		t.Fatal("repair ran before the failed carrier released its slot")
@@ -218,7 +218,7 @@ func newDrainTestGeneration(t *testing.T) (*WsMuxTransport, *wsMuxGen) {
 	}
 	go s.reconcileDrainCapacity(g)
 	if !g.seat.sit(g.ctx, func() {}, func() {
-		g.carrierRepairs = make(chan int64, 1)
+		g.carrierRepairs = newWSSMuxCarrierRepairs()
 	}, func(context.Context, func()) {}) {
 		t.Fatal("could not install the control owner")
 	}

@@ -5,19 +5,26 @@ import (
 	"sync"
 )
 
-// wssMuxCapacityQueue retains the latest user deadlines when full and
-// sends the most urgent retained request first.
+// wssMuxCapacityQueue sends the most urgent retained request first. Its
+// one-slot channel coalesces wakeups while deadlines wait in the heap.
 type wssMuxCapacityQueue struct {
 	mu        sync.Mutex
 	deadlines capacityDeadlines
 	ready     chan struct{}
+	limit     int // zero retains all live repair requests for a control seat
 }
 
 func newWSSMuxCapacityQueue(size int) *wssMuxCapacityQueue {
+	limit := max(size, 1)
 	return &wssMuxCapacityQueue{
-		deadlines: make(capacityDeadlines, 0, max(size, 1)),
+		deadlines: make(capacityDeadlines, 0, limit),
 		ready:     make(chan struct{}, 1),
+		limit:     limit,
 	}
+}
+
+func newWSSMuxCarrierRepairs() *wssMuxCapacityQueue {
+	return &wssMuxCapacityQueue{ready: make(chan struct{}, 1)}
 }
 
 func (q *wssMuxCapacityQueue) wakeups() <-chan struct{} {
@@ -43,7 +50,18 @@ func (q *wssMuxCapacityQueue) offerOnce(deadline int64) {
 }
 
 func (q *wssMuxCapacityQueue) push(deadline int64) {
-	if len(q.deadlines) < cap(q.deadlines) {
+	if q.limit == 0 {
+		now := nowMillis()
+		if deadline <= now {
+			return
+		}
+		// Even a blocked control loop only retains requests from the live
+		// pairing window. Each carrier loss can need a separate dial.
+		for len(q.deadlines) > 0 && q.deadlines[0] <= now {
+			q.deadlines.removeFirst()
+		}
+		q.deadlines.add(deadline)
+	} else if len(q.deadlines) < q.limit {
 		q.deadlines.add(deadline)
 	} else if deadline > q.deadlines[0] {
 		q.deadlines.replaceFirst(deadline)

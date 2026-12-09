@@ -49,9 +49,9 @@ type controlLoop struct {
 	farewellFlush time.Duration
 	// bye, when set, is said on every way out; see farewell.
 	bye *farewell
-	// carrierRepairs receives deadlines in Unix milliseconds from this
+	// carrierRepairs keeps deadlines in Unix milliseconds from this
 	// control peer's WSSMux carriers.
-	carrierRepairs <-chan int64
+	carrierRepairs *wssMuxCapacityQueue
 	// deferCapacity reports a full physical pool. A nonzero deadline also
 	// queues a request that has not been taken from the timed queue.
 	deferCapacity func(deadline int64) bool
@@ -103,11 +103,20 @@ func (c controlLoop) run() {
 	}
 
 	timedReady := c.timedRequests.wakeups()
+	repairReady := c.carrierRepairs.wakeups()
+	repairsDeferred := false
 	for {
 		select {
-		case deadline := <-c.carrierRepairs:
-			if c.ctx.Err() == nil && nowMillis() < deadline &&
-				!deferCapacity(deadline) && !c.requestConnectionBefore(deadline) {
+		case <-repairReady:
+			if c.ctx.Err() != nil {
+				continue
+			}
+			if deferCapacity(0) {
+				repairsDeferred = true
+				continue
+			}
+			repairsDeferred = false
+			if deadline, ok := c.carrierRepairs.take(); ok && !c.requestConnectionBefore(deadline) {
 				return
 			}
 
@@ -124,6 +133,12 @@ func (c controlLoop) run() {
 			// Leave deadlines queued until a physical release notifies us.
 			if deferCapacity(0) {
 				continue
+			}
+			if repairsDeferred {
+				// Slot releases wake the timed queue. Wake the current seat's
+				// deferred repairs as well, keeping their own deadlines.
+				c.carrierRepairs.notify()
+				repairsDeferred = false
 			}
 			if deadline, ok := c.timedRequests.take(); ok && !c.sendTimedCapacity(deadline) {
 				return

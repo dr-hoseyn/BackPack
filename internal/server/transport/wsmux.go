@@ -49,7 +49,7 @@ type wsMuxGen struct {
 	seat    clientSeat
 	serving sync.Once
 	// carrierRepairs belongs to the current WSSMux seat. Access it under the seat lock.
-	carrierRepairs chan int64
+	carrierRepairs *wssMuxCapacityQueue
 	// replayDemand marks a vacated seat without a carrier to replay user
 	// demand after cleanup. Access it under the seat lock.
 	replayDemand bool
@@ -300,13 +300,13 @@ func (s *WsMuxTransport) control(g *wsMuxGen, ctx context.Context, lost func()) 
 
 // seatClient makes conn this generation's client, in place of whoever was.
 func (s *WsMuxTransport) seatClient(g *wsMuxGen, conn *websocket.Conn) bool {
-	var carrierRepairs chan int64
+	var carrierRepairs *wssMuxCapacityQueue
 	var replayDemand, installed bool
 	accepted := g.seat.sit(g.ctx,
 		func() { s.vacate(g) },
 		func() {
 			if s.config.Mode == config.WSSMUX {
-				carrierRepairs = make(chan int64, max(1, s.config.ChannelSize))
+				carrierRepairs = newWSSMuxCarrierRepairs()
 			}
 			replayDemand, g.replayDemand = g.replayDemand, false
 			g.carrierRepairs = carrierRepairs
@@ -832,7 +832,7 @@ func (s *WsMuxTransport) tlsSettings() network.TLSSettings {
 func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession {
 	frameSize := 0
 	requests := g.reqNewConnChan
-	var carrierRepairs chan<- int64
+	var carrierRepairs *wssMuxCapacityQueue
 	var retryAfterOwnerLoss func(<-chan struct{})
 	if s.config.Mode == config.WSSMUX {
 		frameSize = s.smuxConfig.MaxFrameSize
