@@ -74,9 +74,6 @@ func TestWSSMuxV1FreshAdmissionWithBlockedCarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer slow.Close()
-	if err := slow.(*net.TCPConn).SetReadBuffer(4 << 10); err != nil {
-		t.Fatal(err)
-	}
 	if err := slow.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,9 +115,6 @@ func TestWSSMuxV1FreshAdmissionWithBlockedCarrier(t *testing.T) {
 		t.Errorf("bulk sender advanced during the probes: %d → %d bytes", lastSent, n)
 	}
 
-	if err := slow.(*net.TCPConn).SetReadBuffer(1 << 20); err != nil {
-		t.Fatal(err)
-	}
 	if err := slow.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
