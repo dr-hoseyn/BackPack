@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/xtaci/smux"
 )
 
 func TestWSMuxReadyOrderMatchesFullCongestionOrdering(t *testing.T) {
@@ -649,6 +651,78 @@ func TestWSSMuxInteractiveRTTKeepsAQuietCarrier(t *testing.T) {
 func rankReadyCarrier(candidates []*muxQueueWaiter) muxCarrierChoice {
 	now := time.Now()
 	return preferLowerRTT(candidates, chooseReadyCarrier(candidates, nil), now, false)
+}
+
+func TestWSMuxCarrierRankingWithReceiveBackpressure(t *testing.T) {
+	const capacity = 1024
+	cfg := smux.DefaultConfig()
+	cfg.Version, cfg.MaxFrameSize, cfg.MaxReceiveBuffer, cfg.MaxStreamBuffer = 1, capacity, capacity, capacity
+	cfg.KeepAliveDisabled, cfg.ReadControlWhenFull = true, true
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	_ = left.SetDeadline(deadline)
+	_ = right.SetDeadline(deadline)
+	send, err := smux.Client(left, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer send.Close()
+	receive, err := smux.Server(right, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receive.Close()
+	out, err := send.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = receive.SetDeadline(deadline)
+	in, err := receive.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		_, err := out.Write(make([]byte, capacity+1))
+		written <- err
+	}()
+	for !receive.ReceiveBackpressured() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !receive.ReceiveBackpressured() {
+		t.Fatal("receiver did not wait for buffer space")
+	}
+
+	fast := &muxQueueWaiter{receiveSession: receive, rtt: func(time.Time) time.Duration { return 40 * time.Millisecond }}
+	healthy := &muxQueueWaiter{rtt: func(time.Time) time.Duration { return 200 * time.Millisecond }}
+	if got := rankReadyCarrier([]*muxQueueWaiter{fast, healthy}).waiter; got != healthy {
+		t.Fatal("a blocked receiver displaced the healthy sibling")
+	}
+	healthy.pressure = func() int { return 1 }
+	if got := chooseReadyCarrier([]*muxQueueWaiter{fast, healthy}, nil).waiter; got != healthy {
+		t.Fatal("send pressure outranked a blocked receiver")
+	}
+	if got := chooseReadyCarrier([]*muxQueueWaiter{fast}, nil).waiter; got != fast {
+		t.Fatal("the sole carrier was excluded")
+	}
+	interactive := true
+	fast.interactive.Store(true)
+	if got := chooseReadyCarrier([]*muxQueueWaiter{fast}, &interactive).waiter; got != nil {
+		t.Fatal("a blocked reserve was treated as available for interactive work")
+	}
+
+	_ = in.SetReadDeadline(deadline)
+	if _, err := io.CopyN(io.Discard, in, capacity+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if got := chooseReadyCarrier([]*muxQueueWaiter{fast}, &interactive).waiter; got != fast {
+		t.Fatal("the drained carrier did not become eligible again")
+	}
 }
 
 // The RTT fallback retains readiness order unless a faster ready socket

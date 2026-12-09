@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/xtaci/smux"
 )
 
 // muxLocalQueue has the same capacity and FIFO order as the local channel,
@@ -56,19 +58,20 @@ type muxInteractiveQueue struct {
 }
 
 type muxQueueWaiter struct {
-	ready       chan struct{}
-	slots       chan struct{}
-	done        <-chan struct{}
-	ownerDone   <-chan struct{}
-	lastUse     uint64
-	readySince  uint64 // queue version when added to readyWaiters, or zero when absent
-	warm        bool
-	interactive atomic.Bool
-	pressure    func() int
-	rtt         func(time.Time) time.Duration
-	bulk        func() bool
-	bulkStreams atomic.Int32
-	draining    func() bool
+	ready          chan struct{}
+	slots          chan struct{}
+	done           <-chan struct{}
+	ownerDone      <-chan struct{}
+	lastUse        uint64
+	readySince     uint64 // queue version when added to readyWaiters, or zero when absent
+	warm           bool
+	interactive    atomic.Bool
+	pressure       func() int
+	receiveSession *smux.Session // set for WSSMux v1
+	rtt            func(time.Time) time.Duration
+	bulk           func() bool
+	bulkStreams    atomic.Int32
+	draining       func() bool
 }
 
 func (w *muxQueueWaiter) isClosed() bool {
@@ -77,6 +80,10 @@ func (w *muxQueueWaiter) isClosed() bool {
 
 func (w *muxQueueWaiter) unavailable() bool {
 	return w.isClosed() || (w.draining != nil && w.draining())
+}
+
+func (w *muxQueueWaiter) receiveBlocked() bool {
+	return w.receiveSession != nil && w.receiveSession.ReceiveBackpressured()
 }
 
 func muxCarrierClosed(done <-chan struct{}) bool {
@@ -437,9 +444,10 @@ func (q *muxLocalQueue) notifyBalanced() {
 }
 
 type muxCarrierChoice struct {
-	waiter   *muxQueueWaiter
-	pressure int
-	rtt      time.Duration
+	waiter         *muxQueueWaiter
+	pressure       int
+	receiveBlocked bool
+	rtt            time.Duration
 }
 
 func (q *muxLocalQueue) applyDrain(update func()) {
@@ -486,6 +494,9 @@ func (q *muxLocalQueue) rankReadyCarriers(ctx context.Context) {
 // count changed healthy scheduling and regressed fresh-user latency in controls.
 // TCP send pressure only observes one direction. Allow a quiet carrier with a
 // small send queue to beat a carrier carrying bulk in either direction.
+// A WSSMux v1 receiver blocked on its shared buffer cannot read frames for
+// any stream. Prefer a carrier that is still receiving, with the usual
+// ranking as a fallback when all eligible carriers are blocked.
 // An interactive request prefers the reserve while it is quiet. For ordinary
 // traffic, rank ordinary carriers even under pressure to keep the reserve free.
 func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrierChoice {
@@ -495,6 +506,10 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 	var bestBulkStreams int32
 	for _, waiter := range candidates {
 		if waiter.unavailable() || (preferred != nil && waiter.interactive.Load() != *preferred) {
+			continue
+		}
+		receiveBlocked := waiter.receiveBlocked()
+		if receiveBlocked && ((best.waiter != nil && !best.receiveBlocked) || (preferred != nil && *preferred)) {
 			continue
 		}
 		pressure := 0
@@ -512,16 +527,16 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 			recent = 1
 		}
 		bulkStreams := waiter.bulkStreams.Load()
-		if pressure == 0 && recent == 0 && bulkStreams == 0 {
-			return muxCarrierChoice{waiter: waiter, pressure: pressure}
+		if !receiveBlocked && pressure == 0 && recent == 0 && bulkStreams == 0 {
+			return muxCarrierChoice{waiter: waiter}
 		}
 		score := pressure
 		if recent != 0 || bulkStreams > 0 {
 			score += recentBulkPenalty
 		}
-		if best.waiter == nil || score < bestScore || (score == bestScore && (pressure < best.pressure ||
+		if best.waiter == nil || (best.receiveBlocked && !receiveBlocked) || score < bestScore || (score == bestScore && (pressure < best.pressure ||
 			(pressure == best.pressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
-			best = muxCarrierChoice{waiter: waiter, pressure: pressure}
+			best = muxCarrierChoice{waiter: waiter, pressure: pressure, receiveBlocked: receiveBlocked}
 			bestScore, bestRecent, bestBulkStreams = score, recent, bulkStreams
 		}
 	}
@@ -565,7 +580,7 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		}
 		// Reading a cached RTT does not touch the socket. Check lifecycle
 		// here, where the candidate can actually displace the current best.
-		if waiter.unavailable() {
+		if waiter.unavailable() || waiter.receiveBlocked() != preferred.receiveBlocked {
 			continue
 		}
 		pressure := 0
@@ -584,7 +599,7 @@ func preferLowerRTT(candidates []*muxQueueWaiter, preferred muxCarrierChoice, no
 		if best.waiter == nil || rtt < best.rtt || (rtt == best.rtt &&
 			(pressure < best.pressure || (pressure == best.pressure &&
 				((bestRecentBulk && !recentBulk) || (bestRecentBulk == recentBulk && bulkStreams < bestBulkStreams))))) {
-			best = muxCarrierChoice{waiter: waiter, pressure: pressure, rtt: rtt}
+			best = muxCarrierChoice{waiter: waiter, pressure: pressure, receiveBlocked: preferred.receiveBlocked, rtt: rtt}
 			bestRecentBulk, bestBulkStreams = recentBulk, bulkStreams
 		}
 	}

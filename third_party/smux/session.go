@@ -388,6 +388,12 @@ func (s *Session) WireClosed() <-chan struct{} {
 	return s.wireClosed
 }
 
+// ReceiveBackpressured reports whether the receive loop is waiting for
+// space in the shared receive buffer.
+func (s *Session) ReceiveBackpressured() bool {
+	return s.receiveActivity.Load() == receiveBackpressured
+}
+
 // notifyBucket wakes recvLoop after receive-buffer capacity becomes available.
 func (s *Session) notifyBucket() {
 	select {
