@@ -909,13 +909,52 @@ func (s *Session) tryQueueWindowUpdate(st *stream, consumed uint32) bool {
 	default:
 	}
 	select {
-	case s.shaper <- writeRequest{
-		class: CLSCTRL, frame: newFrame(2, cmdUPD, st.id),
-		seq: s.requestID.Add(1), consumed: consumed,
-	}:
+	case s.shaper <- s.windowUpdateRequest(st.id, consumed):
 		return true
 	default:
 		return false
+	}
+}
+
+func (s *Session) windowUpdateRequest(streamID, consumed uint32) writeRequest {
+	return writeRequest{
+		class: CLSCTRL, frame: newFrame(2, cmdUPD, streamID),
+		seq: s.requestID.Add(1), consumed: consumed,
+	}
+}
+
+// retryWindowUpdateAdmission waits for admission, but incoming bytes can wake the
+// reader before the queue has room. The reader retries the cumulative credit
+// the next time it runs out of buffered data.
+func (s *Session) retryWindowUpdateAdmission(st *stream, consumed uint32) error {
+	s.writeReqLock.RLock()
+	defer s.writeReqLock.RUnlock()
+
+	if s.IsClosed() {
+		return nil
+	}
+	select {
+	case s.shaper <- s.windowUpdateRequest(st.id, consumed):
+		return nil
+	case <-st.chReaderWakeup:
+		st.windowUpdatePending.Store(true)
+		return nil
+	case <-st.readDeadline.Done():
+		st.windowUpdatePending.Store(true)
+		st.wakeupReader()
+		return ErrTimeout
+	case <-st.chFinEvent:
+		return nil
+	case <-st.die:
+		return io.ErrClosedPipe
+	case <-s.die:
+		return nil
+	case <-s.chSocketReadError:
+		return nil
+	case <-s.chProtoError:
+		return nil
+	case <-s.chSocketWriteError:
+		return s.socketWriteError
 	}
 }
 

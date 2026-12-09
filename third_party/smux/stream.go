@@ -79,7 +79,7 @@ type stream struct {
 	numRead             uint32        // count num of bytes read
 	numWritten          atomic.Uint32 // count num of bytes written
 	incr                uint32        // bytes sent since last window update
-	windowUpdatePending atomic.Bool   // a timed-out receive-credit update needs retrying
+	windowUpdatePending atomic.Bool   // a deferred receive-credit update needs retrying
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -378,6 +378,9 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 				// credit and can report the deadline when we need more data.
 				err = nil
 			}
+		} else if s.sess.config.AsyncWindowUpdates && s.windowUpdatePending.Load() {
+			// A second reader may have gone to sleep during the retry.
+			s.wakeupReader()
 		}
 		s.tryHalfCloseCleanup()
 		return n, err
@@ -602,6 +605,9 @@ func (s *stream) waitReadV2() error {
 		s.bufferLock.Lock()
 		consumed := s.numRead
 		s.bufferLock.Unlock()
+		if s.sess.config.AsyncWindowUpdates {
+			return s.sess.retryWindowUpdateAdmission(s, consumed)
+		}
 		if err := s.sendWindowUpdate(consumed); err != nil {
 			return err
 		}

@@ -188,6 +188,45 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 	}
 }
 
+func TestPendingAsyncWindowUpdateDoesNotBlockNewData(t *testing.T) {
+	s := newUnitTestStream()
+	s.sess.config.Version = 2
+	s.sess.config.AsyncWindowUpdates = true
+	s.sess.shaper = make(chan writeRequest, 1)
+	s.sess.shaper <- writeRequest{class: CLSCTRL, frame: newFrame(2, cmdNOP, 0)}
+	s.windowUpdatePending.Store(true)
+
+	deadline := time.Now().Add(time.Second)
+	if err := s.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var got [1]byte
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(s, got[:])
+		read <- err
+	}()
+
+	// Deliver the peer's next byte while the read is retrying its credit.
+	for s.windowUpdatePending.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.windowUpdatePending.Load() {
+		t.Fatal("reader did not start retrying its pending credit")
+	}
+	chunk := defaultAllocator.Get(1)
+	(*chunk)[0] = 0x79
+	s.pushBytes(chunk)
+	s.wakeupReader()
+
+	if err := <-read; err != nil || got[0] != 0x79 {
+		t.Fatalf("read got %x, %v; want incoming data despite the full shaper", got, err)
+	}
+	if !s.windowUpdatePending.Load() {
+		t.Fatal("pending credit was lost while delivering new data")
+	}
+}
+
 func TestReadCreditRetryStopsAtPeerFIN(t *testing.T) {
 	for _, test := range []struct {
 		name        string
