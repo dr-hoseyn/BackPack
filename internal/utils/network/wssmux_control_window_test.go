@@ -30,12 +30,23 @@ func (w *wssMuxPausedWriter) WriteBuffers(v [][]byte) (int, error) {
 }
 
 func TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked(t *testing.T) {
+	t.Run("first read", func(t *testing.T) {
+		testWSSMuxIncomingDataWhileCreditWriterIsBlocked(t, false)
+	})
+	t.Run("established stream", func(t *testing.T) {
+		testWSSMuxIncomingDataWhileCreditWriterIsBlocked(t, true)
+	})
+}
+
+func testWSSMuxIncomingDataWhileCreditWriterIsBlocked(t *testing.T, established bool) {
+	t.Helper()
+	const streamWindow = 64 << 10
 	server, client, _ := announcementPair(t, true, true)
 	outgoing := &wssMuxPausedWriter{
 		Conn: WSMuxStream(server), entered: make(chan struct{}), release: make(chan struct{}), pause: true,
 	}
 	cfg := WSMuxSessionConfig(2, MuxSettings{
-		MaxFrameSize: 16 << 10, MaxStreamBuffer: 64 << 10, MaxReceiveBuffer: 256 << 10,
+		MaxFrameSize: 16 << 10, MaxStreamBuffer: streamWindow, MaxReceiveBuffer: 256 << 10,
 	}, true)
 	cfg.KeepAliveDisabled = true
 	a, err := smux.Client(outgoing, cfg)
@@ -69,6 +80,20 @@ func TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked(t *testing.T) {
 	}
 	bulkA, bulkB := open()
 	probeA, probeB := open()
+	if established {
+		// Advertise the window while the writer is available, then consume
+		// just under the next update threshold on the same stream.
+		for _, size := range []int{1, streamWindow/2 - 1} {
+			prefix := bytes.Repeat([]byte{0x2a}, size)
+			if _, err := probeB.Write(prefix); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, size)
+			if _, err := io.ReadFull(probeA, got); err != nil || !bytes.Equal(got, prefix) {
+				t.Fatalf("established stream payload: %v", err)
+			}
+		}
+	}
 	bulk := bytes.Repeat([]byte{0x42}, 12<<10)
 	bulkDone := make(chan error, 1)
 	go func() {
@@ -81,8 +106,8 @@ func TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked(t *testing.T) {
 		t.Fatal("bulk frame did not reach the carrier")
 	}
 
-	// The first probe read advertises a v2 receive window. The probe must
-	// reach the local reader even while its UPD waits behind the bulk frame.
+	// This read either advertises the initial window or crosses the next
+	// update threshold. Its UPD must not hold incoming bytes behind bulk.
 	probe := []byte("interactive bytes on the reverse direction")
 	if _, err := probeB.Write(probe); err != nil {
 		t.Fatal(err)
