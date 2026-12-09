@@ -707,6 +707,24 @@ func TestWSMuxCarrierRankingWithReceiveBackpressure(t *testing.T) {
 	if got := chooseReadyCarrier([]*muxQueueWaiter{fast}, nil).waiter; got != fast {
 		t.Fatal("the sole carrier was excluded")
 	}
+	t.Run("healthy sibling becomes ready before dequeue", func(t *testing.T) {
+		q := newBalancedMuxLocalQueue(1)
+		blocked := wsMuxWaiter(1, nil)
+		blocked.receiveSession = receive
+		sibling := wsMuxWaiter(1, nil)
+		q.wait(blocked)
+		q.push(LocalTCPConn{timeCreated: 1}, nil)
+		if q.selected != blocked {
+			t.Fatal("the only ready carrier was not selected")
+		}
+		q.wait(sibling)
+		if _, ok := q.popFor(blocked); ok {
+			t.Fatal("the blocked carrier dequeued work after the healthy sibling became ready")
+		}
+		if conn, ok := q.popFor(sibling); !ok || conn.timeCreated != 1 {
+			t.Fatalf("the healthy carrier did not receive the original queued request: %v", ok)
+		}
+	})
 	interactive := true
 	fast.interactive.Store(true)
 	if got := chooseReadyCarrier([]*muxQueueWaiter{fast}, &interactive).waiter; got != nil {

@@ -776,11 +776,15 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		return LocalTCPConn{}, false
 	}
 	entries := &q.entries
+	var reserved *muxQueueWaiter
 	if i := q.interactive; i != nil {
 		// Keep the class that was used to choose the carrier across wakeup.
 		interactive := i.next(q.entries.Len())
 		if waiter != nil && q.selected == waiter {
 			interactive = i.selected
+			if !interactive {
+				reserved = i.reserved
+			}
 			if !interactive && waiter == i.reserved && i.hasOrdinaryCarrier() {
 				// The reserve was the only carrier when ranked. Reassign
 				// this user if an ordinary carrier has since become live.
@@ -791,6 +795,17 @@ func (q *muxLocalQueue) popForAdmission(waiter *muxQueueWaiter, done <-chan stru
 		}
 		if interactive {
 			entries = &i.entries
+		}
+	}
+	if waiter != nil && len(q.readyWaiters) > 1 && waiter.receiveBlocked() {
+		// Another opener can become ready after the fallback was selected.
+		// Leave the request in place so ranking can use the available sibling.
+		for _, sibling := range q.readyWaiters {
+			if sibling != waiter && sibling != reserved && !sibling.unavailable() && !sibling.receiveBlocked() {
+				q.clearSelection(waiter)
+				q.notify()
+				return LocalTCPConn{}, false
+			}
 		}
 	}
 	var choice muxCarrierChoice
