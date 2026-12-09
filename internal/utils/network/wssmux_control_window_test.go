@@ -112,13 +112,16 @@ func testWSSMuxIncomingDataWhileCreditWriterIsBlocked(t *testing.T, established 
 	if _, err := probeB.Write(probe); err != nil {
 		t.Fatal(err)
 	}
+	const readBudget = 250 * time.Millisecond
 	start := time.Now()
-	_ = probeA.SetReadDeadline(start.Add(250 * time.Millisecond))
+	_ = probeA.SetReadDeadline(start.Add(readBudget))
 	got := make([]byte, len(probe))
 	n, err := probeA.ReadCoalesced(got)
 	elapsed := time.Since(start)
-	if err != nil || n != len(probe) || !bytes.Equal(got, probe) {
+	if err != nil || n != len(probe) || !bytes.Equal(got, probe) || elapsed >= readBudget {
 		t.Errorf("incoming probe after %v with carrier write held: %d bytes, %v", elapsed, n, err)
+	} else {
+		t.Logf("delivered inbound probe in %v with the outbound writer held", elapsed)
 	}
 	unblock()
 
@@ -144,9 +147,6 @@ func testWSSMuxIncomingDataWhileCreditWriterIsBlocked(t *testing.T, established 
 	}
 	if err := <-tailDone; err != nil {
 		t.Fatal(err)
-	}
-	if err == nil {
-		t.Logf("delivered inbound probe in %v with the outbound writer held", elapsed)
 	}
 }
 
