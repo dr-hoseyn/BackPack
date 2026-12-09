@@ -96,6 +96,7 @@ func TestStreamReadReturnsForcedClose(t *testing.T) {
 
 func TestSessionCloseRecyclesStreamBuffers(t *testing.T) {
 	s := newUnitTestStream()
+	s.PreserveCompletedReads()
 	conn, peer := net.Pipe()
 	defer peer.Close()
 	s.sess.conn = conn
@@ -127,6 +128,60 @@ func TestSessionCloseRecyclesStreamBuffers(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&s.sess.bucket); got != int32(s.sess.config.MaxReceiveBuffer) {
 		t.Fatalf("receive bucket = %d; want %d", got, s.sess.config.MaxReceiveBuffer)
+	}
+}
+
+func TestSessionCloseReleasesCompletedReceiveBuffers(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		for _, deliver := range []bool{false, true} {
+			t.Run(fmt.Sprintf("v%d/deliver=%t", version, deliver), func(t *testing.T) {
+				s := newUnitTestStream()
+				sess := s.sess
+				conn, peer := net.Pipe()
+				defer peer.Close()
+				sess.conn = conn
+				sess.config.Version = version
+				sess.die = make(chan struct{})
+				s.PreserveCompletedReads()
+
+				for _, payload := range []string{"buffered ", "reply"} {
+					buf := defaultAllocator.Get(len(payload))
+					copy(*buf, payload)
+					s.pushBytes(buf)
+				}
+				const want = "buffered reply"
+				capacity := int32(sess.config.MaxReceiveBuffer)
+				atomic.StoreInt32(&sess.bucket, capacity-int32(len(want)))
+				s.fin()
+				sess.notifyReadError(errors.New("carrier lost"))
+				if err := sess.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if sess.streams[s.id] != s {
+					t.Fatal("session dropped a reply after receiving its FIN")
+				}
+				if version == 2 {
+					atomic.StoreUint32(&s.peerWindow, 0)
+					s.SetWriteDeadline(time.Now().Add(time.Second))
+					if _, err := s.Write([]byte("request")); err != io.ErrClosedPipe {
+						t.Fatalf("write with an exhausted peer window after carrier loss = %v", err)
+					}
+				}
+				if deliver {
+					got, err := io.ReadAll(s)
+					if err != nil || string(got) != want {
+						t.Fatalf("retained reply = %q, %v", got, err)
+					}
+				}
+				_ = s.Close()
+				if len(sess.streams) != 0 || s.bufferRing.len() != 0 {
+					t.Fatalf("closed reply left %d streams and %d receive buffers", len(sess.streams), s.bufferRing.len())
+				}
+				if got := atomic.LoadInt32(&sess.bucket); got != capacity {
+					t.Fatalf("receive bucket = %d, want %d", got, capacity)
+				}
+			})
+		}
 	}
 }
 

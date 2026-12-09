@@ -252,8 +252,15 @@ func (m muxSession) run(session *smux.Session) {
 	}
 	defer func() {
 		stop()
-		cancel()
-		session.Close()
+		if carrierDone != nil {
+			// Mark the carrier closed before canceling relays. Its TCP copies
+			// may still be delivering a reply whose peer FIN already arrived.
+			session.CloseAsync()
+			cancel()
+		} else {
+			cancel()
+			session.Close()
+		}
 		// A user can queue after idle retirement commits but before the
 		// closing carrier returns its physical admission slot.
 		checkQueuedDemand := m.repairPendingOnLoss && (!retired || m.admissionReleased != nil)
