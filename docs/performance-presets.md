@@ -119,4 +119,4 @@ calling a deployment a verified 500 Mbit/s link.
 
 [← Back to the docs index](README.md)
 
-*Last verified against Backpack v1.28.1 (2026-12-08)*
+*Last verified against Backpack v1.28.2 (2026-12-09)*

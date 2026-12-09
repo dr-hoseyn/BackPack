@@ -196,4 +196,4 @@ KCP و QUIC، فالبک هنگام شکست اتصال را حفظ می‌کن�
 
 ---
 
-*Last verified against Backpack v1.28.1 (2026-12-08)*
+*Last verified against Backpack v1.28.2 (2026-12-09)*

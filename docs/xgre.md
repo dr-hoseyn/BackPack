@@ -93,4 +93,4 @@ MTU را متناسب کاهش بده. تنظیم `gre_ignore_df` محلی اس�
 
 </div>
 
-Last verified against Backpack v1.28.1 (2026-12-08)
+Last verified against Backpack v1.28.2 (2026-12-09)

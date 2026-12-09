@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.28.2 — 2026-12-09
+
+- Keep WSSMux streams reading when flow-control updates are delayed and
+  preserve keepalive and stream shutdown under receive pressure.
+- Deliver the remaining bytes of completed TCP replies after the WSSMux
+  carrier closes. Report interrupted replies as errors so clients can
+  distinguish a truncated response from a complete one.
+- Preserve pending carrier repairs during control reconnects and report server
+  readiness from live data carriers. Use available receive capacity sooner
+  when several streams share the same carrier.
+- Start WSSMux TCP relay directions with 2 KiB buffers and grow them for bulk
+  traffic. Reuse WebSocket buffers and reduce allocation overhead in stream
+  and capacity queues. Grow forwarded UDP receive queues on demand.
+- Extend WSSMux regression tests for repeated carrier loss, delayed paths,
+  concurrent TCP replies and flows under receive pressure.
+
+<div dir="rtl">
+
+وقتی ارسال پیام‌های کنترل جریان WSSMux به تأخیر می‌افتد، استریم‌ها همچنان
+می‌توانند داده دریافت کنند. اگر مسیر پس از پایان پاسخ TCP بسته شود، بایت‌های
+باقی‌ماندهٔ پاسخ به کاربر می‌رسند. قطع پاسخ در میانهٔ انتقال به‌عنوان خطا
+گزارش می‌شود.
+
+در زمان وصل مجدد کانال کنترل، درخواست‌های بازیابی مسیر داده حفظ می‌شوند و
+آمادگی سرور بر اساس مسیرهای فعال گزارش می‌شود. بافر اولیهٔ رلهٔ TCP به
+۲ کیبی‌بایت کاهش یافته و برای انتقال حجیم بزرگ‌تر می‌شود. صف دریافت UDP نیز
+در صورت نیاز رشد می‌کند.
+
+</div>
+
 ## v1.28.1 — 2026-12-08
 
 - Recover WSSMux data capacity sooner after interrupted upgrades or control

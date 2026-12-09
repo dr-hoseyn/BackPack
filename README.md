@@ -1,5 +1,9 @@
 # dr-hoseyn fork
 
+**v1.28.2** improves WSSMux recovery and flow control, preserves completed
+TCP replies across carrier shutdown, and reduces per-stream memory overhead.
+[Release notes](CHANGELOG.md#v1282--2026-12-09).
+
 **v1.28.1** restores WSSMux data capacity sooner after interruptions, uses
 fewer memory allocations for writes, and improves forwarded UDP and fallback
 validation. [Release notes](CHANGELOG.md#v1281--2026-12-08).

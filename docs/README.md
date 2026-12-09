@@ -103,4 +103,4 @@ Reference pages: what each part of Backpack **is**, and every setting it has.
 
 ---
 
-*Last verified against Backpack v1.28.1 (2026-12-08)*
+*Last verified against Backpack v1.28.2 (2026-12-09)*

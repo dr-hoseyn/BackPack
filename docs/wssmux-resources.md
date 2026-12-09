@@ -228,9 +228,9 @@ default keepalive period) on deployments that see the half-open pile-up.
 
 <div dir="rtl">
 
-بافر هر جهت TCP از ۱۶ کیلوبایت شروع می‌شود و پس از یک خواندن کامل، برای انتقال
-حجیم به ۶۴ کیلوبایت رشد می‌کند. صرفه‌جویی ۷۵ درصدی مربوط به همین بافرِ جهت‌های
-کوچک و بیکار است؛ کاهش کل RAM به بار، TLS و سوکت‌ها بستگی دارد.
+بافر هر جهت رلهٔ TCP در WSSMux از ۲ کیبی‌بایت شروع می‌شود و برای انتقال
+حجیم می‌تواند به ۱۶ و سپس ۶۴ کیبی‌بایت برسد. کاهش مصرف کل حافظه به بار،
+TLS و بافرهای سوکت بستگی دارد.
 
 در WS Mux و WSS Mux، نشست‌های اضافی فقط وقتی هیچ استریم یا کاربر باز ندارند و
 ۶۰ ثانیه بیکار بوده‌اند بسته می‌شوند. حداقل پول حفظ می‌شود و کاربر ساکت قطع
@@ -242,4 +242,4 @@ default keepalive period) on deployments that see the half-open pile-up.
 
 </div>
 
-Last verified against Backpack v1.28.1 (2026-12-08)
+Last verified against Backpack v1.28.2 (2026-12-09)

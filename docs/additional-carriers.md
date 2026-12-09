@@ -95,4 +95,4 @@ TLS و gRPC با اثرانگشت مرورگر، SSH با کلید میزبان 
 
 </div>
 
-*Last verified against Backpack v1.28.1 (2026-12-08)*
+*Last verified against Backpack v1.28.2 (2026-12-09)*
