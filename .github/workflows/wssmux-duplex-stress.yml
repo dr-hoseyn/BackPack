@@ -10,6 +10,10 @@ on:
         description: Run an identical 50-minute lossy duplex workload per revision
         type: boolean
         default: false
+      sustained_equal_rtt:
+        description: Use the same round-trip delay for every carrier in the sustained comparison
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/wssmux-duplex-stress.yml'
@@ -186,6 +190,7 @@ jobs:
     timeout-minutes: 125
     env:
       BASELINE_REF: ${{ inputs.baseline_ref || 'refs/remotes/origin/main' }}
+      EQUAL_RTT: ${{ inputs.sustained_equal_rtt && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -216,6 +221,7 @@ jobs:
             prefix="$RUNNER_TEMP/stress-$kind"
             if ! sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
                 BP_WSSMUX_STRESS_DURATION=50m BP_WSSMUX_STRESS_LOSS=0.1% BP_WSSMUX_STRESS_COMPARE=1 \
+                BP_WSSMUX_STRESS_EQUAL_RTT="$EQUAL_RTT" \
                 BP_WSSMUX_STRESS_TRACE="$prefix.trace" BP_WSSMUX_STRESS_SOCKETS="$prefix.sockets" BIN="$prefix" \
                 unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 56m' \
                 2>&1 | tee "$prefix.log"; then

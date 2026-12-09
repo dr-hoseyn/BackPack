@@ -78,6 +78,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	slices.Sort(ports)
 	victims := ports[poolSize/2:]
+	if os.Getenv("BP_WSSMUX_STRESS_EQUAL_RTT") == "1" {
+		victims = nil
+	}
+	t.Logf("STRESS_PATH normal_carriers=%d delayed_carriers=%d", poolSize-len(victims), len(victims))
 	if legacyLink {
 		configureAsymmetricLink(t)
 	}
@@ -353,8 +357,9 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		stressPercentile(samples, 50), stressPercentile(samples, 95), stressPercentile(samples, 99), lockP99, peakG, peakFD, peakHeap, after.Maxrss,
 		finalMem.NumGC-initialMem.NumGC, finalMem.PauseTotalNs-initialMem.PauseTotalNs,
 		stressMbps(received, elapsed), stressMbps(goodput, elapsed), stressMbps(up, elapsed), stressMbps(down, elapsed))
-	for _, device := range []string{"bpnormal", "bpvictim0"} {
-		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", device))
+	t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", "bpnormal"))
+	if len(victims) > 0 {
+		t.Log(asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", "bpvictim0"))
 	}
 }
 
