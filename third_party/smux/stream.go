@@ -80,7 +80,7 @@ type stream struct {
 	numRead             uint32        // count num of bytes read
 	numWritten          atomic.Uint32 // count num of bytes written
 	incr                uint32        // bytes sent since last window update
-	windowUpdatePending atomic.Bool   // a timed-out receive-credit update needs retrying
+	windowUpdatePending atomic.Bool   // a deferred receive-credit update needs retrying
 
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
@@ -373,12 +373,15 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 
 		// Report consumption when the update threshold has been reached.
 		if notify {
-			err = s.sendWindowUpdate(consumed)
+			err = s.reportReadCredit(consumed)
 			if err == ErrTimeout {
 				// The payload read succeeded. waitReadV2 retries pending
 				// credit and can report the deadline when we need more data.
 				err = nil
 			}
+		} else if s.sess.config.AsyncWindowUpdates && s.windowUpdatePending.Load() {
+			// A second reader may have gone to sleep during the retry.
+			s.wakeupReader()
 		}
 		s.tryHalfCloseCleanup()
 		return n, err
@@ -497,14 +500,14 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 
 			if ew != nil {
 				if notify {
-					_ = s.sendWindowUpdate(consumed)
+					_ = s.reportReadCredit(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, ew
 			}
 			if nw != len(buf) {
 				if notify {
-					_ = s.sendWindowUpdate(consumed)
+					_ = s.reportReadCredit(consumed)
 				}
 				s.tryHalfCloseCleanup()
 				return n, io.ErrShortWrite
@@ -514,7 +517,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 			if notify {
 				// Keep draining buffered data when only the credit update
 				// timed out. waitReadV2 handles the pending update.
-				if err := s.sendWindowUpdate(consumed); err != nil && err != ErrTimeout {
+				if err := s.reportReadCredit(consumed); err != nil && err != ErrTimeout {
 					s.tryHalfCloseCleanup()
 					return n, err
 				}
@@ -533,6 +536,20 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 			return n, ew
 		}
 	}
+}
+
+func (s *stream) reportReadCredit(consumed uint32) error {
+	if !s.sess.config.AsyncWindowUpdates {
+		return s.sendWindowUpdate(consumed)
+	}
+	if !s.sess.tryQueueWindowUpdate(s, consumed) {
+		// If the bounded queue is full, waitReadV2 retries with the
+		// latest cumulative credit before waiting for more peer data.
+		if !s.windowUpdatePending.Swap(true) {
+			s.wakeupReader()
+		}
+	}
+	return nil
 }
 
 // sendWindowUpdate reports the number of bytes consumed and the receive window to the peer.
@@ -589,6 +606,9 @@ func (s *stream) waitReadV2() error {
 		s.bufferLock.Lock()
 		consumed := s.numRead
 		s.bufferLock.Unlock()
+		if s.sess.config.AsyncWindowUpdates {
+			return s.sess.retryWindowUpdateAdmission(s, consumed)
+		}
 		if err := s.sendWindowUpdate(consumed); err != nil {
 			return err
 		}

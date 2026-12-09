@@ -29,6 +29,7 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 	settings.MaxFrameSize = WSMuxFrameSize(settings.MaxFrameSize, secure)
 	session := SmuxConfig(ResolveStaticMuxVersion(version), settings)
 	session.ReadControlWhenFull = secure
+	session.AsyncWindowUpdates = secure
 	return session
 }
 

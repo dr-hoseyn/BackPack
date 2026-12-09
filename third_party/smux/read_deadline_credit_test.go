@@ -28,10 +28,10 @@ func (c *blockedCreditCarrier) Write(p []byte) (int, error) {
 
 func TestReadAfterDeadlineRestoresPeerCredit(t *testing.T) {
 	t.Run("Read", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).Read, false)
+		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).Read, false, false)
 	})
 	t.Run("ReadCoalesced", func(t *testing.T) {
-		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).ReadCoalesced, false)
+		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).ReadCoalesced, false, false)
 	})
 	t.Run("WriteTo", func(t *testing.T) {
 		testReadAfterDeadlineRestoresPeerCredit(t, func(s *Stream, p []byte) (int, error) {
@@ -41,17 +41,21 @@ func TestReadAfterDeadlineRestoresPeerCredit(t *testing.T) {
 				return 0, io.ErrUnexpectedEOF
 			}
 			return copy(p, dst.Bytes()), err
-		}, true)
+		}, true, false)
+	})
+	t.Run("asynchronous update with a full shaper", func(t *testing.T) {
+		testReadAfterDeadlineRestoresPeerCredit(t, (*Stream).ReadCoalesced, false, true)
 	})
 }
 
-func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []byte) (int, error), writeTo bool) {
+func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []byte) (int, error), writeTo, async bool) {
 	t.Helper()
 	left, right := net.Pipe()
 	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
 	wire := &blockedCreditCarrier{Conn: right, entered: make(chan struct{}), release: make(chan struct{})}
 	cfg := DefaultConfig()
 	cfg.Version = 2
+	cfg.AsyncWindowUpdates = async
 	cfg.KeepAliveDisabled = true
 	cfg.MaxFrameSize = 32
 	cfg.MaxStreamBuffer = 64
@@ -181,6 +185,45 @@ func testReadAfterDeadlineRestoresPeerCredit(t *testing.T, read func(*Stream, []
 	}
 	if err := <-readDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPendingAsyncWindowUpdateDoesNotBlockNewData(t *testing.T) {
+	s := newUnitTestStream()
+	s.sess.config.Version = 2
+	s.sess.config.AsyncWindowUpdates = true
+	s.sess.shaper = make(chan writeRequest, 1)
+	s.sess.shaper <- writeRequest{class: CLSCTRL, frame: newFrame(2, cmdNOP, 0)}
+	s.windowUpdatePending.Store(true)
+
+	deadline := time.Now().Add(time.Second)
+	if err := s.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var got [1]byte
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(s, got[:])
+		read <- err
+	}()
+
+	// Deliver the peer's next byte while the read is retrying its credit.
+	for s.windowUpdatePending.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.windowUpdatePending.Load() {
+		t.Fatal("reader did not start retrying its pending credit")
+	}
+	chunk := defaultAllocator.Get(1)
+	(*chunk)[0] = 0x79
+	s.pushBytes(chunk)
+	s.wakeupReader()
+
+	if err := <-read; err != nil || got[0] != 0x79 {
+		t.Fatalf("read got %x, %v; want incoming data despite the full shaper", got, err)
+	}
+	if !s.windowUpdatePending.Load() {
+		t.Fatal("pending credit was lost while delivering new data")
 	}
 }
 

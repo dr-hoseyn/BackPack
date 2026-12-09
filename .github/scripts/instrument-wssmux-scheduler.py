@@ -6,6 +6,62 @@ import sys
 
 
 root = pathlib.Path(sys.argv[1])
+if sys.argv[2:] == ["--buffers"]:
+    smux = root / "third_party/smux"
+    session = smux / "session.go"
+    text = session.read_text()
+    anchor = "case <-tickerPing.C:\n"
+    if text.count(anchor) != 1:
+        raise SystemExit("expected exactly one smux keepalive send case")
+    text = text.replace(anchor, anchor + "\t\t\ts.traceReceiveAndWriteQueues()\n")
+    anchor = "func (s *Session) waitReceiveCapacity(streamClosed, peerFinished <-chan struct{}) bool {\n"
+    if text.count(anchor) != 1:
+        raise SystemExit("expected exactly one smux receive-capacity wait")
+    session.write_text(text.replace(anchor, anchor + "\tdefer s.traceReceivePressure(time.Now())\n"))
+    stream = smux / "stream.go"
+    text = stream.read_text()
+    anchor = "func (s *stream) sendWindowUpdate(consumed uint32) error {\n"
+    if text.count(anchor) != 1:
+        raise SystemExit("expected exactly one smux window-update writer")
+    stream.write_text(text.replace(anchor, anchor + "\tdefer s.traceSlowWindowUpdate(time.Now())\n"))
+    (smux / "session_wssmux_instrumentation.go").write_text("""
+package smux
+
+import (
+    "fmt"
+    "os"
+    "sync/atomic"
+    "time"
+)
+
+func (s *Session) traceReceiveAndWriteQueues() {
+    if !s.config.ReadControlWhenFull {
+        return
+    }
+    receive := s.config.MaxReceiveBuffer - int(atomic.LoadInt32(&s.bucket))
+    fmt.Fprintf(os.Stderr, "WSSMUX_BUFFER at_us=%d local=%s peer=%s version=%d streams=%d receive_bytes=%d shaper_input=%d shaper_ready=%d owned_payloads=%d\\n",
+        time.Now().UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.config.Version, s.NumStreams(),
+        receive, len(s.shaper), s.sq.Len(), s.writePayloads.Load())
+}
+
+func (s *Session) traceReceivePressure(start time.Time) {
+    elapsed := time.Since(start)
+    if s.config.ReadControlWhenFull && elapsed >= 10*time.Millisecond {
+        fmt.Fprintf(os.Stderr, "WSSMUX_RECV_WAIT at_us=%d local=%s peer=%s version=%d wait_us=%d\\n",
+            start.UnixMicro(), s.LocalAddr(), s.RemoteAddr(), s.config.Version, elapsed.Microseconds())
+    }
+}
+
+func (s *stream) traceSlowWindowUpdate(start time.Time) {
+    elapsed := time.Since(start)
+    if s.sess.config.ReadControlWhenFull && elapsed >= 10*time.Millisecond {
+        fmt.Fprintf(os.Stderr, "WSSMUX_UPD at_us=%d local=%s peer=%s stream=%d wait_us=%d\\n",
+            start.UnixMicro(), s.sess.LocalAddr(), s.sess.RemoteAddr(), s.id, elapsed.Microseconds())
+    }
+}
+""")
+    sys.exit(0)
+
 transport = root / "internal/server/transport"
 queue = transport / "mux_local_queue.go"
 fixture = transport / "wsmux_scheduler_benchmark_linux_test.go"

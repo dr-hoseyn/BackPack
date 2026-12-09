@@ -292,6 +292,9 @@ func (m muxSession) run(session *smux.Session) {
 		}
 		if m.relayFrame > 0 {
 			bulkStreams = &waiter.bulkStreams
+			if m.muxVersion == 1 {
+				waiter.receiveSession = session
+			}
 		}
 		defer m.local.leave(waiter)
 	}

@@ -91,11 +91,12 @@ var (
 
 // writeRequest represents a frame waiting to be written by sendLoop.
 type writeRequest struct {
-	class   CLASSID
-	frame   Frame
-	seq     uint32
-	result  chan writeResult
-	payload *[]byte
+	class    CLASSID
+	frame    Frame
+	seq      uint32
+	consumed uint32 // cumulative credit for a queued UPD with no result waiter
+	result   chan writeResult
+	payload  *[]byte
 }
 
 func (s *Session) releaseWritePayload(payload *[]byte) {
@@ -389,6 +390,12 @@ func (s *Session) CloseChan() <-chan struct{} {
 // Close call returns. CloseChan can become ready before this happens.
 func (s *Session) WireClosed() <-chan struct{} {
 	return s.wireClosed
+}
+
+// ReceiveBackpressured reports whether the receive loop is waiting for
+// space in the shared receive buffer.
+func (s *Session) ReceiveBackpressured() bool {
+	return s.receiveActivity.Load() == receiveBackpressured
 }
 
 // notifyBucket wakes recvLoop after receive-buffer capacity becomes available.
@@ -812,7 +819,7 @@ func (s *Session) sendLoop() {
 	})
 
 	if ok {
-		buf = make([]byte, headerSize)
+		buf = make([]byte, headerSize+szCmdUPD)
 		vec = make([][]byte, 2)
 	} else {
 		buf = make([]byte, (1<<16)+headerSize)
@@ -837,22 +844,30 @@ EVENT_LOOP:
 					s.notifyShaperConsumed()
 				}
 
+				data := request.frame.data
+				if request.result == nil && request.frame.cmd == cmdUPD {
+					// Async credit is stored inline in the bounded queue.
+					// Encode it in the writer's existing scratch buffer.
+					data = buf[headerSize : headerSize+szCmdUPD]
+					binary.LittleEndian.PutUint32(data, request.consumed)
+					binary.LittleEndian.PutUint32(data[4:], uint32(s.config.MaxStreamBuffer))
+				}
 				buf[0] = request.frame.ver
 				buf[1] = request.frame.cmd
-				binary.LittleEndian.PutUint16(buf[2:], uint16(len(request.frame.data)))
+				binary.LittleEndian.PutUint16(buf[2:], uint16(len(data)))
 				binary.LittleEndian.PutUint32(buf[4:], request.frame.sid)
 
 				// Write the header and payload separately when supported.
 				if len(vec) > 0 {
 					vec[0] = buf[:headerSize]
-					vec[1] = request.frame.data
+					vec[1] = data
 					n, err = bw.WriteBuffers(vec)
 					vec[1] = nil
 				} else {
-					copy(buf[headerSize:], request.frame.data)
-					n, err = s.conn.Write(buf[:headerSize+len(request.frame.data)])
+					copy(buf[headerSize:], data)
+					n, err = s.conn.Write(buf[:headerSize+len(data)])
 				}
-				if err == nil && n != headerSize+len(request.frame.data) {
+				if err == nil && n != headerSize+len(data) {
 					err = io.ErrShortWrite
 				}
 
@@ -867,7 +882,9 @@ EVENT_LOOP:
 				}
 
 				s.releaseWritePayload(request.payload)
-				request.result <- result
+				if request.result != nil {
+					request.result <- result
+				}
 
 				// Stop the writer after recording an underlying connection error.
 				if err != nil {
@@ -876,6 +893,72 @@ EVENT_LOOP:
 				}
 			}
 		}
+	}
+}
+
+// tryQueueWindowUpdate gives credit the same bounded admission and scheduling
+// as other control frames. The carrier owns the request once admitted.
+func (s *Session) tryQueueWindowUpdate(st *stream, consumed uint32) bool {
+	s.writeReqLock.RLock()
+	defer s.writeReqLock.RUnlock()
+	select {
+	case <-s.die:
+		return true
+	case <-st.die:
+		return true
+	case <-st.chFinEvent:
+		return true
+	case <-s.chSocketWriteError:
+		return true
+	default:
+	}
+	select {
+	case s.shaper <- s.windowUpdateRequest(st.id, consumed):
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Session) windowUpdateRequest(streamID, consumed uint32) writeRequest {
+	return writeRequest{
+		class: CLSCTRL, frame: newFrame(2, cmdUPD, streamID),
+		seq: s.requestID.Add(1), consumed: consumed,
+	}
+}
+
+// retryWindowUpdateAdmission waits for admission, but incoming bytes can wake the
+// reader before the queue has room. The reader retries the cumulative credit
+// the next time it runs out of buffered data.
+func (s *Session) retryWindowUpdateAdmission(st *stream, consumed uint32) error {
+	s.writeReqLock.RLock()
+	defer s.writeReqLock.RUnlock()
+
+	if s.IsClosed() {
+		return nil
+	}
+	select {
+	case s.shaper <- s.windowUpdateRequest(st.id, consumed):
+		return nil
+	case <-st.chReaderWakeup:
+		st.windowUpdatePending.Store(true)
+		return nil
+	case <-st.readDeadline.Done():
+		st.windowUpdatePending.Store(true)
+		st.wakeupReader()
+		return ErrTimeout
+	case <-st.chFinEvent:
+		return nil
+	case <-st.die:
+		return io.ErrClosedPipe
+	case <-s.die:
+		return nil
+	case <-s.chSocketReadError:
+		return nil
+	case <-s.chProtoError:
+		return nil
+	case <-s.chSocketWriteError:
+		return s.socketWriteError
 	}
 }
 

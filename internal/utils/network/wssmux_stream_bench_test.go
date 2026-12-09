@@ -27,11 +27,10 @@ func BenchmarkWSSMuxStreamWorkloads(b *testing.B) {
 	} {
 		b.Run(workload.name, func(b *testing.B) {
 			server, client, _ := announcementPair(b, true, true)
-			cfg := smux.DefaultConfig()
-			cfg.Version = 2
+			cfg := WSMuxSessionConfig(2, MuxSettings{
+				MaxReceiveBuffer: 8 << 20, MaxStreamBuffer: 1 << 20,
+			}, true)
 			cfg.KeepAliveDisabled = true
-			cfg.MaxReceiveBuffer = 8 << 20
-			cfg.MaxStreamBuffer = 1 << 20
 			dialer, err := NewWatchedWSMuxSession(WSMuxAnnouncementStream(server), server.NetConn(), cfg, smux.Client, nil)
 			if err != nil {
 				b.Fatal(err)
@@ -109,6 +108,8 @@ func BenchmarkWSSMuxStreamWorkloads(b *testing.B) {
 			})
 			b.StopTimer()
 			slices.Sort(latency)
+			b.ReportMetric(float64(latency[(50*len(latency)-1)/100].Nanoseconds()), "p50-ns")
+			b.ReportMetric(float64(latency[(95*len(latency)-1)/100].Nanoseconds()), "p95-ns")
 			b.ReportMetric(float64(latency[(99*len(latency)-1)/100].Nanoseconds()), "p99-ns")
 		})
 	}

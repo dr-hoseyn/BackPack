@@ -56,6 +56,10 @@ type Config struct {
 	// for capacity before its payload is read.
 	ReadControlWhenFull bool
 
+	// AsyncWindowUpdates allows v2 reads to deliver buffered data without
+	// waiting for the carrier to send the corresponding window update.
+	AsyncWindowUpdates bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int
