@@ -166,6 +166,8 @@ func TestWSMuxResourceProfile(t *testing.T) {
 		stopCPU = sync.OnceFunc(func() { pprof.StopCPUProfile(); f.Close() })
 		defer stopCPU()
 	}
+	var bulkBefore, bulkAfter runtime.MemStats
+	runtime.ReadMemStats(&bulkBefore)
 	cpuBefore, err := self.Times()
 	if err != nil {
 		t.Fatal(err)
@@ -259,6 +261,7 @@ func TestWSMuxResourceProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runtime.ReadMemStats(&bulkAfter)
 	stopCPU()
 	stopSampling()
 	t.Logf("RESOURCE_PEAK sampled_peak_rss_bytes=%d", peakRSS.Load())
@@ -271,9 +274,14 @@ func TestWSMuxResourceProfile(t *testing.T) {
 	appBytes := float64(workers * rounds * len(payload))
 	cpu := cpuAfter.Total() - cpuBefore.Total()
 	goodput := appBytes * 8 / seconds / 1e6
-	t.Logf("RESOURCE_MIXED app_bytes=%.0f echo_mbps=%.1f cpu_seconds=%.6f cpu_seconds_per_gib=%.6f probe_p99_ms=%.3f gc_cycles=%d gc_pause_ms=%.3f", appBytes,
-		goodput, cpu, cpu/(appBytes/(1<<30)), float64(latencies[(len(latencies)*99+99)/100-1])/float64(time.Millisecond), after.NumGC-idle.NumGC,
-		float64(after.PauseTotalNs-idle.PauseTotalNs)/1e6)
+	gib := appBytes / (1 << 30)
+	probePercentile := func(percentile int) float64 {
+		return float64(latencies[(len(latencies)*percentile+99)/100-1]) / float64(time.Millisecond)
+	}
+	t.Logf("RESOURCE_MIXED app_bytes=%.0f echo_mbps=%.1f cpu_seconds=%.6f cpu_seconds_per_gib=%.6f probe_p95_ms=%.3f probe_p99_ms=%.3f allocs_per_gib=%.0f allocated_mib_per_gib=%.3f gc_cycles=%d gc_pause_ms=%.3f",
+		appBytes, goodput, cpu, cpu/gib, probePercentile(95), probePercentile(99),
+		float64(bulkAfter.Mallocs-bulkBefore.Mallocs)/gib, float64(bulkAfter.TotalAlloc-bulkBefore.TotalAlloc)/(1<<20)/gib,
+		after.NumGC-idle.NumGC, float64(after.PauseTotalNs-idle.PauseTotalNs)/1e6)
 	if raw := os.Getenv("BP_RESOURCE_MIN_MBPS"); raw != "" {
 		minimum, err := strconv.ParseFloat(raw, 64)
 		if err != nil || math.IsNaN(minimum) || math.IsInf(minimum, 0) || minimum <= 0 {

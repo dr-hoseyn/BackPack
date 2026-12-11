@@ -56,6 +56,11 @@ type Config struct {
 	// for capacity before its payload is read.
 	ReadControlWhenFull bool
 
+	// PackSmallReceiveFrames reduces per-frame heap overhead when short
+	// payloads are already queued on a stream. Receive credit remains in
+	// payload bytes and a newly available payload can be read immediately.
+	PackSmallReceiveFrames bool
+
 	// AsyncWindowUpdates allows v2 reads to deliver buffered data without
 	// waiting for the carrier to send the corresponding window update.
 	AsyncWindowUpdates bool

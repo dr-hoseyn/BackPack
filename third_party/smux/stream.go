@@ -88,17 +88,13 @@ type stream struct {
 	windowUpdateThreshold uint32        // cached threshold for window update (MaxStreamBuffer/2)
 }
 
-type receivePiece struct {
-	data []byte
-	buf  *[]byte // allocator handle for the entire frame, even after a partial read
-}
-
 type bufferRing struct {
-	bufs []receivePiece
-	head int
-	tail int
-	size int
-	mask int // bitmask for fast modulo when capacity is power of 2
+	bufs   []*[]byte
+	head   int
+	tail   int
+	size   int
+	offset int // only the head can be partially consumed
+	mask   int // bitmask for fast modulo when capacity is power of 2
 }
 
 const defaultBufferRingCapacity = 8
@@ -114,7 +110,7 @@ func newBufferRing(capacity int) bufferRing {
 		cap <<= 1
 	}
 	return bufferRing{
-		bufs: make([]receivePiece, cap),
+		bufs: make([]*[]byte, cap),
 		mask: cap - 1,
 	}
 }
@@ -127,7 +123,7 @@ func (r *bufferRing) len() int {
 // grow doubles the ring capacity while preserving buffer order.
 func (r *bufferRing) grow() {
 	newCap := len(r.bufs) * 2
-	newBufs := make([]receivePiece, newCap)
+	newBufs := make([]*[]byte, newCap)
 	for i := 0; i < r.size; i++ {
 		idx := (r.head + i) & r.mask
 		newBufs[i] = r.bufs[idx]
@@ -139,15 +135,44 @@ func (r *bufferRing) grow() {
 }
 
 // push appends a buffer and its allocator handle to the ring.
-func (r *bufferRing) push(buf []byte, head *[]byte) {
+func (r *bufferRing) push(buf *[]byte) {
 	if r.bufs == nil {
 		*r = newBufferRing(defaultBufferRingCapacity)
 	} else if r.size == len(r.bufs) {
 		r.grow()
 	}
-	r.bufs[r.tail] = receivePiece{data: buf, buf: head}
+	r.bufs[r.tail] = buf
 	r.tail = (r.tail + 1) & r.mask
 	r.size++
+}
+
+// appendSmall packs adjacent short payloads already waiting on this stream.
+// Grow only as needed and leave the head offset valid after a partial read.
+func (r *bufferRing) appendSmall(buf *[]byte) bool {
+	const maxSmallFrame = 64
+	const maxPackedFrame = 256
+	n := len(*buf)
+	if r.size == 0 || n > maxSmallFrame {
+		return false
+	}
+	tail := (r.tail - 1) & r.mask
+	last := r.bufs[tail]
+	total := len(*last) + n
+	if total > maxPackedFrame {
+		return false
+	}
+
+	if total <= cap(*last) {
+		*last = append(*last, (*buf)...)
+	} else {
+		combined := defaultAllocator.Get(total)
+		copied := copy(*combined, *last)
+		copy((*combined)[copied:], *buf)
+		r.bufs[tail] = combined
+		defaultAllocator.Put(last)
+	}
+	defaultAllocator.Put(buf)
+	return true
 }
 
 // pop removes and returns the oldest buffer and allocator handle.
@@ -155,13 +180,15 @@ func (r *bufferRing) pop() (buf []byte, head *[]byte, ok bool) {
 	if r.size == 0 {
 		return nil, nil, false
 	}
-	piece := r.bufs[r.head]
+	owner := r.bufs[r.head]
+	data := (*owner)[r.offset:]
 	r.removeFront()
-	return piece.data, piece.buf, true
+	return data, owner, true
 }
 
 func (r *bufferRing) removeFront() {
-	r.bufs[r.head] = receivePiece{}
+	r.bufs[r.head] = nil
+	r.offset = 0
 	r.head = (r.head + 1) & r.mask
 	r.size--
 	if r.size == 0 {
@@ -184,13 +211,13 @@ func (r *bufferRing) consumeFront(b []byte) (n int, recycled *[]byte) {
 	if r.size == 0 {
 		return 0, nil
 	}
-	piece := &r.bufs[r.head]
-	n = copy(b, piece.data)
-	piece.data = piece.data[n:]
+	owner := r.bufs[r.head]
+	n = copy(b, (*owner)[r.offset:])
+	r.offset += n
 
 	// Release the allocator buffer once all of its data has been consumed.
-	if len(piece.data) == 0 {
-		recycled = piece.buf
+	if r.offset == len(*owner) {
+		recycled = owner
 		r.removeFront()
 	}
 	return n, recycled
@@ -202,7 +229,7 @@ func (r *bufferRing) consumeRead(b []byte, coalesce bool, updateAt int) (n int, 
 	n, first = r.consumeFront(b)
 	if coalesce && n > 0 && n >= len(b)/4 && r.size > 0 {
 		// Keep short queued pieces on the normal read path as well.
-		next := len(r.bufs[r.head].data)
+		next := len(*r.bufs[r.head]) - r.offset
 		// If consuming the second piece would trigger a synchronous
 		// window update, let the caller forward the first piece now.
 		advancesUpdate := n < updateAt && next >= updateAt-n
@@ -1005,7 +1032,9 @@ func (s *stream) RemoteAddr() net.Addr {
 func (s *stream) pushBytes(pbuf *[]byte) {
 	s.bufferLock.Lock()
 	defer s.bufferLock.Unlock()
-	s.bufferRing.push(*pbuf, pbuf)
+	if !s.sess.config.PackSmallReceiveFrames || !s.bufferRing.appendSmall(pbuf) {
+		s.bufferRing.push(pbuf)
+	}
 }
 
 // recycleTokens returns the number of unread bytes and releases their buffers.
