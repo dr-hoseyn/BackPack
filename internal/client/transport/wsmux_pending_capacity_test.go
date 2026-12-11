@@ -90,6 +90,27 @@ func TestWSSMuxCapacityRequestWaitsForAPendingDialSlot(t *testing.T) {
 	}
 }
 
+func TestWSSMuxBlockedCapacityOffersDoNotAllocateWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const addr = "127.0.0.1:443"
+		ctx, cancel := context.WithCancel(t.Context())
+		client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX,
+			Endpoints: network.NewEndpoints(addr), ConnPoolSize: 1, MaxSessions: 4}, silentLogger())
+		defer func() { cancel(); client.state.Wait() }()
+		client.dataRoutes.routes = map[string]wsMuxDataRoute{addr: {retryAt: time.Now().Add(time.Minute)}}
+
+		ask := client.control().asked
+		ask(time.Now())
+		synctest.Wait()
+		if allocs := testing.AllocsPerRun(256, func() { ask(time.Now()) }); allocs != 0 {
+			t.Fatalf("coalesced capacity offers allocated %.1f objects per request", allocs)
+		}
+		if got := atomic.LoadInt32(&client.loadConnections); got != 258 {
+			t.Fatalf("recorded %d requests, want 258", got)
+		}
+	})
+}
+
 func TestWSSMuxPendingCapacityWaitStopsAtItsDeadlineOrCancellation(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
