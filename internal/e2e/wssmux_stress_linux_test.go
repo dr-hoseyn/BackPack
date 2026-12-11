@@ -173,7 +173,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
-		watchStressBulk(t, traffic[:], bulkPorts[:], tunnelPort, entryPort, backend, stop)
+		watchStressBulk(t, traffic[:], bulkPorts[:], tunnelPort, entryPort, backend, soakUsers > 0, stop)
 	}()
 	defer func() {
 		stopBulk()
@@ -484,7 +484,7 @@ var stressClock = time.Now()
 
 const stressProgressLimit = 5 * time.Second
 
-func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel, entry int, backend string, stop <-chan struct{}) {
+func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel, entry int, backend string, soak bool, stop <-chan struct{}) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	var captured bool
@@ -497,12 +497,22 @@ func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel,
 				if gap >= 2*time.Second && !captured {
 					captured = true
 					t.Logf("STRESS_STALL worker=%d carrier=%d direction=%d gap=%s", i, ports[i], j, gap)
-					_, backendPort, _ := net.SplitHostPort(backend)
-					filter := fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%s or dport = :%s or sport = :%d or dport = :%d )",
-						ports[i], ports[i], backendPort, backendPort, entry, entry)
+					var filter string
+					if soak {
+						// At full scale, enumerating all backend sockets and
+						// printing every goroutine can itself stall the test.
+						filter = fmt.Sprintf("( sport = :%d and dport = :%d ) or ( sport = :%d and dport = :%d )",
+							tunnel, ports[i], ports[i], tunnel)
+					} else {
+						_, backendPort, _ := net.SplitHostPort(backend)
+						filter = fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%s or dport = :%s or sport = :%d or dport = :%d )",
+							ports[i], ports[i], backendPort, backendPort, entry, entry)
+					}
 					output, err := exec.Command("ss", "-tinm", filter).CombinedOutput()
 					fmt.Fprintf(os.Stderr, "STRESS_SOCKET tunnel=%d carrier=%d error=%v\n%s\n", tunnel, ports[i], err, output)
-					_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+					if !soak {
+						_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+					}
 				}
 				if gap >= stressProgressLimit && !failed[i][j] {
 					failed[i][j] = true
