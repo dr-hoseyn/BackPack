@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -134,9 +135,11 @@ func (pool stressSoakPool) recover(t *testing.T, entry, trace string, carrier in
 		}
 		var scratch [1]byte
 		_, err := user.conn.Read(scratch[:])
-		var timeout net.Error
-		if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 			return fmt.Errorf("user on the deliberately cut carrier stayed open: %v", err)
+		}
+		if errors.Is(err, syscall.ETIMEDOUT) {
+			t.Errorf("quiet user %d on carrier %d reported a TCP timeout during recovery: %v", affected[j], carrier, err)
 		}
 		user.conn.Close()
 		return user.open(entry)
