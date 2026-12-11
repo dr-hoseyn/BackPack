@@ -196,6 +196,57 @@ func TestWSMuxSmallAndBulkFramesKeepTheirBoundaries(t *testing.T) {
 	}
 }
 
+func TestWSMuxClientControlFramesPreserveWireMessages(t *testing.T) {
+	server, client, _ := announcementPair(t, true, true)
+	wire := WSMuxStream(client).(muxVectorWriter)
+	update := []byte{23, 0, 0, 0, 0, 0, 1, 0}
+	for _, frame := range []struct {
+		command byte
+		body    []byte
+	}{
+		{0, nil}, {3, nil}, {4, update}, {1, nil},
+	} {
+		header := announcementHeader(2, frame.command, len(frame.body), 7)
+		want := append(bytes.Clone(header), frame.body...)
+		if n, err := wire.WriteBuffers([][]byte{header, frame.body}); err != nil || n != len(want) {
+			t.Fatalf("command %d wrote %d bytes: %v", frame.command, n, err)
+		}
+		_ = server.SetReadDeadline(time.Now().Add(time.Second))
+		kind, got, err := server.ReadMessage()
+		if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(got, want) {
+			t.Fatalf("command %d: type=%d data=%x err=%v, want %x", frame.command, kind, got, err, want)
+		}
+	}
+}
+
+func BenchmarkWSMuxClientControlFrames(b *testing.B) {
+	for _, cmd := range []byte{1, 4} {
+		b.Run(fmt.Sprint(cmd), func(b *testing.B) {
+			server, client, _ := announcementPair(b, true, true)
+			wire := WSMuxStream(client).(muxVectorWriter)
+			var body []byte
+			if cmd == 4 {
+				body = make([]byte, 8)
+			}
+			header := announcementHeader(2, cmd, len(body), 7)
+			parts := [][]byte{header, body}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = io.Copy(io.Discard, WSMuxStream(server))
+			}()
+			defer func() { _ = client.Close(); _ = server.Close(); <-done }()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(header) + len(body)))
+			for b.Loop() {
+				if _, err := wire.WriteBuffers(parts); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkWSMuxAnnouncementFrameWriter(b *testing.B) {
 	for _, size := range []int{6, 128, 65520} {
 		b.Run(fmt.Sprintf("bytes-%d", size), func(b *testing.B) {

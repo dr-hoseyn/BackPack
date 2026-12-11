@@ -234,13 +234,21 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 		n := len(header) + len(body)
 		update := len(body) == wsMuxWindowUpdateSize && header[0] == 2 &&
 			header[1] == wsMuxWindowUpdateCommand && header[2] == wsMuxWindowUpdateSize && header[3] == 0
+		if !c.announceOpen && (len(body) == 0 || update) {
+			// Gorilla's WriteMessage allocates a writer on clients. Use
+			// the existing synchronous path, preserving the all-or-error
+			// count of these short control messages on a broken carrier.
+			if _, err := c.conn.WriteUncompressedBinaryBuffers(nil, v); err != nil {
+				return c.failWrite(0, err)
+			}
+			return n, nil
+		}
 		if prefix == nil && len(body) == 0 {
 			return c.writeSmallMessage(header, n)
 		}
-		// Reverse WSSMux uses Gorilla's server WriteMessage path, which
-		// avoids the heap-allocated NextWriter for these short messages.
-		// Keep the vectored writer for bulk frames to avoid a payload copy.
-		if len(prefix)+n <= len(c.smallMessage) && (c.announceOpen || update) {
+		// Reverse WSSMux servers get Gorilla's allocation-free WriteMessage
+		// fast path. Keep the vectored writer for bulk.
+		if len(prefix)+n <= len(c.smallMessage) && c.announceOpen {
 			message := append(c.smallMessage[:0], prefix...)
 			message = append(message, header...)
 			message = append(message, body...)
