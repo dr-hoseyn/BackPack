@@ -10,6 +10,10 @@ on:
         description: Run an identical 50-minute lossy duplex workload per revision
         type: boolean
         default: false
+      production_soak:
+        description: Run two hours per revision with 25,000 quiet users and repeated WAN failures
+        type: boolean
+        default: false
       sustained_equal_rtt:
         description: Use the same round-trip delay for every carrier in the sustained comparison
         type: boolean
@@ -43,7 +47,7 @@ concurrency:
 
 jobs:
   scheduler:
-    if: ${{ !inputs.sustained_compare }}
+    if: ${{ !inputs.sustained_compare && !inputs.production_soak }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -94,7 +98,7 @@ jobs:
           name: scheduler-benchmarks
           path: ${{ runner.temp }}/scheduler-*.txt
   stress:
-    if: ${{ !inputs.sustained_compare }}
+    if: ${{ !inputs.sustained_compare && !inputs.production_soak }}
     runs-on: ubuntu-latest
     timeout-minutes: 42
     strategy:
@@ -189,11 +193,12 @@ jobs:
             ${{ runner.temp }}/stress-smoke.*
             ${{ runner.temp }}/stress-late-mtu.*
   sustained-compare:
-    if: inputs.sustained_compare
+    if: inputs.sustained_compare || inputs.production_soak
     runs-on: ubuntu-latest
-    timeout-minutes: 125
+    timeout-minutes: ${{ inputs.production_soak && 300 || 125 }}
     env:
-      BASELINE_REF: ${{ inputs.baseline_ref || 'refs/remotes/origin/main' }}
+      BASELINE_REF: ${{ inputs.baseline_ref || (inputs.production_soak && 'aff558f7aa1b81ff396b038f047087bb378ac34e') || 'refs/remotes/origin/main' }}
+      PRODUCTION_SOAK: ${{ inputs.production_soak && '1' || '0' }}
       EQUAL_RTT: ${{ inputs.sustained_equal_rtt && '1' || '0' }}
       AUTO_MUX: ${{ inputs.sustained_auto_mux && '1' || '0' }}
     steps:
@@ -208,11 +213,13 @@ jobs:
           set -euo pipefail
           base=$(git rev-parse --verify --end-of-options "${BASELINE_REF}^{commit}")
           git worktree add --detach "$RUNNER_TEMP/stress-base" "$base"
-          cp internal/e2e/wssmux_stress_linux_test.go internal/e2e/wssmux_scale_soak_test.go "$RUNNER_TEMP/stress-base/internal/e2e/"
+          cp internal/e2e/wssmux_stress_linux_test.go internal/e2e/wssmux_stress_soak_linux_test.go internal/e2e/wssmux_scale_soak_test.go "$RUNNER_TEMP/stress-base/internal/e2e/"
           git rev-parse HEAD > "$RUNNER_TEMP/stress-candidate.sha"
           echo "$base" > "$RUNNER_TEMP/stress-baseline.sha"
-          python3 .github/scripts/instrument-wssmux-scheduler.py . --buffers
-          python3 .github/scripts/instrument-wssmux-scheduler.py "$RUNNER_TEMP/stress-base" --buffers
+          if [[ "$PRODUCTION_SOAK" != 1 ]]; then
+            python3 .github/scripts/instrument-wssmux-scheduler.py . --buffers
+            python3 .github/scripts/instrument-wssmux-scheduler.py "$RUNNER_TEMP/stress-base" --buffers
+          fi
           go test -c -o "$RUNNER_TEMP/stress-candidate" ./internal/e2e
           (cd "$RUNNER_TEMP/stress-base" && go test -c -o "$RUNNER_TEMP/stress-baseline" ./internal/e2e)
           sudo apt-get update -qq
@@ -222,13 +229,29 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for kind in baseline candidate; do
+          order=(baseline candidate)
+          duration=50m
+          timeout=56m
+          args=(BP_WSSMUX_STRESS_EQUAL_RTT="$EQUAL_RTT" BP_WSSMUX_STRESS_AUTO_MUX="$AUTO_MUX")
+          if [[ "$PRODUCTION_SOAK" == 1 ]]; then
+            duration=2h
+            timeout=135m
+            args=(BP_WSSMUX_STRESS_SOAK_USERS=25000 GOMEMLIMIT=2GiB)
+            if (( GITHUB_RUN_ATTEMPT % 2 == 0 )); then order=(candidate baseline); fi
+          fi
+          for kind in "${order[@]}"; do
             prefix="$RUNNER_TEMP/stress-$kind"
             if ! sudo env GOMAXPROCS=4 BP_ASYMMETRIC_NETNS=1 BP_WSSMUX_STRESS=1 \
-                BP_WSSMUX_STRESS_DURATION=50m BP_WSSMUX_STRESS_LOSS=0.1% BP_WSSMUX_STRESS_COMPARE=1 \
-                BP_WSSMUX_STRESS_EQUAL_RTT="$EQUAL_RTT" BP_WSSMUX_STRESS_AUTO_MUX="$AUTO_MUX" \
+                BP_WSSMUX_STRESS_DURATION="$duration" BP_WSSMUX_STRESS_LOSS=0.1% BP_WSSMUX_STRESS_COMPARE=1 \
                 BP_WSSMUX_STRESS_TRACE="$prefix.trace" BP_WSSMUX_STRESS_SOCKETS="$prefix.sockets" BIN="$prefix" \
-                unshare --net -- bash -eu -c 'ip link set lo up; exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout 56m' \
+                "${args[@]}" unshare --net -- bash -eu -c '
+                  ip link set lo up
+                  if [[ -n ${BP_WSSMUX_STRESS_SOAK_USERS:-} ]]; then
+                    ulimit -n 262144
+                    printf "10240 65535\n" > /proc/sys/net/ipv4/ip_local_port_range
+                  fi
+                  exec "$BIN" -test.run "^TestWSSMuxBidirectionalStress$" -test.v -test.timeout "$1"
+                ' bash "$timeout" \
                 2>&1 | tee "$prefix.log"; then
               failed=1
             fi

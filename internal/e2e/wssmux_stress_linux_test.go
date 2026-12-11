@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/metrics"
 	"runtime/pprof"
 	"slices"
 	"strconv"
@@ -47,6 +48,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		}
 	}
 	const poolSize = 128
+	soakUsers := stressSoakUsers(t)
 	stop := make(chan struct{})
 	var stopping sync.Once
 	stopBulk := func() { stopping.Do(func() { close(stop) }) }
@@ -65,7 +67,13 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		server.MuxVersion, client.MuxVersion = 0, 0
 	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
-	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
+	tracePort := entryPort
+	if soakUsers > 0 {
+		server.MuxCon = max(server.MuxCon, (2*soakUsers+poolSize-1)/poolSize)
+		tracePort = freePort(t)
+		server.Ports = append(server.Ports, fmt.Sprintf("%d=%s", tracePort, backend))
+	}
+	trace := prepareWANTrace(t, tracePort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
 	legacyLink := os.Getenv("BP_WSSMUX_STRESS_LATE_MTU") == "1"
 	if !legacyLink {
 		configureAsymmetricLink(t)
@@ -74,7 +82,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
-	users := warmWANPool(t, tun, trace, poolSize)
+	traceTunnel := *tun
+	if soakUsers > 0 {
+		traceTunnel.Entry = net.JoinHostPort("127.0.0.1", strconv.Itoa(tracePort))
+	}
+	users := warmWANPool(t, &traceTunnel, trace, poolSize)
 	var ports []int
 	for port := range users {
 		ports = append(ports, port)
@@ -87,6 +99,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	t.Logf("STRESS_PATH normal_carriers=%d delayed_carriers=%d configured_mux_version=%d", poolSize-len(victims), len(victims), server.MuxVersion)
 	if legacyLink {
 		configureAsymmetricLink(t)
+	}
+	quiet := openStressSoakUsers(t, traceTunnel.Entry, trace.Name(), soakUsers)
+	if soakUsers > 0 && len(victims) == 0 {
+		t.Fatal("mixed soak requires both paths")
 	}
 	configureAsymmetricPath(t, tunnelPort, victims, "stress", "42")
 
@@ -126,7 +142,21 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&initialMem)
+	soakStats := stressSoakMetrics()
+	var initialRetrans uint64
+	if soakUsers > 0 {
+		initialRetrans = stressSoakTCPRetransmissions(t)
+	}
 	sample := func() (int, int, runtime.MemStats) {
+		if soakUsers > 0 {
+			// A full descriptor listing and ReadMemStats perturb the load
+			// measurably once the process has around 100,000 sockets.
+			metrics.Read(soakStats)
+			return runtime.NumGoroutine(), wssMuxScaleFDCount(), runtime.MemStats{
+				HeapAlloc: soakStats[0].Value.Uint64(), TotalAlloc: soakStats[1].Value.Uint64(),
+				Mallocs: soakStats[2].Value.Uint64(), NumGC: uint32(soakStats[3].Value.Uint64()),
+			}
+		}
 		fds, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
 			t.Error(err)
@@ -136,6 +166,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		return runtime.NumGoroutine(), len(fds), mem
 	}
 	peakG, peakFD, readyMem := sample()
+	readyG, readyFD := peakG, peakFD
 	peakHeap := readyMem.HeapAlloc
 	readLockP99 := wssMuxStressLockTiming()
 	start := time.Now()
@@ -150,9 +181,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}()
 	carrierCutPhase := 2
 	cutPort := ports[1]
+	cutPorts := make(map[int]bool)
 	var failures []wanProbe
 	var count int
-	extended := os.Getenv("BP_WSSMUX_STRESS_COMPARE") == "1"
+	extended := os.Getenv("BP_WSSMUX_STRESS_COMPARE") == "1" || soakUsers > 0
 	concurrencyByPhase := [4]int{8, 16, 32, 64}
 	var churnLatencies, liveLatencies wssMuxSoakLatencies
 	probeDone := make(chan struct{})
@@ -201,10 +233,17 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		g, fd, mem := sample()
 		peakG, peakFD, peakHeap = max(peakG, g), max(peakFD, fd), max(peakHeap, mem.HeapAlloc)
 		short, persistent := churnLatencies.take(), liveLatencies.take()
-		t.Logf("STRESS_INTERVAL elapsed_s=%.3f verified_churn=%d p50_us=%d p95_us=%d p99_us=%d persistent_count=%d persistent_p50_us=%d persistent_p95_us=%d persistent_p99_us=%d goodput_mbps=%.3f cpu_s=%.3f heap_bytes=%d rss_peak_kib=%d alloc_bytes=%d gc_cycles=%d gc_pause_ns=%d goroutines=%d fd=%d",
-			now.Seconds(), short.count, short.p50, short.p95, short.p99, persistent.count, persistent.p50, persistent.p95, persistent.p99,
-			stressMbps(bytes-lastTraffic, now-lastTick), float64(usage.Utime.Nano()-before.Utime.Nano()+usage.Stime.Nano()-before.Stime.Nano())/1e9,
-			mem.HeapAlloc, usage.Maxrss, mem.TotalAlloc-initialMem.TotalAlloc, mem.NumGC-initialMem.NumGC, mem.PauseTotalNs-initialMem.PauseTotalNs, g, fd)
+		cpu := float64(usage.Utime.Nano()-before.Utime.Nano()+usage.Stime.Nano()-before.Stime.Nano()) / 1e9
+		if soakUsers > 0 {
+			t.Logf("STRESS_SOAK_WINDOW elapsed_s=%.3f conn_s=%.2f verified_churn=%d p50_us=%d p95_us=%d p99_us=%d persistent_count=%d persistent_p50_us=%d persistent_p95_us=%d persistent_p99_us=%d goodput_mbps=%.3f cpu_s=%.3f retrans=%d rss_bytes=%d heap_bytes=%d goroutines=%d fd=%d",
+				now.Seconds(), float64(short.count)/(now-lastTick).Seconds(), short.count, short.p50, short.p95, short.p99, persistent.count, persistent.p50, persistent.p95, persistent.p99,
+				stressMbps(bytes-lastTraffic, now-lastTick), cpu, stressSoakTCPRetransmissions(t)-initialRetrans, stressSoakRSS(t), mem.HeapAlloc, g, fd)
+		} else {
+			t.Logf("STRESS_INTERVAL elapsed_s=%.3f verified_churn=%d p50_us=%d p95_us=%d p99_us=%d persistent_count=%d persistent_p50_us=%d persistent_p95_us=%d persistent_p99_us=%d goodput_mbps=%.3f cpu_s=%.3f heap_bytes=%d rss_peak_kib=%d alloc_bytes=%d gc_cycles=%d gc_pause_ns=%d goroutines=%d fd=%d",
+				now.Seconds(), short.count, short.p50, short.p95, short.p99, persistent.count, persistent.p50, persistent.p95, persistent.p99,
+				stressMbps(bytes-lastTraffic, now-lastTick), cpu,
+				mem.HeapAlloc, usage.Maxrss, mem.TotalAlloc-initialMem.TotalAlloc, mem.NumGC-initialMem.NumGC, mem.PauseTotalNs-initialMem.PauseTotalNs, g, fd)
+		}
 		lastTraffic, lastTick = bytes, now
 	}
 	socketLog := os.Getenv("BP_WSSMUX_STRESS_SOCKETS")
@@ -232,6 +271,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	sampleSockets()
 	for phase, concurrency := range concurrencyByPhase {
 		phaseEnd := start.Add(time.Duration(phase+1) * duration / 4)
+		if soakUsers > 0 && phase > 0 {
+			// Exercises a path transition while the same bulk and persistent
+			// streams remain open. The next phase restores the selected loss.
+			setStressSoakPath(t, phase, loss)
+		}
 		done := make(chan struct{})
 		var churn sync.WaitGroup
 		results := make([][]wanProbe, concurrency)
@@ -256,13 +300,35 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			})
 		}
 		go func() { churn.Wait(); close(done) }()
-		if phase == carrierCutPhase {
+		cut := phase == carrierCutPhase || (soakUsers > 0 && phase > 0)
+		if cut {
 			// Remove an idle long-lived carrier during churn. Bulk stays on
 			// its original eight carriers and must keep making progress.
-			t.Logf("STRESS_CARRIER_CUT elapsed_s=%.3f carrier=%d", time.Since(start).Seconds(), cutPort)
-			asymmetricCommand(t, "ss", "-K", "sport", "=", strconv.Itoa(tunnelPort), "dport", "=", strconv.Itoa(cutPort))
-			if err := wssmuxRecoveryEcho(users[cutPort], []byte("cut-check")); err == nil {
+			target := cutPort
+			if soakUsers > 0 {
+				if phase == 2 {
+					target = ports[poolSize/2+1]
+				} else if phase == 3 {
+					target = ports[3]
+				}
+			}
+			cutPorts[target] = true
+			var traceOffset int64
+			if soakUsers > 0 {
+				info, err := trace.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				traceOffset = info.Size()
+			}
+			cutAt := time.Now()
+			t.Logf("STRESS_CARRIER_CUT elapsed_s=%.3f carrier=%d", cutAt.Sub(start).Seconds(), target)
+			asymmetricCommand(t, "ss", "-K", "sport", "=", strconv.Itoa(tunnelPort), "dport", "=", strconv.Itoa(target))
+			if err := wssmuxRecoveryEcho(users[target], []byte("cut-check")); err == nil {
 				t.Error("stream on the deliberately cut carrier survived")
+			}
+			if soakUsers > 0 {
+				quiet.recover(t, traceTunnel.Entry, trace.Name(), target, cutAt, traceOffset)
 			}
 		}
 		tick := time.NewTicker(5 * time.Second)
@@ -297,7 +363,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			t.Errorf("no churn at concurrency %d", concurrency)
 		}
 		allowedFailures := 0
-		if phase == carrierCutPhase {
+		if cut {
 			// A fresh probe can share the carrier being cut.
 			allowedFailures = 1
 		}
@@ -309,6 +375,16 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	elapsed := time.Since(start)
 	logInterval()
 	sampleSockets()
+	var finalRetrans uint64
+	if soakUsers > 0 {
+		finalRetrans = stressSoakTCPRetransmissions(t)
+		g, fd, _ := sample()
+		if g > peakG || fd > peakFD {
+			peakG, peakFD = max(g, peakG), max(fd, peakFD)
+		}
+		checkNoSustainedRise(t, "mixed soak goroutines", float64(readyG), float64(g), 1.10)
+		checkNoSustainedRise(t, "mixed soak descriptors", float64(readyFD), float64(fd), 1.10)
+	}
 	var after unix.Rusage
 	var finalMem runtime.MemStats
 	if err := unix.Getrusage(unix.RUSAGE_SELF, &after); err != nil {
@@ -330,7 +406,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	joinStressBulk(t, traffic[:], bulkPorts[:], bulkResults[:])
 	if extended {
 		for i, port := range ports {
-			if i%(poolSize/len(traffic)) == 0 || port == cutPort || i == 2 {
+			if i%(poolSize/len(traffic)) == 0 || cutPorts[port] || i == 2 {
 				continue
 			}
 			if err := wssmuxRecoveryEcho(users[port], []byte("silent stream survived")); err != nil {
@@ -338,6 +414,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			}
 		}
 	}
+	quiet.verify(t)
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
 	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
@@ -349,6 +426,12 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	slices.Sort(samples)
 	churn := churnLatencies.total.stats()
+	if soakUsers > 0 {
+		gib := float64(goodput) / (1 << 30)
+		t.Logf("STRESS_SOAK_COST conn_s=%.2f allocs_per_gib=%.0f retrans=%d rss_peak_kib=%d",
+			float64(churn.count)/elapsed.Seconds(), float64(finalMem.Mallocs-initialMem.Mallocs)/gib,
+			finalRetrans-initialRetrans, after.Maxrss)
+	}
 	t.Logf("STRESS_CHURN_TOTAL verified=%d p50_us=%d p95_us=%d p99_us=%d", churn.count, churn.p50, churn.p95, churn.p99)
 	if extended {
 		liveLatencies.take()
@@ -511,6 +594,10 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 	}
 	if command[0] != 0 {
 		if _, err := conn.Write(command[:]); err != nil {
+			return err
+		}
+		if command[0] == stressSoakEcho[0] {
+			_, err := io.CopyBuffer(struct{ io.Writer }{conn}, struct{ io.Reader }{conn}, make([]byte, 1024))
 			return err
 		}
 		_, err := io.Copy(conn, conn)
