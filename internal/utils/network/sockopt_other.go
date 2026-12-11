@@ -6,3 +6,5 @@ package network
 // Backpack runs on Linux servers; this keeps local builds on other systems
 // compiling.
 func setCongestion(fd uintptr, algo string) {}
+
+func setLoopbackPortSearch(fd uintptr, address string) {}

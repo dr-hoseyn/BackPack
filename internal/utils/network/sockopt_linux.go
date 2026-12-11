@@ -2,7 +2,23 @@
 
 package network
 
-import "golang.org/x/sys/unix"
+import (
+	"net/netip"
+
+	"golang.org/x/sys/unix"
+)
+
+func setLoopbackPortSearch(fd uintptr, address string) {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil || !target.Addr().Unmap().IsLoopback() {
+		return
+	}
+	// Recent Linux kernels use a unit stride with IP_LOCAL_PORT_RANGE set. With a
+	// nonzero socket range covering all usable ports, the namespace range
+	// and its reservations still apply. Older kernels keep their default.
+	allPorts := uint32(65535)<<16 | 1
+	_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_LOCAL_PORT_RANGE, int(allPorts))
+}
 
 // setCongestion asks the kernel to run this socket under the named congestion
 // control algorithm.

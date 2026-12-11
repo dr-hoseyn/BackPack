@@ -103,14 +103,21 @@ func (l *lifecycle) dialBackend(addr string, o backendOpts) net.Conn {
 			}
 		}
 		rcv, snd := o.rcvBuf, o.sndBuf
-		if isLoopback(candidate) {
+		loopback := isLoopback(candidate)
+		if loopback {
 			rcv, snd = loopbackBuffer, loopbackBuffer
 		}
 		var started time.Time
 		if group != nil {
 			started = time.Now()
 		}
-		conn, err := network.TcpDialer(dialCtx, candidate, timeout, o.keepAlive, true, 1, rcv, snd, o.mss)
+		var conn *net.TCPConn
+		var err error
+		if o.carrierDone != nil && loopback {
+			conn, err = network.DialWSMuxLoopbackBackend(dialCtx, candidate, timeout, o.keepAlive, loopbackBuffer, o.mss)
+		} else {
+			conn, err = network.TcpDialer(dialCtx, candidate, timeout, o.keepAlive, true, 1, rcv, snd, o.mss)
+		}
 		if group != nil {
 			group.recordDial(ctx, candidate, started, err)
 		}
