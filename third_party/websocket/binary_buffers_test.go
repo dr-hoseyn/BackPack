@@ -101,6 +101,30 @@ func TestWriteUncompressedBinaryBuffersWire(t *testing.T) {
 	}
 }
 
+func TestClientDataFramesRefreshMaskInReusedBuffer(t *testing.T) {
+	originalMaskRand := maskRand
+	defer func() { maskRand = originalMaskRand }()
+	// The second key is truncated, so the reused header must not contain
+	// bytes left by the first mask.
+	maskRand = bytes.NewReader([]byte{1, 2, 3, 4, 5, 6})
+	var wire bytes.Buffer
+	writer := newConn(fakeNetConn{Writer: &wire}, false, 256, 256, nil, nil, nil)
+	for _, expected := range [][4]byte{{1, 2, 3, 4}, {5, 6, 0, 0}} {
+		want := []byte{9}
+		if _, err := writer.WriteUncompressedBinaryBuffers(nil, [][]byte{want}); err != nil {
+			t.Fatal(err)
+		}
+		if got := wire.Bytes(); len(got) != 7 || [4]byte(got[2:6]) != expected {
+			t.Fatalf("wire frame %x, expected mask %x", got, expected)
+		}
+		peer := newTestConn(&wire, io.Discard, true)
+		kind, reply, err := peer.ReadMessage()
+		if err != nil || kind != BinaryMessage || !bytes.Equal(reply, want) {
+			t.Fatalf("decoded frame type=%d data=%x error=%v", kind, reply, err)
+		}
+	}
+}
+
 type binaryBuffersPool struct {
 	buffer *writePoolData
 	gets   int
