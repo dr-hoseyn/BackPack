@@ -25,6 +25,7 @@ type wssMuxBulkStream struct {
 	readSample  wssMuxBulkSample
 	writeSample wssMuxBulkSample
 	writing     atomic.Bool
+	local       wssMuxLocalWriter
 	mu          sync.Mutex
 	lastBulk    time.Time
 	expiry      *time.Timer
@@ -94,7 +95,7 @@ func (s *wssMuxBulkStream) expire() {
 	}
 	// Preserve only an already established bulk classification. The
 	// waiter remains eligible when no quieter carrier can serve a user.
-	if s.writing.Load() {
+	if s.writing.Load() || s.local.writing.Load() {
 		s.expiry.Reset(wssMuxBulkIdleTime)
 		return
 	}
@@ -110,4 +111,27 @@ func (s *wssMuxBulkStream) release() {
 		s.expiry = nil
 		s.active.Add(-1)
 	}
+}
+
+// A slow user can stop the return direction after a successful smux Read.
+// Track that write separately: either direction can finish while the other
+// remains blocked. Only expire consults these flags, never the relay itself.
+type wssMuxLocalWriter struct {
+	net.Conn
+	writing atomic.Bool
+}
+
+func (s *wssMuxBulkStream) localEndpoint(conn net.Conn) net.Conn {
+	s.local.Conn = conn
+	return &s.local
+}
+
+func (w *wssMuxLocalWriter) UnderlyingConn() net.Conn { return w.Conn }
+func (w *wssMuxLocalWriter) PreservesWriteBatching()  {}
+
+func (w *wssMuxLocalWriter) Write(p []byte) (int, error) {
+	w.writing.Store(true)
+	n, err := w.Conn.Write(p)
+	w.writing.Store(false)
+	return n, err
 }

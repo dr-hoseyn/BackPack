@@ -506,13 +506,15 @@ func (m muxSession) run(session *smux.Session) {
 					// the peer's stream receive window remains full.
 					relay = network.WithDatagramWriteTimeout(relay, m.udpWriteTimeout)
 				}
+				local := incomingConn.conn
 				var tracked *wssMuxBulkStream
 				if bulkStreams != nil {
 					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams}
 					relay = tracked
+					local = tracked.localEndpoint(local)
 				}
 				handlers.TCPConnectionHandler(m.ctx, false,
-					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
+					local, metrics.CountedConn(relay), m.log, m.usage,
 					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{
 						From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose,
 						MuxProgress: m.muxProgress, MuxCarrierDone: carrierDone,
