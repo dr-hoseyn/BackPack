@@ -1,0 +1,128 @@
+package mptcpmux
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// Linux UAPI linux/mptcp.h and linux/tcp.h. Request only the stable
+// tcp_info prefix ending with tcpi_bytes_received. The header's num_subflows
+// includes the initial subflow, unlike mptcpi_subflows.
+const (
+	mptcpInfo    = 1
+	mptcpTCPInfo = 2
+	headerSize   = 16
+	recordSize   = 136
+	maxPaths     = 32
+)
+
+func socketControl(c syscall.Conn, fn func(int) error) error {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var result error
+	if err = raw.Control(func(fd uintptr) { result = fn(int(fd)) }); err != nil {
+		return err
+	}
+	return result
+}
+
+func protocol(fd int) error {
+	p, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PROTOCOL)
+	if err != nil {
+		return err
+	}
+	if p != unix.IPPROTO_MPTCP {
+		return fmt.Errorf("mptcpmux: refused socket protocol %d, require IPPROTO_MPTCP", p)
+	}
+	return nil
+}
+
+// Go may silently retry listen(2) with IPPROTO_TCP.
+func CheckListener(l net.Listener) error {
+	tcp, ok := l.(*net.TCPListener)
+	if !ok {
+		return fmt.Errorf("mptcpmux: unexpected listener %T", l)
+	}
+	return socketControl(tcp, protocol)
+}
+
+// x/sys has no typed getter for these in/out socket options.
+func option(fd, name int, b []byte) (int, error) {
+	n := uint32(len(b))
+	_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(fd), unix.SOL_MPTCP, uintptr(name),
+		uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)), 0)
+	if errno != 0 {
+		return 0, fmt.Errorf("SOL_MPTCP option %d: %w", name, errno)
+	}
+	if int(n) > len(b) {
+		return 0, errors.New("invalid MPTCP option length")
+	}
+	return int(n), nil
+}
+
+func Inspect(c *net.TCPConn) ([]Path, error) {
+	var paths []Path
+	err := socketControl(c, func(fd int) error {
+		if err := protocol(fd); err != nil {
+			return err
+		}
+		var info [16]byte
+		n, err := option(fd, mptcpInfo, info[:])
+		if err != nil {
+			return err
+		}
+		// Require REMOTE_KEY_RECEIVED and reject FALLBACK even when the kernel
+		// still exposes MPTCP_INFO for a downgraded socket.
+		if n < 12 || binary.NativeEndian.Uint32(info[8:])&3 != 2 {
+			return errors.New("MPTCP fallback or missing peer key")
+		}
+		var data [headerSize + maxPaths*recordSize]byte
+		binary.NativeEndian.PutUint32(data[:], headerSize)
+		binary.NativeEndian.PutUint32(data[12:], recordSize)
+		n, err = option(fd, mptcpTCPInfo, data[:])
+		if err != nil {
+			return err
+		}
+		paths, err = parsePaths(data[:n])
+		return err
+	})
+	return paths, err
+}
+
+func parsePaths(b []byte) ([]Path, error) {
+	order := binary.NativeEndian
+	if len(b) < headerSize || order.Uint32(b) != headerSize || order.Uint32(b[12:]) != recordSize {
+		return nil, errors.New("invalid MPTCP_TCPINFO header")
+	}
+	count := order.Uint32(b[4:])
+	if count > maxPaths || len(b) != headerSize+int(count)*recordSize {
+		return nil, errors.New("truncated MPTCP_TCPINFO")
+	}
+	paths := make([]Path, 0, count)
+	for b = b[headerSize:]; len(b) > 0; b = b[recordSize:] {
+		if b[0] != 1 {
+			continue
+		} // TCP_ESTABLISHED
+		paths = append(paths, Path{Retrans: order.Uint32(b[100:]), Acked: order.Uint64(b[120:]), Received: order.Uint64(b[128:])})
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("no established MPTCP subflow")
+	}
+	return paths, nil
+}
+
+func cpuSeconds() float64 {
+	var usage unix.Rusage
+	if unix.Getrusage(unix.RUSAGE_SELF, &usage) != nil {
+		return 0
+	}
+	return float64(usage.Utime.Nano()+usage.Stime.Nano()) / 1e9
+}

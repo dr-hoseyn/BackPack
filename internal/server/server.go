@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"github.com/backpack/backpack/internal/carrier"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"time"
 
@@ -279,7 +280,7 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 		go quicServer.Start()
 		return quicServer
 
-	case config.TCPMUX, config.TCPFWDXMPP:
+	case config.MPTCPMUX, config.TCPMUX, config.TCPFWDXMPP:
 		tcpMuxConfig := &transport.TcpMuxConfig{
 			MPTCP:            s.config.MPTCP,
 			AcceptUDP:        s.config.ForwardsUDP(),
@@ -306,6 +307,16 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 			BandwidthMbps:    s.config.BandwidthMbps,
 		}
 
+		if tr == config.MPTCPMUX {
+			secure, err := mptcpmux.Server(s.config.TLSCertFile, s.config.TLSKeyFile)
+			if err != nil {
+				s.logger.Errorf("mptcpmux: %v", err)
+				return nil
+			}
+			tcpMuxConfig.Secure = secure
+			tcpMuxConfig.MPTCP = true
+			tcpMuxConfig.MuxVersion = 2
+		}
 		tcpMuxServer := transport.NewTcpMuxServer(ctx, tcpMuxConfig, s.logger)
 		go tcpMuxServer.Start()
 		return tcpMuxServer

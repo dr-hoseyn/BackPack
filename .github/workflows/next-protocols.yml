@@ -10,6 +10,23 @@ concurrency:
   group: next-protocols-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  mptcpmux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Strict socket, TLS, concurrent forwarding and shutdown
+        run: |
+          BP_REQUIRE_MPTCP=1 go test -race ./internal/mptcpmux ./internal/e2e -run 'Test(MPTCPMux|OnlyEstablished|StrictTransport|HandshakeRequiresVerified|SilentPeerReleases)' -count=1 -v -timeout 2m
+      - name: Keep the same TLS session and stream after primary path loss
+        if: success() || failure()
+        run: |
+          go test -c -o "$RUNNER_TEMP/strict.test" ./internal/utils/network
+          sudo env BP_MPTCP_TLS=1 TESTBIN="$RUNNER_TEMP/strict.test" W="$RUNNER_TEMP/strict-live" timeout -k 5s 60s \
+            unshare --net --mount --fork bash internal/e2e/testdata/mptcp-live.sh
   networking:
     runs-on: ubuntu-latest
     timeout-minutes: 25

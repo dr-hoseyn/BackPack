@@ -44,7 +44,7 @@ for i in {1..100}; do
   sleep .1
 done
 ip netns exec bpclient ss -tni '( dport = :45000 )'
-[[ "$subflows" -ge 2 ]] || { cat "$W/client.log"; echo 'No independent second subflow'; exit 1; }
+[[ -f "$W/negotiated" && "$subflows" -ge 2 ]] || { cat "$W/client.log"; echo 'No independent second subflow'; exit 1; }
 ip -n bpclient link set c1 down
 touch "$W/primary-down"
 if ! wait "$client"; then cat "$W/client.log" "$W/server.log"; exit 1; fi

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 // what admitting a connection means — is admit.
 type tcpTunnelPort struct {
 	mptcp     bool
+	strict    bool
 	ctx       context.Context
 	addr      string
 	rcvBuf    int
@@ -54,7 +56,14 @@ func (p tcpTunnelPort) serve() {
 	// previous instance still shutting down, or the port in TIME_WAIT. Both
 	// clear on their own. See bindfail.go.
 	listener, ok := bindTunnelPort(p.ctx, p.log, p.addr, func() (net.Listener, error) {
-		return network.ListenWithBuffers("tcp", p.addr, p.rcvBuf, p.sndBuf, p.mss, p.keepAlive, !p.nodelay, p.mptcp)
+		l, err := network.ListenWithBuffers("tcp", p.addr, p.rcvBuf, p.sndBuf, p.mss, p.keepAlive, !p.nodelay, p.mptcp)
+		if err == nil && p.strict {
+			if err = mptcpmux.CheckListener(l); err != nil {
+				l.Close()
+				return nil, err
+			}
+		}
+		return l, err
 	})
 	if !ok {
 		return
@@ -95,7 +104,7 @@ func (p tcpTunnelPort) accept(listener net.Listener) {
 			continue
 		}
 		p.tune(tcpConn)
-		if p.mptcp {
+		if p.mptcp && !p.strict {
 			p.log.Debugf("tunnel socket to %s: %s", tcpConn.RemoteAddr(), network.MPTCPStatus(tcpConn))
 		}
 

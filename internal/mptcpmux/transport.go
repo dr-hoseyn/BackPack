@@ -1,0 +1,170 @@
+// Package mptcpmux authenticates a logical MPTCP connection before either
+// the control protocol or a pooled smux session can use it.
+package mptcpmux
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xtaci/smux"
+)
+
+// Transport owns raw on entry, including on failure. Both control and data
+// sockets must cross this boundary before exchanging any BackPack bytes.
+type Transport interface {
+	Wrap(context.Context, net.Conn) (net.Conn, error)
+}
+
+type endpoint struct {
+	config  *tls.Config
+	server  bool
+	timeout time.Duration
+}
+
+func tls13() *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
+}
+
+func Server(cert, key string) (Transport, error) {
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return nil, err
+	}
+	cfg := tls13()
+	cfg.Certificates = []tls.Certificate{pair}
+	return &endpoint{config: cfg, server: true, timeout: 10 * time.Second}, nil
+}
+
+func Client(addr, name, ca string, timeout time.Duration) (Transport, error) {
+	if name == "" {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		name = host
+	}
+	if name == "" {
+		return nil, errors.New("mptcpmux needs a TLS server name")
+	}
+	cfg := tls13()
+	cfg.ServerName = name
+	if ca != "" {
+		pem, err := os.ReadFile(ca)
+		if err != nil {
+			return nil, err
+		}
+		cfg.RootCAs = x509.NewCertPool()
+		if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, errors.New("mptcpmux: empty or invalid CA bundle")
+		}
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &endpoint{config: cfg, timeout: timeout}, nil
+}
+
+func (e *endpoint) handshake(ctx context.Context, raw net.Conn) (*tls.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	var conn *tls.Conn
+	if e.server {
+		conn = tls.Server(raw, e.config)
+	} else {
+		conn = tls.Client(raw, e.config)
+	}
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (e *endpoint) Wrap(ctx context.Context, raw net.Conn) (net.Conn, error) {
+	tcp, ok := raw.(*net.TCPConn)
+	if !ok {
+		raw.Close()
+		return nil, fmt.Errorf("mptcpmux: expected native socket, got %T", raw)
+	}
+	if _, err := Inspect(tcp); err != nil {
+		rejected.Add(1)
+		raw.Close()
+		return nil, fmt.Errorf("mptcpmux: negotiation rejected: %w", err)
+	}
+	secure, err := e.handshake(ctx, raw)
+	if err != nil {
+		handshakeFailures.Add(1)
+		raw.Close()
+		return nil, fmt.Errorf("mptcpmux TLS 1.3: %w", err)
+	}
+	// The first data exchange can itself expose a fallback.
+	if _, err = Inspect(tcp); err != nil {
+		rejected.Add(1)
+		raw.Close()
+		return nil, fmt.Errorf("mptcpmux: after handshake: %w", err)
+	}
+	c := &connection{Conn: secure, tcp: tcp, done: make(chan struct{})}
+	live.Store(c, struct{}{})
+	go c.watch(ctx)
+	return c, nil
+}
+
+type connection struct {
+	net.Conn
+	tcp     *net.TCPConn
+	done    chan struct{}
+	once    sync.Once
+	session atomic.Pointer[smux.Session]
+}
+
+// Monitor sockets, never streams. Keep an individual path outage inside
+// the kernel while any established subflow remains.
+func (c *connection) watch(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ctx.Done():
+			c.Close()
+			return
+		case <-ticker.C:
+			if _, err := Inspect(c.tcp); err != nil {
+				select {
+				case <-c.done:
+					return
+				default:
+				}
+				connectionErrors.Add(1)
+				c.Close()
+				return
+			}
+		}
+	}
+}
+
+func (c *connection) Close() error {
+	var err error
+	c.once.Do(func() {
+		live.Delete(c)
+		close(c.done)
+		err = c.Conn.Close()
+	})
+	return err
+}
+
+// TrackSession associates diagnostics with the socket for its lifetime.
+// Session shutdown closes the same connection and drops the registration.
+func TrackSession(conn net.Conn, session *smux.Session) {
+	if c, ok := conn.(*connection); ok {
+		c.session.Store(session)
+	}
+}

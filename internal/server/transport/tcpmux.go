@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,7 @@ type TcpMuxTransport struct {
 }
 
 type TcpMuxConfig struct {
+	Secure           mptcpmux.Transport
 	TCPFWD           bool
 	MPTCP            bool
 	BindAddr         string
@@ -184,6 +186,10 @@ func (s *TcpMuxTransport) seatClient(g *tcpMuxGen, candidate controlCandidate) {
 			// reads it rather than the socket table. See
 			// metrics.Snapshot.Connected.
 			s.seated(candidate.conn.RemoteAddr().String())
+			if s.config.Secure != nil {
+				mptcpmux.ControlEstablished()
+				s.logger.Info("mptcpmux control verified (MPTCP, TLS 1.3, smux v2)")
+			}
 			if candidate.nonce == "" {
 				s.logger.Warn(legacyPoolWarning)
 			}
@@ -276,6 +282,7 @@ func (s *TcpMuxTransport) control(g *tcpMuxGen, ctx context.Context, lost func()
 func (s *TcpMuxTransport) tunnelPort(g *tcpMuxGen) tcpTunnelPort {
 	return tcpTunnelPort{
 		mptcp:     s.config.MPTCP,
+		strict:    s.config.Secure != nil,
 		ctx:       g.ctx,
 		addr:      s.config.BindAddr,
 		rcvBuf:    s.config.SO_RCVBUF,
@@ -297,6 +304,14 @@ func (s *TcpMuxTransport) admitTunnelConn(g *tcpMuxGen, raw net.Conn) {
 	stop := context.AfterFunc(g.ctx, func() { raw.Close() })
 	defer stop()
 	conn := raw
+	if s.config.Secure != nil {
+		var err error
+		conn, err = s.config.Secure.Wrap(g.ctx, raw)
+		if err != nil {
+			s.logger.Debugf("mptcpmux refused connection: %v", err)
+			return
+		}
+	}
 	if s.config.TCPFWD {
 		setup, err := network.TCPFWDXMPPServerConn(raw, s.config.Token, announceTimeout)
 		if err != nil {
@@ -313,7 +328,7 @@ func (s *TcpMuxTransport) admitTunnelConn(g *tcpMuxGen, raw net.Conn) {
 	// this branch stays exactly as it was, and is reachable only once a legacy
 	// control channel has been established (which is what leaves the nonce
 	// empty).
-	if !s.config.TCPFWD && s.controlChannel.IsSet() && s.poolNonce.Get() == "" {
+	if s.config.Secure == nil && !s.config.TCPFWD && s.controlChannel.IsSet() && s.poolNonce.Get() == "" {
 		// Read the peer address once: checking "is it set" and then asking for
 		// the address separately leaves a window where the control channel is
 		// cleared in between and the address comes back nil. Comparing through
@@ -334,7 +349,7 @@ func (s *TcpMuxTransport) admitTunnelConn(g *tcpMuxGen, raw net.Conn) {
 		return
 	}
 
-	if s.config.TCPFWD && ann.signal != utils.SG_ChanV2 && ann.signal != utils.SG_Pool {
+	if (s.config.Secure != nil || s.config.TCPFWD) && ann.signal != utils.SG_ChanV2 && ann.signal != utils.SG_Pool {
 		conn.Close()
 		return
 	}
@@ -441,6 +456,9 @@ func (s *TcpMuxTransport) deliverTunnelConn(g *tcpMuxGen, conn net.Conn, nonce s
 		if err != nil {
 			s.logger.Errorf("failed to create MUX session: %v", err)
 			return false
+		}
+		if s.config.Secure != nil {
+			mptcpmux.TrackSession(dataConn, session)
 		}
 		entry := pooledMuxSession{Session: session, owner: ctx, pressure: pressure}
 		if len(floor) > 0 {

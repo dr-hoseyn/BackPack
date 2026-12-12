@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,7 @@ type TcpMuxTransport struct {
 }
 
 type TcpMuxConfig struct {
+	Secure     mptcpmux.Transport
 	TCPFWD     bool
 	RemoteAddr string
 	// Endpoints rotates through the server addresses (primary + fallbacks)
@@ -108,6 +110,18 @@ func (c *TcpMuxTransport) Restart() {
 	}, c.Start)
 }
 
+func (c *TcpMuxTransport) dial(ctx context.Context, addr string, nodelay bool, rcv, snd, mss int) (net.Conn, error) {
+	raw, err := network.TcpDialerVia(ctx, c.config.Outbound, addr, c.config.DialTimeOut, c.config.KeepAlive, nodelay, 3, rcv, snd, mss)
+	if c.config.Secure == nil {
+		return raw, err
+	}
+	if err != nil {
+		mptcpmux.DialFailed()
+		return nil, err
+	}
+	return c.config.Secure.Wrap(ctx, raw)
+}
+
 func (c *TcpMuxTransport) channelDialer() {
 	c.logger.Info("attempting to establish a new tcpmux control channel connection...")
 
@@ -122,7 +136,7 @@ func (c *TcpMuxTransport) channelDialer() {
 		case <-ctx.Done():
 			return
 		default:
-			raw, err := network.TcpDialerVia(ctx, c.config.Outbound, c.config.Endpoints.Current(), c.config.DialTimeOut, c.config.KeepAlive, true, 3, 0, 0, 0)
+			raw, err := c.dial(ctx, c.config.Endpoints.Current(), true, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
 				// The current endpoint did not answer — move to the next one so a
@@ -180,7 +194,7 @@ func (c *TcpMuxTransport) channelDialer() {
 					c.logger.Warn("timeout while waiting for control channel response")
 				} else {
 					c.logger.Errorf("failed to receive control channel response: %v", err)
-					if !c.config.TCPFWD {
+					if !c.config.TCPFWD && c.config.Secure == nil {
 						c.legacyServer.miss(c.logger, signal)
 					}
 				}
@@ -202,6 +216,12 @@ func (c *TcpMuxTransport) channelDialer() {
 				continue
 			}
 			token, nonce, muxVersion := decodeControlAck(message, ackSignal)
+			if c.config.Secure != nil && (ackSignal != utils.SG_ChanV2 || nonce == "" || muxVersion != 2) {
+				c.logger.Warn("mptcpmux requires a pool nonce and smux v2")
+				closeAttempt()
+				bo.Wait(ctx)
+				continue
+			}
 			if c.config.TCPFWD && (ackSignal != utils.SG_ChanV2 || nonce == "") {
 				c.logger.Warn("tcpfwd XMPP requires an authenticated pool nonce")
 				closeAttempt()
@@ -227,6 +247,10 @@ func (c *TcpMuxTransport) channelDialer() {
 					return
 				}
 				stop()
+				if c.config.Secure != nil {
+					mptcpmux.ControlEstablished()
+					c.logger.Info("mptcpmux control verified (MPTCP, TLS 1.3, smux v2)")
+				}
 				metrics.ReportPeer(tunnelConn.RemoteAddr().String())
 				c.logger.Infof("control channel established successfully (mux version %d)", c.muxVersion.Load())
 
@@ -303,7 +327,7 @@ func (c *TcpMuxTransport) tunnelDialer() {
 	// Next() rather than Current(): with load balancing enabled the pool
 	// spreads its connections over every configured endpoint, so one
 	// congested route only slows its own share of the traffic.
-	tunnelConn, err := network.TcpDialerVia(c.state.Ctx(), c.config.Outbound, c.config.Endpoints.Next(), c.config.DialTimeOut, c.config.KeepAlive, c.config.Nodelay, 3, c.config.SO_RCVBUF, c.config.SO_SNDBUF, c.config.MSS)
+	tunnelConn, err := c.dial(c.state.Ctx(), c.config.Endpoints.Next(), c.config.Nodelay, c.config.SO_RCVBUF, c.config.SO_SNDBUF, c.config.MSS)
 	if err != nil {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 
@@ -372,6 +396,9 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn, retirement bool) {
 		return
 	}
 
+	if c.config.Secure != nil {
+		mptcpmux.TrackSession(tunnelConn, session)
+	}
 	established = true
 	if c.config.TCPFWD {
 		defer c.sessions.add(session, retirement, false, nil)()
