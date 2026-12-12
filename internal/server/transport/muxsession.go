@@ -509,7 +509,7 @@ func (m muxSession) run(session *smux.Session) {
 				local := incomingConn.conn
 				var tracked *wssMuxBulkStream
 				if bulkStreams != nil {
-					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams}
+					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams, lastResume: &waiter.lastResume}
 					relay = tracked
 					local = tracked.localEndpoint(local)
 				}

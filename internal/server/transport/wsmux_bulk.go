@@ -12,9 +12,16 @@ const (
 	wssMuxBulkIdleTime    = time.Second
 )
 
+// Give a long-lived stream that becomes active again a short head start.
+// This is only a tie-break between otherwise idle carriers. No admission
+// waits for this interval and no per-stream timer is needed.
+const wssMuxResumeWindow = wssMuxBulkIdleTime / 4
+
+var wssMuxActivityStart = time.Now()
+
 type wssMuxBulkSample struct {
-	started time.Time
-	bytes   int
+	started, last time.Duration
+	bytes         int
 }
 
 // wssMuxBulkStream counts recent bulk relays. Each direction has one caller
@@ -22,6 +29,7 @@ type wssMuxBulkSample struct {
 type wssMuxBulkStream struct {
 	net.Conn
 	active      *atomic.Int32
+	lastResume  *atomic.Int64
 	readSample  wssMuxBulkSample
 	writeSample wssMuxBulkSample
 	writing     atomic.Bool
@@ -63,13 +71,24 @@ func (s *wssMuxBulkStream) observe(sample *wssMuxBulkSample, n int) {
 		return
 	}
 	now := time.Now()
+	at := now.Sub(wssMuxActivityStart)
+	if s.lastResume != nil && sample.last != 0 && at-sample.last >= wssMuxBulkIdleTime {
+		// A preempted relay must not overwrite a newer observation.
+		for {
+			prev := s.lastResume.Load()
+			if (prev != 0 && prev >= int64(at)) || s.lastResume.CompareAndSwap(prev, int64(at)) {
+				break
+			}
+		}
+	}
+	sample.last = at
 	// A partial sample must not persist for the lifetime of a quiet stream.
 	// Keep the clock across an exact burst or renewal. A zero timestamp
 	// also falls outside the window on the first observation.
-	elapsed := now.Sub(sample.started)
-	if elapsed >= wssMuxBulkIdleTime {
+	elapsed := at - sample.started
+	if sample.started == 0 || elapsed >= wssMuxBulkIdleTime {
 		elapsed = 0
-		sample.started, sample.bytes = now, 0
+		sample.started, sample.bytes = at, 0
 	}
 	sample.bytes += n
 	// A return-path stall can leave only the other half of a duplex
@@ -90,7 +109,7 @@ func (s *wssMuxBulkStream) observe(sample *wssMuxBulkSample, n int) {
 	} else {
 		sample.bytes %= wssMuxBulkStreamBytes
 	}
-	sample.started = now
+	sample.started = at
 	if now.After(s.lastBulk) {
 		s.lastBulk = now
 	}
