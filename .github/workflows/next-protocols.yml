@@ -36,6 +36,32 @@ jobs:
           export BP_MUX_STREAMS=128 BP_MUX_DURATION=5s GOMAXPROCS=4
           BP_MUX_SIZE=65536 "$RUNNER_TEMP/strict.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 2m
           BP_MUX_CHURN=1 "$RUNNER_TEMP/strict.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 2m
+  mux-profiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Profile mux carriers separately from timed comparisons
+        run: |
+          go test -c -o "$RUNNER_TEMP/network.test" ./internal/utils/network
+          export BP_MUX_STREAMS=128 BP_MUX_DURATION=4s GOMAXPROCS=4
+          cd "$RUNNER_TEMP"
+          for mode in mptcpmux tcp-tls wssmux; do
+            for size in 64 65536; do
+              echo "PROFILE $mode $size"
+              BP_MUX_SIZE=$size ./network.test -test.run "^TestMuxCarrierComparison$/^$mode$" -test.v \
+                -test.cpuprofile=cpu -test.mutexprofile=mutex -test.mutexprofilefraction=16 \
+                -test.blockprofile=block -test.blockprofilerate=100000 -test.memprofile=heap
+              for kind in cpu mutex block heap; do
+                echo "REPORT $kind"
+                go tool pprof -top -nodecount=10 ./network.test "$kind"
+              done
+              go tool pprof -top -cum -nodecount=12 ./network.test cpu
+            done
+          done
   networking:
     runs-on: ubuntu-latest
     timeout-minutes: 25
