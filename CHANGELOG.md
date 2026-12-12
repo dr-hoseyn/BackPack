@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.29.0 — 2026-12-13
+
+- Add experimental `transport = "mptcpmux"` for Linux reverse tunnels.
+  Enable it on both ends with verified TLS 1.3, a private token and smux v2.
+  It requires negotiated MPTCP and rejects ordinary TCP fallback.
+  Existing transport defaults and `mptcp = true` behavior are unchanged.
+- Balance new streams across sessions, limit concurrent dials and relay
+  buffers, and support optional half-close timeouts. A slower second path
+  can increase latency and reduce throughput. Test your routes before switching.
+- Update Go to 1.26.12, x/net to v0.64.0 and x/crypto to v0.60.0.
+
+[Linux setup and test results](https://github.com/dr-hoseyn/BackPack/blob/v1.29.0/docs/mptcp.md)
+
+<div dir="rtl">
+
+در این نسخه می‌توانید روی لینوکس در هر دو سمت تونل `mptcpmux` را فعال کنید.
+این قابلیت آزمایشی به MPTCP و TLS 1.3 با گواهی معتبر نیاز دارد.
+تنظیمات پیش‌فرض قبلی تغییری نکرده‌اند. اگر مسیر دوم کندتر باشد، ممکن است
+سرعت انتقال کاهش پیدا کند. پیش از تغییر تنظیمات اصلی، هر دو مسیر را آزمایش کنید.
+
+</div>
+
 ## v1.28.2 — 2026-12-09
 
 - Keep WSSMux streams reading when flow-control updates are delayed and

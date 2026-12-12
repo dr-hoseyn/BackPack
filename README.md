@@ -1,5 +1,9 @@
 # dr-hoseyn fork
 
+**v1.29.0** adds experimental [MPTCP with verified TLS 1.3 and smux v2](docs/mptcp.md)
+on Linux. Existing transport defaults are unchanged.
+[Release notes](CHANGELOG.md#v1290--2026-12-13).
+
 **v1.28.2** improves WSSMux recovery and flow control, preserves completed
 TCP replies across carrier shutdown, and reduces per-stream memory overhead.
 [Release notes](CHANGELOG.md#v1282--2026-12-09).

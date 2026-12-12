@@ -11,7 +11,11 @@ import (
 )
 
 func TestWSMuxHalfCloseTimeoutClosesIdleForward(t *testing.T) {
-	for _, transport := range []string{"wsmux", "wssmux"} {
+	testMuxHalfCloseTimeout(t, "wsmux", "wssmux")
+}
+
+func testMuxHalfCloseTimeout(t *testing.T, transports ...string) {
+	for _, transport := range transports {
 		for _, role := range []string{"server", "client"} {
 			t.Run(transport+"/"+role, func(t *testing.T) {
 				backend, err := net.Listen("tcp", "127.0.0.1:0")
@@ -40,6 +44,13 @@ func TestWSMuxHalfCloseTimeoutClosesIdleForward(t *testing.T) {
 				const token = "wsmux-half-close-idle-token-0123456789"
 				srv := baseServerConfig(transport, tunnelPort, entryPort, backend.Addr().String(), token)
 				cli := baseClientConfig(transport, fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
+				if transport == "mptcpmux" {
+					srv.TLSCertFile, srv.TLSKeyFile = testCert(t)
+					cli.WSSCAFile = srv.TLSCertFile
+					cli.ConnectionPool = 2
+					cli.WSMuxMaxSessions = 2
+					srv.WSSMuxMaxSessions = 2
+				}
 				if role == "server" {
 					srv.HalfCloseTimeout = 1
 				} else {

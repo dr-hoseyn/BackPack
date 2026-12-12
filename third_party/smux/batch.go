@@ -1,0 +1,102 @@
+package smux
+
+import (
+	"encoding/binary"
+	"io"
+)
+
+const (
+	maxBatchFrames = 16
+	batchBytes     = 16 << 10
+)
+
+func (r *writeRequest) wireSize() int {
+	if r.result == nil && r.frame.cmd == cmdUPD {
+		return headerSize + szCmdUPD
+	}
+	return headerSize + len(r.frame.data)
+}
+
+// Take the same round-robin sequence as Pop. Never wait for more data or
+// skip the next scheduled stream to fit a smaller request. A single large
+// frame can always make progress.
+func (q *shaperQueue) takeBatch(dst []writeRequest) (int, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	full := q.count.Load() >= maxShaperSize
+	n, space := 0, batchBytes
+	for n < len(dst) && q.beforeNext != nil {
+		size := q.beforeNext.next.requests[0].wireSize()
+		if n > 0 && size > space {
+			break
+		}
+		dst[n], _ = q.popLocked()
+		n++
+		space -= size
+	}
+	return n, full
+}
+
+// The sender owns the scratch space and all dequeued payloads until Write
+// completes. A short write is terminal, including for the last partial frame.
+func (s *Session) writeBatch(buf []byte, requests []writeRequest) error {
+	used := 0
+	for i := range requests {
+		r := &requests[i]
+		size := r.wireSize()
+		b := buf[used : used+size]
+		b[0], b[1] = r.frame.ver, r.frame.cmd
+		binary.LittleEndian.PutUint16(b[2:], uint16(size-headerSize))
+		binary.LittleEndian.PutUint32(b[4:], r.frame.sid)
+		if r.result == nil && r.frame.cmd == cmdUPD {
+			binary.LittleEndian.PutUint32(b[headerSize:], r.consumed)
+			binary.LittleEndian.PutUint32(b[headerSize+4:], uint32(s.config.MaxStreamBuffer))
+		} else {
+			copy(b[headerSize:], r.frame.data)
+		}
+		used += size
+	}
+	written, err := s.conn.Write(buf[:used])
+	if written != used && err == nil {
+		err = io.ErrShortWrite
+	}
+	for i := range requests {
+		r := &requests[i]
+		size := r.wireSize()
+		s.releaseWritePayload(r.payload)
+		if r.result != nil {
+			n := min(max(written-headerSize, 0), size-headerSize)
+			r.result <- writeResult{n: n, err: err}
+		}
+		written -= size
+		*r = writeRequest{}
+	}
+	return err
+}
+
+func (s *Session) sendBatches() {
+	// Fixed per-session scratch. The largest possible frame is a uint16
+	// payload plus its header. Ordinary sessions only need one record.
+	buf := make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
+	var requests [maxBatchFrames]writeRequest
+	for {
+		select {
+		case <-s.die:
+			return
+		case <-s.chShaperPending:
+			for {
+				n, full := s.sq.takeBatch(requests[:])
+				if full || n == 0 {
+					s.notifyShaperConsumed()
+				}
+				if n == 0 {
+					break
+				}
+				if err := s.writeBatch(buf, requests[:n]); err != nil {
+					s.notifyWriteError(err)
+					return
+				}
+			}
+		}
+	}
+}

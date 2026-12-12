@@ -20,7 +20,7 @@ repo=https://github.com/dr-hoseyn/BackPack.git
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 export GOMAXPROCS=4
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.11}"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.12}"
 export BP_IO_CAPTURE_USER="$(id -un)"
 
 uname -a

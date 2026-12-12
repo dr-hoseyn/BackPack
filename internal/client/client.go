@@ -2,18 +2,17 @@ package client
 
 import (
 	"context"
-	"github.com/backpack/backpack/internal/carrier"
 	"time"
 
-	"github.com/backpack/backpack/internal/utils"
-
 	"github.com/backpack/backpack/config"
-
+	"github.com/backpack/backpack/internal/carrier"
 	"github.com/backpack/backpack/internal/client/transport"
 	"github.com/backpack/backpack/internal/debugserver"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"github.com/backpack/backpack/internal/tunnel/adaptive"
 	"github.com/backpack/backpack/internal/tunnel/chain"
 	"github.com/backpack/backpack/internal/tunnel/naive"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/handlers"
 	"github.com/backpack/backpack/internal/utils/network"
 
@@ -202,7 +201,7 @@ func buildOutbound(cfg *config.ClientConfig) (*network.Outbound, error) {
 		return nil, err
 	}
 	out := &network.Outbound{
-		MPTCP:     cfg.MPTCP,
+		MPTCP:     cfg.MPTCP && cfg.Transport != config.MPTCPMUX,
 		Proxy:     proxy,
 		LocalAddr: cfg.LocalAddr,
 		Interface: cfg.Interface,
@@ -286,7 +285,7 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 		tcpClient := transport.NewTCPClient(ctx, tcpConfig, c.logger)
 		return start(tcpClient)
 
-	case config.TCPMUX, config.TCPFWDXMPP:
+	case config.MPTCPMUX, config.TCPMUX, config.TCPFWDXMPP:
 		tcpMuxConfig := &transport.TcpMuxConfig{
 			RemoteAddr:       c.config.RemoteAddr,
 			Endpoints:        endpoints,
@@ -308,6 +307,26 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 			SO_RCVBUF:        c.config.SO_RCVBUF,
 			SO_SNDBUF:        c.config.SO_SNDBUF,
 			Outbound:         outbound,
+		}
+		if tr == config.MPTCPMUX {
+			secure, err := mptcpmux.Client(c.config.RemoteAddr, c.config.ServerName, c.config.WSSCAFile, tcpMuxConfig.DialTimeOut)
+			if err != nil {
+				c.logger.Errorf("mptcpmux: %v", err)
+				return nil
+			}
+			var native network.Outbound
+			if outbound != nil {
+				native = *outbound
+			}
+			if native.Proxy != nil {
+				c.logger.Error("mptcpmux requires a native socket")
+				return nil
+			}
+			native.MPTCP = true
+			tcpMuxConfig.Outbound = &native
+			tcpMuxConfig.Secure = secure
+			tcpMuxConfig.HalfClose = time.Duration(c.config.HalfCloseTimeout) * time.Second
+			tcpMuxConfig.MaxSessions = c.config.WSMuxMaxSessions
 		}
 		tcpMuxClient := transport.NewMuxClient(ctx, tcpMuxConfig, c.logger)
 		return start(tcpMuxClient)

@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/app"
+	"github.com/backpack/backpack/internal/mptcpmux"
+
 	"github.com/xtaci/kcp-go/v5"
 	"golang.org/x/sys/cpu"
 )
 
 // Snapshot is one reading of a tunnel's counters.
 type Snapshot struct {
+	MPTCPMux     *mptcpmux.Stats    `json:"mptcpmux,omitempty"`
 	NativeUDP    *NativeUDPStats    `json:"native_udp,omitempty"`
 	ManagedPaths *ManagedPathsStats `json:"managed_paths,omitempty"`
 	Name         string             `json:"name"`
@@ -276,6 +279,9 @@ func (c *Collector) Snapshot() Snapshot {
 	// not left to a profiler nobody attaches to a production tunnel.
 	rs := readRuntimeStats()
 	s.Runtime = &rs
+	if c.transport == "mptcpmux" {
+		s.MPTCPMux = mptcpmux.Snapshot()
+	}
 	if c.transport == "kcp" {
 		// kcp-go keeps these counters process-wide. A tunnel runs as its own
 		// process, so they describe exactly this tunnel.
