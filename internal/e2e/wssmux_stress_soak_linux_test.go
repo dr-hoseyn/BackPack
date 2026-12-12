@@ -436,6 +436,9 @@ func TestWSSMuxStressHandoff(t *testing.T) {
 		if p.err != nil {
 			t.Fatal(p.err)
 		}
+		if p.dial <= 0 || p.dial > p.first || p.first > p.ended.Sub(p.at) {
+			t.Fatalf("invalid dial, reply or end timing: %+v", p)
+		}
 		peers := h.take()
 		defer peers.close()
 		if len(peers) != 1-i {

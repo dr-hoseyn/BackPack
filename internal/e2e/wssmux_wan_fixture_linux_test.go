@@ -69,11 +69,11 @@ func readAdmissionsAfter(t *testing.T, path string, offset int64) []asymmetricAd
 var errWANProbeMismatch = errors.New("probe echo mismatch")
 
 type wanProbe struct {
-	port      int
-	at, ended time.Time
-	first     time.Duration
-	phase     string
-	err       error
+	port        int
+	at, ended   time.Time
+	first, dial time.Duration
+	phase       string
+	err         error
 }
 
 func runWANProbe(entry string, request []byte) wanProbe {
@@ -90,6 +90,7 @@ func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, r
 	p.phase = "dial"
 	dialer := net.Dialer{Timeout: 2 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", entry)
+	p.dial = time.Since(p.at)
 	if err != nil {
 		p.err = err
 		return

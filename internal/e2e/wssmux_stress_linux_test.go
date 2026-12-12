@@ -206,7 +206,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	var count int
 	extended := os.Getenv("BP_WSSMUX_STRESS_COMPARE") == "1" || soakUsers > 0
 	concurrencyByPhase := [4]int{8, 16, 32, 64}
-	var churnLatencies, liveLatencies wssMuxSoakLatencies
+	var churnLatencies, liveLatencies, dialLatencies, exchangeLatencies wssMuxSoakLatencies
 	probeDone := make(chan struct{})
 	if extended {
 		// Hold offered load constant across the 20-minute mark.
@@ -328,7 +328,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 					fmt.Fprintf(trace, "STRESS_TIMEOUT_SOCKET port=%d end_us=%d tunnel=%d err=%v\n%s\n", p.port, p.ended.UnixMicro(), tunnelPort, err, out)
 				}
 			} else {
-				churnLatencies.observe(p.ended.Sub(p.at))
+				elapsed := p.ended.Sub(p.at)
+				churnLatencies.observe(elapsed)
+				dialLatencies.observe(p.dial)
+				exchangeLatencies.observe(elapsed - p.dial)
 			}
 			if extended && time.Since(start)%(2*time.Minute) >= 15*time.Second {
 				return 125 * time.Millisecond
@@ -477,6 +480,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	slices.Sort(samples)
 	churn := churnLatencies.total.stats()
+	dial, exchange := dialLatencies.take(), exchangeLatencies.take()
+	if dial.count != churn.count || exchange.count != churn.count || int(churn.count) != count-len(failures) {
+		t.Errorf("successful probe accounting: churn=%d dial=%d exchange=%d want=%d", churn.count, dial.count, exchange.count, count-len(failures))
+	}
+	t.Logf("STRESS_CHURN_TIMING dial_p50_us=%d dial_p95_us=%d dial_p99_us=%d after_dial_p50_us=%d after_dial_p95_us=%d after_dial_p99_us=%d", dial.p50, dial.p95, dial.p99, exchange.p50, exchange.p95, exchange.p99)
 	if soakUsers > 0 {
 		gib := float64(goodput) / (1 << 30)
 		t.Logf("STRESS_SOAK_COST conn_s=%.2f allocs_per_gib=%.0f retrans=%d rss_peak_kib=%d",
