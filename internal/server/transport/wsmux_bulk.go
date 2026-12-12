@@ -24,6 +24,7 @@ type wssMuxBulkStream struct {
 	active      *atomic.Int32
 	readSample  wssMuxBulkSample
 	writeSample wssMuxBulkSample
+	writing     atomic.Bool
 	mu          sync.Mutex
 	lastBulk    time.Time
 	expiry      *time.Timer
@@ -47,7 +48,11 @@ func (s *wssMuxBulkStream) ReadCoalesced(p []byte) (int, error) {
 }
 
 func (s *wssMuxBulkStream) Write(p []byte) (int, error) {
+	// One relay writer owns this direction. A stalled write cannot
+	// refresh either the frame sample or the completed-byte sample.
+	s.writing.Store(true)
 	n, err := s.Conn.Write(p)
+	s.writing.Store(false)
 	s.observe(&s.writeSample, n)
 	return n, err
 }
@@ -85,6 +90,12 @@ func (s *wssMuxBulkStream) expire() {
 	}
 	if remaining := wssMuxBulkIdleTime - time.Since(s.lastBulk); remaining > 0 {
 		s.expiry.Reset(remaining)
+		return
+	}
+	// Preserve only an already established bulk classification. The
+	// waiter remains eligible when no quieter carrier can serve a user.
+	if s.writing.Load() {
+		s.expiry.Reset(wssMuxBulkIdleTime)
 		return
 	}
 	s.expiry = nil

@@ -1168,3 +1168,41 @@ func TestWSMuxOneAssignmentPerNotification(t *testing.T) {
 	q.wait(waiter)
 	takeScheduledWSMux(t, q, waiter, 2)
 }
+
+// A bulk smux Write awaiting credit can outlive both activity windows
+// while the carrier's local TCP send queue is empty.
+func TestWSSMuxBlockedBulkWriteKeepsClassification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hot, quiet := wsMuxWaiter(1, nil), wsMuxWaiter(1, nil)
+		candidates := []*muxQueueWaiter{hot, quiet}
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		relay := wssMuxBulkStream{Conn: a, active: &hot.bulkStreams}
+		defer relay.release()
+		relay.observe(&relay.readSample, wssMuxBulkStreamBytes)
+		done := make(chan error, 1)
+		go func() { _, err := relay.Write([]byte{1}); done <- err }()
+		synctest.Wait()
+		time.Sleep(2*wssMuxBulkIdleTime + time.Millisecond)
+		synctest.Wait()
+		if got := chooseReadyCarrier(candidates, nil).waiter; got != quiet {
+			t.Error("selected blocked bulk writer over idle sibling")
+		}
+		if got := chooseReadyCarrier(candidates[:1], nil).waiter; got != hot {
+			t.Error("bulk hint prevented admission on the only carrier")
+		}
+		var payload [1]byte
+		if _, err := b.Read(payload[:]); err != nil || payload[0] != 1 {
+			t.Fatal("write did not drain", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(wssMuxBulkIdleTime)
+		synctest.Wait()
+		if got := hot.bulkStreams.Load(); got != 0 {
+			t.Fatalf("drained stream retained bulk count %d", got)
+		}
+	})
+}
