@@ -36,7 +36,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		t.Fatal("run the test in the dedicated workflow network namespace")
 	}
 	loss := os.Getenv("BP_WSSMUX_STRESS_LOSS")
-	if loss != "0%" && loss != "0.1%" {
+	if loss != "0%" && loss != "0.1%" && loss != "0.01%" && loss != "1%" {
 		t.Fatalf("invalid loss %q", loss)
 	}
 	duration := 30 * time.Minute
@@ -67,13 +67,12 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		server.MuxVersion, client.MuxVersion = 0, 0
 	}
 	client.ConnectionPool, client.WSMuxMaxSessions = poolSize, poolSize
-	tracePort := entryPort
+	// Keep one traced listener for all admissions, including churn.
+	t.Setenv("BP_WSSMUX_TRACE_STAGES", "1")
 	if soakUsers > 0 {
 		server.MuxCon = max(server.MuxCon, (2*soakUsers+poolSize-1)/poolSize)
-		tracePort = freePort(t)
-		server.Ports = append(server.Ports, fmt.Sprintf("%d=%s", tracePort, backend))
 	}
-	trace := prepareWANTrace(t, tracePort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
+	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
 	legacyLink := os.Getenv("BP_WSSMUX_STRESS_LATE_MTU") == "1"
 	if !legacyLink {
 		configureAsymmetricLink(t)
@@ -82,11 +81,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	if err := tun.waitReady(tunnelReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
-	traceTunnel := *tun
-	if soakUsers > 0 {
-		traceTunnel.Entry = net.JoinHostPort("127.0.0.1", strconv.Itoa(tracePort))
-	}
-	users := warmWANPool(t, &traceTunnel, trace, poolSize)
+	users := warmWANPool(t, tun, trace, poolSize)
 	var ports []int
 	for port := range users {
 		ports = append(ports, port)
@@ -100,7 +95,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	if legacyLink {
 		configureAsymmetricLink(t)
 	}
-	quiet := openStressSoakUsers(t, traceTunnel.Entry, trace.Name(), soakUsers)
+	quiet := openStressSoakUsers(t, tun.Entry, trace.Name(), soakUsers)
 	if soakUsers > 0 && len(victims) == 0 {
 		t.Fatal("mixed soak requires both paths")
 	}
@@ -177,6 +172,8 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	readyG, readyFD := peakG, peakFD
 	peakHeap := readyMem.HeapAlloc
 	readLockP99 := wssMuxStressLockTiming()
+	traceStart := stressOffset(t, trace)
+	recoveryIDs := make(map[uint64]bool)
 	start := time.Now()
 	watchDone := make(chan struct{})
 	go func() {
@@ -329,7 +326,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				t.Error("stream on the deliberately cut carrier survived")
 			}
 			if soakUsers > 0 {
-				quiet.recover(t, traceTunnel.Entry, trace.Name(), target, cutAt, traceOffset)
+				quiet.recover(t, tun.Entry, trace.Name(), target, cutAt, traceOffset, recoveryIDs)
 			}
 		}
 		tick := time.NewTicker(5 * time.Second)
@@ -419,7 +416,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	quiet.verify(t)
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
-	samples, reconnects, reasons := readStressTrace(t, trace.Name(), start, users, failures)
+	samples, reconnects, reasons := readStressTrace(t, trace.Name(), traceStart, users, failures, recoveryIDs, count)
 	if reconnects == 0 {
 		t.Error("no replacement carrier after the deliberate cut")
 	}
@@ -795,13 +792,17 @@ func stressPercentile(sorted []int64, percent int) int64 {
 	return sorted[(len(sorted)*percent+99)/100-1]
 }
 
-func readStressTrace(t *testing.T, path string, start time.Time, initial map[int]net.Conn, failures []wanProbe) ([]int64, int, int) {
+func readStressTrace(t *testing.T, path string, offset int64, initial map[int]net.Conn, failures []wanProbe, recoveryIDs map[uint64]bool, attempts int) ([]int64, int, int) {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	admissions := make(map[uint64]*stressAdmission, attempts)
 	events := make(map[int][]wanStage)
 	for _, failure := range failures {
 		events[failure.port] = nil
@@ -827,11 +828,16 @@ func readStressTrace(t *testing.T, path string, start time.Time, initial map[int
 			continue
 		}
 		e := parseWANStage(t, line)
-		if e.accepted < start.UnixMicro() {
+		if recoveryIDs[e.id] {
 			continue
 		}
-		if e.name == "selected" {
-			samples = append(samples, e.at-e.accepted)
+		a := admissions[e.id]
+		if a == nil {
+			a = &stressAdmission{}
+			admissions[e.id] = a
+		}
+		if err := a.add(e); err != nil {
+			t.Errorf("trace id=%d: %v", e.id, err)
 		}
 		if _, wanted := events[e.source]; wanted {
 			events[e.source] = append(events[e.source], e)
@@ -840,11 +846,39 @@ func readStressTrace(t *testing.T, path string, start time.Time, initial map[int
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
+	byPath := map[int]int{}
+	retries, queued, pressure := 0, 0, 0
+	for id, a := range admissions {
+		if !a.accepted {
+			t.Errorf("missing accepted event for id=%d", id)
+		}
+		retries += max(0, a.selections-1)
+		if a.announced {
+			samples = append(samples, a.delay)
+			byPath[a.carrier]++
+			if a.pressure > 0 {
+				pressure++
+			}
+		} else {
+			queued++
+		}
+	}
+	connected := attempts
+	for _, p := range failures {
+		if p.port == 0 {
+			connected--
+		}
+	}
+	if len(admissions) != connected || len(samples) < attempts-len(failures) {
+		t.Errorf("admission mismatch: accepted=%d connected=%d announced=%d successes=%d", len(admissions), connected, len(samples), attempts-len(failures))
+	}
+	t.Logf("STRESS_ACCOUNTING attempts=%d dial_failures=%d accepted=%d announced=%d unannounced=%d retries=%d recovery=%d pressured=%d carriers=%d per_carrier=%v", attempts, attempts-connected, len(admissions), len(samples), queued, retries, len(recoveryIDs), pressure, len(byPath), byPath)
 	timeoutCount := 0
 	byCarrier := make(map[int]int)
 	byReason := make(map[string]int)
 	for _, p := range failures {
 		stage := matchWANStage(p, events[p.port])
+		t.Logf("STRESS_FAILURE source=%d id=%d phase=%s stage=%s carrier=%d pressure=%d ready=%d busy=%d start_us=%d stage_us=%d end_us=%d err=%v", p.port, stage.id, p.phase, stage.name, stage.carrier, stage.pressure, stage.ready, stage.busy, p.at.UnixMicro(), stage.at, p.ended.UnixMicro(), p.err)
 		var timeout net.Error
 		if errors.As(p.err, &timeout) && timeout.Timeout() {
 			timeoutCount++
@@ -905,5 +939,63 @@ func TestWSSMuxStressReportsTerminalStall(t *testing.T) {
 	d.maxGap.Store(int64(700 * time.Millisecond))
 	if got := d.gap(9 * time.Second); got != 8*time.Second {
 		t.Fatalf("gap=%v", got)
+	}
+}
+
+func stressOffset(t *testing.T, f *os.File) int64 {
+	t.Helper()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// Selection is speculative. One accepted ID may be requeued several times
+// before the stream is actually announced and handed to the relay.
+type stressAdmission struct {
+	accepted, announced           bool
+	selections, carrier, pressure int
+	delay                         int64
+}
+
+func (a *stressAdmission) add(e wanStage) error {
+	switch e.name {
+	case "accepted":
+		if a.accepted {
+			return errors.New("duplicate accept")
+		}
+		a.accepted = true
+	case "selected":
+		if a.announced {
+			return errors.New("selection after commit")
+		}
+		a.selections++
+		a.delay = e.at - e.accepted
+		a.carrier = e.carrier
+		a.pressure = e.pressure
+	case "announced":
+		if a.announced || a.selections == 0 || a.carrier != e.carrier {
+			return errors.New("duplicate or unmatched announcement")
+		}
+		a.announced = true
+	}
+	return nil
+}
+
+func TestWSSMuxStressAdmissionRetry(t *testing.T) {
+	var a stressAdmission
+	for _, e := range []wanStage{{name: "accepted"}, {name: "selected", carrier: 1, at: 1}, {name: "requeued"}, {name: "selected", carrier: 2, at: 7}, {name: "announced", carrier: 2}} {
+		if err := a.add(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !a.announced || a.selections != 2 || a.carrier != 2 || a.delay != 7 {
+		t.Fatalf("%+v", a)
+	}
+	for _, stage := range []string{"accepted", "announced", "selected"} {
+		if a.add(wanStage{name: stage, carrier: 2}) == nil {
+			t.Fatal("accepted duplicate " + stage)
+		}
 	}
 }

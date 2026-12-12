@@ -29,14 +29,25 @@ type asymmetricAdmission struct {
 
 func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 	t.Helper()
+	return readAdmissionsAfter(t, path, 0)
+}
+
+func readAdmissionsAfter(t *testing.T, path string, offset int64) []asymmetricAdmission {
+	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
 	var records []asymmetricAdmission
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
+		if !bytes.HasPrefix(scanner.Bytes(), []byte("WSSMUX_ADMISSION ")) {
+			continue
+		}
 		var a asymmetricAdmission
 		var stream, notSentStart, notSentEnd, retransStart, retransEnd, rttStart int
 		var tcpAvailable bool

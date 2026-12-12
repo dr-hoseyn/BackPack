@@ -26,8 +26,8 @@ func stressSoakUsers(t *testing.T) int {
 		return 0
 	}
 	users, err := strconv.Atoi(raw)
-	if err != nil || users < 128 || users > 25000 {
-		t.Fatal("BP_WSSMUX_STRESS_SOAK_USERS must be between 128 and 25000")
+	if err != nil || users < 128 || users > 50000 {
+		t.Fatal("BP_WSSMUX_STRESS_SOAK_USERS must be between 128 and 50000")
 	}
 	return users
 }
@@ -35,6 +35,7 @@ func stressSoakUsers(t *testing.T) int {
 type stressSoakUser struct {
 	conn    net.Conn
 	carrier int
+	opened  int64
 }
 
 type stressSoakPool []stressSoakUser
@@ -53,12 +54,14 @@ func openStressSoakUsers(t *testing.T, entry, trace string, n int) stressSoakPoo
 		}
 	})
 	forStressSoakUsers(t, len(pool), func(i int) error { return pool[i].open(entry) })
-	pool.mapCarriers(t, trace)
+	pool.mapCarriers(t, trace, 0, nil)
 	t.Logf("STRESS_SOAK_READY users=%d", len(pool))
 	return pool
 }
 
 func (u *stressSoakUser) open(entry string) error {
+	u.opened = time.Now().UnixMicro()
+	u.carrier = 0
 	conn, err := net.DialTimeout("tcp", entry, 5*time.Second)
 	if err != nil {
 		return err
@@ -71,27 +74,34 @@ func (u *stressSoakUser) open(entry string) error {
 	return nil
 }
 
-func (pool stressSoakPool) mapCarriers(t *testing.T, trace string) {
+func (pool stressSoakPool) mapCarriers(t *testing.T, trace string, offset int64, ids map[uint64]bool) {
 	t.Helper()
-	// A live source port identifies one user on the dedicated tracking
+	// A live source port identifies one user on the traced
 	// listener. The latest admission supersedes any earlier use of that port.
 	waitWSSMuxRecoveryCondition(t, 8*time.Second, "quiet user carrier assignments", func() bool {
-		assignments := make(map[int]int, len(pool))
-		for _, record := range readAsymmetricAdmissions(t, trace) {
-			assignments[record.source] = record.carrier
+		assignments := make(map[int]asymmetricAdmission, len(pool))
+		for _, record := range readAdmissionsAfter(t, trace, offset) {
+			assignments[record.source] = record
 		}
 		for i := range pool {
+			if pool[i].carrier != 0 {
+				continue
+			}
 			port := pool[i].conn.LocalAddr().(*net.TCPAddr).Port
-			pool[i].carrier = assignments[port]
-			if pool[i].carrier == 0 {
+			r := assignments[port]
+			if r.carrier == 0 || r.id == 0 || r.accepted < pool[i].opened-999 {
 				return false
+			}
+			pool[i].carrier = r.carrier
+			if ids != nil {
+				ids[r.id] = true
 			}
 		}
 		return true
 	})
 }
 
-func (pool stressSoakPool) recover(t *testing.T, entry, trace string, carrier int, cutAt time.Time, offset int64) {
+func (pool stressSoakPool) recover(t *testing.T, entry, trace string, carrier int, cutAt time.Time, offset int64, ids map[uint64]bool) {
 	t.Helper()
 	f, err := os.Open(trace)
 	if err != nil {
@@ -123,11 +133,12 @@ func (pool stressSoakPool) recover(t *testing.T, entry, trace string, carrier in
 			affected = append(affected, i)
 		}
 	}
-	probe := stressSoakUser{}
-	if err := probe.open(entry); err != nil {
+	probe := stressSoakPool{{}}
+	if err := probe[0].open(entry); err != nil {
 		t.Fatalf("fresh echo after carrier replacement: %v", err)
 	}
-	probe.conn.Close()
+	defer probe[0].conn.Close()
+	probe.mapCarriers(t, trace, offset, ids)
 	forStressSoakUsers(t, len(affected), func(j int) error {
 		user := &pool[affected[j]]
 		if err := user.conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
@@ -144,7 +155,7 @@ func (pool stressSoakPool) recover(t *testing.T, entry, trace string, carrier in
 		user.conn.Close()
 		return user.open(entry)
 	})
-	pool.mapCarriers(t, trace)
+	pool.mapCarriers(t, trace, offset, ids)
 	t.Logf("STRESS_SOAK_RECOVERY cut_carrier=%d replacement_ms=%.3f verified_ms=%.3f restored_users=%d",
 		carrier, float64(replaced)/float64(time.Millisecond), float64(time.Since(cutAt))/float64(time.Millisecond), len(affected))
 }

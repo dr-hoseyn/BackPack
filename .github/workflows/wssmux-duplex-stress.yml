@@ -213,7 +213,7 @@ jobs:
           set -euo pipefail
           base=$(git rev-parse --verify --end-of-options "${BASELINE_REF}^{commit}")
           git worktree add --detach "$RUNNER_TEMP/stress-base" "$base"
-          cp internal/e2e/wssmux_stress_linux_test.go internal/e2e/wssmux_stress_soak_linux_test.go internal/e2e/wssmux_scale_soak_test.go "$RUNNER_TEMP/stress-base/internal/e2e/"
+          cp internal/e2e/wssmux_wan_fixture_linux_test.go internal/e2e/wssmux_stress_linux_test.go internal/e2e/wssmux_stress_soak_linux_test.go internal/e2e/wssmux_scale_soak_test.go "$RUNNER_TEMP/stress-base/internal/e2e/"
           git rev-parse HEAD > "$RUNNER_TEMP/stress-candidate.sha"
           echo "$base" > "$RUNNER_TEMP/stress-baseline.sha"
           if [[ "$PRODUCTION_SOAK" != 1 ]]; then
