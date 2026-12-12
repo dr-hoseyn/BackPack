@@ -66,6 +66,8 @@ func readAdmissionsAfter(t *testing.T, path string, offset int64) []asymmetricAd
 	return records
 }
 
+const wanProbeTimeout = 2 * time.Second
+
 var errWANProbeMismatch = errors.New("probe echo mismatch")
 
 type wanProbe struct {
@@ -89,7 +91,7 @@ func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, d
 	defer func() { p.ended = time.Now() }()
 	p.phase = "dial"
 	if dialer == nil {
-		dialer = &net.Dialer{Timeout: 2 * time.Second}
+		dialer = &net.Dialer{Timeout: wanProbeTimeout}
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", entry)
 	p.dial = time.Since(p.at)
@@ -114,7 +116,7 @@ func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, d
 	}
 	p.port = conn.LocalAddr().(*net.TCPAddr).Port
 	p.phase = "write"
-	if p.err = conn.SetDeadline(p.at.Add(2 * time.Second)); p.err != nil {
+	if p.err = conn.SetDeadline(p.at.Add(wanProbeTimeout)); p.err != nil {
 		return
 	}
 	if n, err := conn.Write(request); err != nil || n != len(request) {
@@ -125,19 +127,37 @@ func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, d
 		return
 	}
 	p.phase = "read"
-	reply := make([]byte, len(request))
-	_, p.err = io.ReadFull(conn, reply[:1])
-	p.first = time.Since(p.at)
-	if p.err == nil {
-		_, p.err = io.ReadFull(conn, reply[1:])
-	}
-	if p.err == nil && !bytes.Equal(reply, request) {
-		p.err = errWANProbeMismatch
-	}
+	p.readEcho(conn, request)
 	if p.err == nil && retain != nil {
 		retained = retain(conn, p.at)
 	}
 	return
+}
+
+func (p *wanProbe) readEcho(conn io.Reader, request []byte) {
+	reply := make([]byte, len(request))
+	// Timestamp the first successful read without forcing a second
+	// syscall when the entire reply is already in the socket.
+	n, err := io.ReadAtLeast(conn, reply, 1)
+	p.first = time.Since(p.at)
+	elapsed := p.first
+	if err == nil && n < len(reply) {
+		_, err = io.ReadFull(conn, reply[n:])
+		elapsed = time.Since(p.at)
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+	}
+	switch {
+	case err != nil:
+		p.err = err
+	case !bytes.Equal(reply, request):
+		p.err = errWANProbeMismatch
+	case elapsed > wanProbeTimeout:
+		// A reader can be scheduled after its socket deadline with
+		// bytes already buffered. Never score a late echo as success.
+		p.err = os.ErrDeadlineExceeded
+	}
 }
 
 type wanStage struct {
@@ -412,4 +432,51 @@ func warmWANPool(t *testing.T, tun *tunnel, trace *os.File, poolSize int) map[in
 		t.Fatalf("observed %d distinct data carriers, want %d", len(bulk), poolSize)
 	}
 	return bulk
+}
+
+// A complete echo should take a single read even when the probe records
+// time to first byte. Leave the next handoff record untouched.
+func TestWSSMuxStressProbeReads(t *testing.T) {
+	for _, tc := range []struct {
+		name, data   string
+		chunk, calls int
+		age          time.Duration
+		want         error
+	}{
+		{"whole", "pingnext", 8, 1, 0, nil},
+		{"fragmented", "pingnext", 2, 2, 0, nil},
+		{"truncated", "pin", 1, 4, 0, io.ErrUnexpectedEOF},
+		{"partial EOF", "p", 4, 2, 0, io.ErrUnexpectedEOF},
+		{"empty", "", 4, 1, 0, io.EOF},
+		{"mismatch", "pong", 4, 1, 0, errWANProbeMismatch},
+		{"late", "ping", 4, 1, 3 * time.Second, os.ErrDeadlineExceeded},
+		{"late mismatch", "pong", 4, 1, 3 * time.Second, errWANProbeMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &wanEchoReader{data: tc.data, chunk: tc.chunk}
+			probe := wanProbe{at: time.Now().Add(-tc.age)}
+			probe.readEcho(reader, []byte("ping"))
+			if !errors.Is(probe.err, tc.want) || reader.calls != tc.calls || probe.first < tc.age {
+				t.Fatalf("read %d times, first=%v, error=%v, want %d reads and %v", reader.calls, probe.first, probe.err, tc.calls, tc.want)
+			}
+			if tc.want == nil && reader.data != "next" {
+				t.Fatalf("trailing bytes %q", reader.data)
+			}
+		})
+	}
+}
+
+type wanEchoReader struct {
+	data         string
+	chunk, calls int
+}
+
+func (r *wanEchoReader) Read(b []byte) (int, error) {
+	r.calls++
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b[:min(len(b), r.chunk)], r.data)
+	r.data = r.data[n:]
+	return n, nil
 }
