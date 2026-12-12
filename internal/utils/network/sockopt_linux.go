@@ -18,6 +18,10 @@ func configureWSMuxLoopback(fd uintptr, address string) {
 	// WAN backpressure, then wait for a large fraction to drain before
 	// its next write wakes up. Leave socket buffers under kernel control.
 	if !PinTCPBuffers() {
+		// On a 64 KiB loopback MTU the peer can start with a multi-MiB
+		// send buffer even with the smaller window. Advertise ordinary
+		// Ethernet-sized segments. An explicit dial MSS is applied later.
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1460)
 		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP, 16<<10)
 	}
 	// Recent Linux kernels use a unit stride with IP_LOCAL_PORT_RANGE set. With a

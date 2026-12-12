@@ -67,7 +67,17 @@ func TestWSMuxLoopbackWindowScope(t *testing.T) {
 			if err := unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP, 128<<10); err != nil {
 				t.Fatal(err)
 			}
+			if err := unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_MAXSEG, 4096); err != nil {
+				t.Fatal(err)
+			}
 			configureWSMuxLoopback(uintptr(fd), tc.address)
+			wantMSS := 4096
+			if tc.want == 16<<10 {
+				wantMSS = 1460
+			}
+			if got, err := unix.GetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_MAXSEG); err != nil || got != wantMSS {
+				t.Fatalf("pinned=%t, MSS=%d, want %d, error %v", tc.pin, got, wantMSS, err)
+			}
 			if got, err := unix.GetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP); err != nil || got != tc.want {
 				t.Fatalf("pinned=%t, clamp=%d, want %d, error %v", tc.pin, got, tc.want, err)
 			}
