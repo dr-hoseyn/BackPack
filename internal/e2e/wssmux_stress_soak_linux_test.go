@@ -179,27 +179,21 @@ func (pool stressSoakPool) recover(t *testing.T, entry string, trace *os.File, t
 	if len(replacements) > 0 {
 		// A separate stream of probes can repeatedly miss a carrier used
 		// exclusively by normal churn. Inspect successful churn itself.
-		pos := stressOffset(t, trace)
-		handoff.active.Store(true)
-		defer handoff.stop()
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		for len(replacements) > 0 && time.Since(cutAt) < 15*time.Second {
-			select {
-			case <-done:
-				t.Fatalf("churn ended before replacement verification: %v", replacements)
-			case <-tick.C:
+			probes, finished := handoff.next(done, tick.C)
+			if len(probes) != 0 {
+				func() {
+					defer probes.close()
+					// These remain ordinary measured churn admissions.
+					probes.mapCarriers(t, trace.Name(), offset, nil)
+					verify(probes)
+				}()
 			}
-			func() {
-				probes := handoff.take()
-				defer probes.close()
-				if len(probes) == 0 {
-					return
-				}
-				// These remain ordinary measured churn admissions.
-				probes.mapCarriers(t, trace.Name(), pos, nil)
-				verify(probes)
-			}()
+			if finished {
+				break
+			}
 		}
 	}
 	if len(replacements) > 0 {
@@ -460,5 +454,36 @@ func TestWSSMuxStressHandoff(t *testing.T) {
 	b.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := b.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("socket survived cleanup: %v", err)
+	}
+}
+
+// Churn completion means no further handoffs can arrive. It does not mean
+// the last successful batch has already been checked.
+func (h *stressHandoff) next(done <-chan struct{}, tick <-chan time.Time) (stressSoakPool, bool) {
+	select {
+	case <-done:
+		return h.take(), true
+	case <-tick:
+		return h.take(), false
+	}
+}
+func TestWSSMuxStressFinalHandoff(t *testing.T) {
+	var h stressHandoff
+	h.active.Store(true)
+	defer h.stop()
+	peer, remote := net.Pipe()
+	defer remote.Close()
+	if !h.retain(peer, time.Now()) {
+		t.Fatal("failed to retain early probe")
+	}
+	done := make(chan struct{})
+	close(done)
+	last, finished := h.next(done, nil)
+	defer last.close()
+	if !finished || len(last) != 1 || last[0].conn != peer {
+		t.Fatal("last probe lost when churn finished")
+	}
+	if remaining, _ := h.next(done, nil); len(remaining) != 0 {
+		t.Fatal("double handoff")
 	}
 }

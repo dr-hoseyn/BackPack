@@ -377,6 +377,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				filter = append(filter, "dport", "=", strconv.Itoa(port))
 			}
 			offset := stressOffset(t, trace)
+			// A replacement may serve its first (and only) probe while we are
+			// still waiting for the other registration or restoring users.
+			handoff.active.Store(true)
+			defer handoff.stop() // also close retained peers on t.Fatal
 			cutAt := time.Now()
 			t.Logf("STRESS_CARRIER_CUT elapsed_s=%.3f carrier=%d targets=%v", cutAt.Sub(start).Seconds(), target, targets)
 			asymmetricCommand(t, "ss", append(filter, ")")...)
@@ -388,6 +392,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				}
 			}
 			quiet.recover(t, tun.Entry, trace, targets, cutAt, offset, recoveryIDs, known, slot, &handoff, done)
+			handoff.stop()
 		}
 		tick := time.NewTicker(5 * time.Second)
 	phaseLoop:
