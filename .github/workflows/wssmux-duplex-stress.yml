@@ -26,6 +26,16 @@ on:
     paths:
       - '.github/workflows/wssmux-duplex-stress.yml'
       - '.github/scripts/instrument-wssmux-scheduler.py'
+      - '.github/scripts/wssmux-extreme-linux.sh'
+      - 'third_party/smux/**'
+      - 'third_party/websocket/**'
+      - 'internal/utils/network/ws*.go'
+      - 'internal/utils/network/sock*.go'
+      - 'internal/utils/network/tcp_dialer.go'
+      - 'internal/client/transport/backend.go'
+      - 'internal/client/transport/poolmaintain.go'
+      - 'internal/e2e/wssmux_scale_soak_test.go'
+      - 'internal/e2e/wssmux_resources_test.go'
       - 'internal/e2e/wssmux_*_linux_test.go'
       - 'internal/e2e/wssmux_carrier_recovery_test.go'
       - 'internal/client/transport/wsmux*.go'
@@ -61,7 +71,8 @@ jobs:
         run: |
           set -euo pipefail
           go test ./internal/utils/network ./internal/server/transport ./internal/client/transport -count=1 -timeout=5m
-          go test -race ./internal/utils/network ./internal/server/transport -run 'Test(WSS?Mux|TCPMuxPressure)' -count=1 -timeout=4m
+          go test -race ./internal/e2e -run '^TestWSSMuxStress' -count=1 -timeout=2m
+          go test -race ./internal/utils/network ./internal/server/transport ./internal/client/transport -run 'Test(WSS?Mux|TCPMuxPressure|MuxPool)' -count=1 -timeout=4m
           go test ./internal/e2e -run '^TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic$' -count=3 -timeout=2m
       - name: Measure concurrent admission on real TCP sockets
         env:
@@ -236,7 +247,7 @@ jobs:
           if [[ "$PRODUCTION_SOAK" == 1 ]]; then
             duration=2h
             timeout=135m
-            args=(BP_WSSMUX_STRESS_SOAK_USERS=25000 GOMEMLIMIT=2GiB)
+            args=(BP_WSSMUX_STRESS_SOAK_USERS=25000 BP_WSSMUX_STRESS_CARRIER_ONLY=1 GOMEMLIMIT=2GiB)
             if (( GITHUB_RUN_ATTEMPT % 2 == 0 )); then order=(candidate baseline); fi
           fi
           for kind in "${order[@]}"; do

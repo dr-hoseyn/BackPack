@@ -230,7 +230,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 						t.Errorf("persistent stream at %s: %v", time.Since(start), err)
 						return
 					}
-					liveLatencies.observe(time.Since(now))
+					elapsed := time.Since(now)
+					liveLatencies.observe(elapsed)
+					if elapsed >= 100*time.Millisecond {
+						t.Logf("STRESS_PERSISTENT_SLOW carrier=%d started_ms=%.3f elapsed_ms=%.3f", ports[2], float64(now.Sub(start))/1e6, float64(elapsed)/1e6)
+					}
 				}
 			}
 		}()
@@ -272,8 +276,13 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		if socketLog == "" {
 			return
 		}
-		filter := fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%d )", tunnelPort, tunnelPort, entryPort)
-		sockets := asymmetricCommand(t, "ss", "-Htinm", "state", "established", filter)
+		filter := stressSocketFilter(tunnelPort, entryPort, os.Getenv("BP_WSSMUX_STRESS_CARRIER_ONLY") == "1")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		sockets, err := exec.CommandContext(ctx, "ss", "-Htinm", "state", "established", filter).CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("socket snapshot: %v", err)
+		}
 		counters, err := os.ReadFile("/proc/net/snmp")
 		if err != nil {
 			t.Fatal(err)
@@ -327,7 +336,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				next := snapshotAfter.Load()
 				if os.IsTimeout(p.err) && p.ended.UnixNano() >= next && snapshotAfter.CompareAndSwap(next, p.ended.Add(3*time.Second).UnixNano()) {
 					limit, cancel := context.WithTimeout(ctx, 2*time.Second)
-					filter := fmt.Sprintf("( sport = :%d or dport = :%d )", tunnelPort, tunnelPort)
+					filter := stressSocketFilter(tunnelPort, entryPort, true)
 					out, err := exec.CommandContext(limit, "ss", "-Htinm", filter).CombinedOutput()
 					cancel()
 					fmt.Fprintf(trace, "STRESS_TIMEOUT_SOCKET port=%d end_us=%d tunnel=%d err=%v\n%s\n", p.port, p.ended.UnixMicro(), tunnelPort, err, out)
@@ -1252,5 +1261,23 @@ func TestWSSMuxStressGeneratorDialRange(t *testing.T) {
 		if optErr != nil || uint32(got) != want {
 			t.Fatalf("range enabled=%t got=%x err=%v", enabled, uint32(got), optErr)
 		}
+	}
+}
+
+// A multi-hour soak can collect hundreds of snapshots. Keep both ends of
+// the carriers, but allow the caller to omit thousands of idle user sockets.
+func stressSocketFilter(tunnel, entry int, carriersOnly bool) string {
+	if carriersOnly {
+		return fmt.Sprintf("( sport = :%d or dport = :%d )", tunnel, tunnel)
+	}
+	return fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%d )", tunnel, tunnel, entry)
+}
+
+func TestWSSMuxStressSocketFilter(t *testing.T) {
+	if got := stressSocketFilter(9000, 8000, true); got != "( sport = :9000 or dport = :9000 )" {
+		t.Fatal(got)
+	}
+	if got := stressSocketFilter(9000, 8000, false); got != "( sport = :9000 or dport = :9000 or sport = :8000 )" {
+		t.Fatal(got)
 	}
 }
