@@ -389,7 +389,7 @@ counts, p50/p95/p99 for fresh echoes, and one-direction application echo
 goodput. The live fixture uses dedicated ports and does not reconfigure the
 network or the running service.
 
-Last verified against Backpack v1.28.2 (2026-12-09)
+Last verified against Backpack v1.29.0 (2026-12-13)
 
 <div dir="rtl">
 

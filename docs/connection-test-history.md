@@ -53,4 +53,4 @@ longer observation. Only completed healthy measurements contribute to comparison
 
 </div>
 
-*Last verified against Backpack v1.28.2 (2026-12-09)*
+*Last verified against Backpack v1.29.0 (2026-12-13)*

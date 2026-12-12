@@ -314,4 +314,4 @@ transport change or capacity recommendation follows from loopback.
 
 </div>
 
-*Last verified against Backpack v1.28.2 (2026-12-09)*
+*Last verified against Backpack v1.29.0 (2026-12-13)*

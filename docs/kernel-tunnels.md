@@ -174,4 +174,4 @@ VICI نیاز دارد. وضعیت اینترفیس به‌تنهایی اتصا
 ---
 [← Back to the docs index](README.md)
 
-*Last verified against Backpack v1.28.2 (2026-12-09)*
+*Last verified against Backpack v1.29.0 (2026-12-13)*
