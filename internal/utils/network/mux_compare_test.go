@@ -42,7 +42,9 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 	}
 	multi := mode == "mptcpmux" || mode == "mptcp-original"
 	l, addr := listen(t, multi)
-	defer l.Close()
+	// Keep the listener for MP_JOIN handshakes arriving after the initial
+	// connection. With nonzero RTT these can arrive after this helper returns.
+	t.Cleanup(func() { l.Close() })
 	var d net.Dialer
 	d.SetMultipathTCP(multi)
 	client, err := d.DialContext(t.Context(), "tcp", addr)
@@ -128,7 +130,9 @@ func compareCarriers(t *testing.T, listen comparisonListener) {
 	}
 	churn := os.Getenv("BP_MUX_CHURN") == "1"
 	modes := []string{"wssmux", "tcp-tls", "mptcpmux"}
-	if os.Getenv("BP_MUX_AB") == "1" {
+	if os.Getenv("BP_MUX_PATHS") == "1" {
+		modes = []string{"wssmux", "tcp-tls", "tcp-tuned", "mptcpmux"}
+	} else if os.Getenv("BP_MUX_AB") == "1" {
 		modes = []string{"mptcp-original", "mptcpmux", "tcp-tls", "tcp-tuned", "wssmux"}
 	}
 	for _, mode := range modes {

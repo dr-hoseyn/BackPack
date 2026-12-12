@@ -45,7 +45,7 @@ if [[ ${BP_MUX_PATHS:-0} == 1 ]]; then
         ip netns exec "bp$side" tc qdisc replace dev "$dev" root netem limit 128 delay "$delay" loss "$loss" rate 60mbit
       done
     done
-    for mode in wssmux tcp-tls mptcpmux; do
+    for mode in wssmux tcp-tls tcp-tuned mptcpmux; do
       echo "CARRIER $mode"
       ip netns exec bpclient "$TESTBIN" -test.run "^TestMuxTwoPaths$/^$mode$" -test.v -test.timeout 45s
       for side in client server; do

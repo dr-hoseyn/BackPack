@@ -93,7 +93,8 @@ limits determine memory exposure. The shared credit can overshoot by a
 frame. Budget per session, including socket queues and goroutine stacks.
 `mss`, `so_rcvbuf`, `so_sndbuf` and TCP buffer pinning use the existing
 socket paths. Keep kernel autotuning unless profiles justify changing it.
-No custom congestion control, batching or scheduler changes are included.
+Linux retains control of congestion and scheduling across subflows.
+The strict smux sender batches ready frames as described below.
 
 ### Linux deployment and diagnostics
 
@@ -162,7 +163,78 @@ namespace. Add delay and loss with netem only on the fixture veth links.
 Capture CPU, heap, mutex and blocking profiles in separate runs before
 proposing any data path optimization.
 
-### Measured loopback results
+### Profiling and the opt-in sender
+
+The [initial Linux profiles](https://github.com/dr-hoseyn/BackPack/actions/runs/49032080453/job/150818231804)
+used 128 workers. With 64-byte echoes, 47.81% of CPU samples landed in
+Linux Syscall6 and the TLS write stack accounted for 45.33% cumulatively.
+Those samples overlap. For 64 KiB echoes, Syscall6 accounted for 53.68%.
+Mutex profiles did not isolate one application lock as the main bottleneck.
+Block profiles include expected channel waits. Heap profiles showed large
+test payloads, so this change leaves the ownership of pooled data intact.
+
+The strict sender takes up to 16 ready frames in the existing round-robin
+order under one queue lock. It never waits to fill a batch. It encodes at
+most 16 KiB per group, allowing a larger individual frame to pass alone.
+The scratch buffer is reused and sized to the larger of that limit and
+one configured frame with its header. Each writer receives its result
+after the carrier write, including a partial payload count on short writes.
+The smux payload reservation limit is unchanged. The sender also uses
+asynchronous window updates, control reads under receive pressure and
+the existing record alignment helper with an eight-byte smux header.
+WSSMux keeps its own vector sender. The TCP TLS variant with the same
+tuning exists only in tests.
+
+[Follow-up profiles](https://github.com/dr-hoseyn/BackPack/actions/runs/49032454434/job/150819500571)
+showed Syscall6 at 16.11% and 32.69% respectively. These are sample
+shares on different runners, not counts of kernel calls or a causal
+breakdown of the speedup. Use the same-run comparison for throughput.
+
+```sh
+# Use the network.test binary compiled above.
+for size in 64 65536; do
+  BP_MUX_AB=1 BP_MUX_STREAMS=128 BP_MUX_SIZE=$size BP_MUX_DURATION=4s \
+    ./network.test -test.run '^TestMuxCarrierComparison$' -test.v -test.count 2 -test.timeout 2m
+done
+sudo env BP_MUX_PATHS=1 TESTBIN="$PWD/network.test" W="$(mktemp -d)" \
+  timeout 180s unshare --net --mount --fork bash internal/e2e/testdata/mptcp-live.sh
+```
+
+The second command uses a listener created on a thread in the server
+network namespace and runs the dialer in the client namespace. Each
+veth direction has a 60 Mbit/s netem rate and a 128-packet queue.
+The equal case has 5 ms delay each way. The asymmetric case adds
+10 ms delay and 0.1% random loss each way on link two. TCP uses link
+one. MPTCP must establish at least two subflows on both ends. The log
+includes per-subflow counters halfway through, and cumulative qdisc
+statistics after each mode. Compare successive counters within one
+scenario. Each mode uses 16 streams and 16 KiB echoes for six seconds.
+Combined request and response Mbps can exceed one direction's rate.
+The experiment does not model independent physical uplinks.
+
+
+### Sender comparison
+
+The [first paired run](https://github.com/dr-hoseyn/BackPack/actions/runs/49032454434/job/150819503813)
+completed the loopback A/B step. Its earlier network step failed because
+only one subflow was established. The fixture now keeps the listener open
+for late MP_JOINs. Exclude that failed trial from multi-path analysis.
+
+In two four-second trials with 128 workers and 64-byte echoes, MPTCP
+rose from 116.99 and 123.25 Mbps to 218.48 and 217.66 Mbps. Tuned TCP
+reached 225.33 and 219.62 Mbps. The shared sender improvements explain
+the small-message result better than the presence of multiple paths.
+At 64 KiB, MPTCP varied from 10.35 to 14.17 Gbps with a p99 outlier
+of 95 ms. The original sender recorded 12.68 and 12.74 Gbps.
+WSSMux reached 14.90 and 14.89 Gbps. No consistent bulk win was observed.
+
+The [updated concurrency test](https://github.com/dr-hoseyn/BackPack/actions/runs/49032454434/job/150819500657)
+used a separate runner and 64-byte echoes. The 50K MPTCP case reached
+89.99 Mbps and 1.32 s p99 with 372 MiB ending heap, compared with
+60.06 Mbps, 3.08 s and 350 MiB for WSSMux. Compare only within a run.
+These short results do not establish production capacity.
+
+### Original loopback results before batching
 
 [Ubuntu 24.04 run, commit aeffc597](https://github.com/dr-hoseyn/BackPack/actions/runs/49031077926/job/150815035100)
 used four Go processors, a 10-second send window, 64-byte requests and one
@@ -185,7 +257,7 @@ At 50K, MPTCP delivered about 21% less throughput and consumed about 26%
 more CPU per GB than TCP TLS. Its small heap difference is inconclusive.
 All three took seconds at p99. The workload held about 100K goroutines
 and 11–12 descriptors at midpoint. An actual deployment also needs user
-and backend sockets. This trial gives no evidence of a throughput win.
+and backend sockets. This baseline predates sender tuning.
 Use the worker counts above for this run. The initial benchmark omitted
 smux registration in its diagnostic snapshot, which therefore reported
 zero streams even though every worker completed an echo.
