@@ -101,6 +101,13 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	configureAsymmetricPath(t, tunnelPort, victims, "stress", "42")
 
+	profile := os.Getenv("BP_WSSMUX_STRESS_PROFILE")
+	if profile != "" {
+		if soakUsers == 0 {
+			t.Fatal("stress profiles require a mixed soak")
+		}
+		setStressSoakPath(t, 0, loss)
+	}
 	var bulk sync.WaitGroup
 	defer func() {
 		stopBulk()
@@ -287,6 +294,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			// streams remain open. The next phase restores the selected loss.
 			setStressSoakPath(t, phase, loss)
 		}
+		var restore func()
+		if phase == 0 && profile == "blackout" {
+			restore = stressBlackout(t, tunnelPort, ports[4:12])
+		}
 		results := make([][]wanProbe, concurrency)
 		counts := make([]int, concurrency)
 		done, stopChurn := startStressChurn(t.Context(), concurrency, phaseEnd, func(ctx context.Context, worker int) time.Duration {
@@ -314,6 +325,10 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			return 20 * time.Millisecond
 		})
 		defer stopChurn() // t.Fatal while cutting or recovering a carrier
+		if restore != nil {
+			time.Sleep(2600 * time.Millisecond)
+			restore()
+		}
 		cut := phase == carrierCutPhase || (soakUsers > 0 && phase > 0)
 		if cut {
 			// Remove an idle long-lived carrier during churn. Bulk stays on
