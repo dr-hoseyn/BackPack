@@ -187,7 +187,13 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	carrierCutPhase := 2
 	cutPort := ports[1]
 	cutPorts := make(map[int]bool)
+	known := make(map[int]bool)
+	for _, port := range ports {
+		known[port] = true
+	}
+	cuts := map[int][2]time.Time{}
 	var failures []wanProbe
+	var snapshotAfter atomic.Int64
 	var count int
 	extended := os.Getenv("BP_WSSMUX_STRESS_COMPARE") == "1" || soakUsers > 0
 	concurrencyByPhase := [4]int{8, 16, 32, 64}
@@ -289,6 +295,16 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			counts[worker]++
 			if p.err != nil {
 				results[worker] = append(results[worker], p)
+				// Capture both ends of all carriers at the first timeout in
+				// a burst. Avoid dumping tens of thousands of local users.
+				next := snapshotAfter.Load()
+				if os.IsTimeout(p.err) && p.ended.UnixNano() >= next && snapshotAfter.CompareAndSwap(next, p.ended.Add(3*time.Second).UnixNano()) {
+					limit, cancel := context.WithTimeout(ctx, 2*time.Second)
+					filter := fmt.Sprintf("( sport = :%d or dport = :%d )", tunnelPort, tunnelPort)
+					out, err := exec.CommandContext(limit, "ss", "-Htinm", filter).CombinedOutput()
+					cancel()
+					fmt.Fprintf(trace, "STRESS_TIMEOUT_SOCKET port=%d end_us=%d tunnel=%d err=%v\n%s\n", p.port, p.ended.UnixMicro(), tunnelPort, err, out)
+				}
 			} else {
 				churnLatencies.observe(p.ended.Sub(p.at))
 			}
@@ -310,24 +326,34 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 					target = ports[3]
 				}
 			}
-			cutPorts[target] = true
-			var traceOffset int64
-			if soakUsers > 0 {
-				info, err := trace.Stat()
-				if err != nil {
-					t.Fatal(err)
+			targets := []int{target}
+			if os.Getenv("BP_WSSMUX_STRESS_DOUBLE_CUT") == "1" {
+				targets = append(targets, ports[5+phase*2])
+			}
+			slot := phase * 2
+			filter := []string{"-K", "sport", "=", strconv.Itoa(tunnelPort), "("}
+			for i, port := range targets {
+				cutPorts[port] = true
+				if err := wssmuxEchoWithin(users[port], stressSegment(slot+i, 0), 3*time.Second); err != nil {
+					t.Fatalf("prefix on carrier %d: %v", port, err)
 				}
-				traceOffset = info.Size()
+				if i != 0 {
+					filter = append(filter, "or")
+				}
+				filter = append(filter, "dport", "=", strconv.Itoa(port))
 			}
+			offset := stressOffset(t, trace)
 			cutAt := time.Now()
-			t.Logf("STRESS_CARRIER_CUT elapsed_s=%.3f carrier=%d", cutAt.Sub(start).Seconds(), target)
-			asymmetricCommand(t, "ss", "-K", "sport", "=", strconv.Itoa(tunnelPort), "dport", "=", strconv.Itoa(target))
-			if err := wssmuxRecoveryEcho(users[target], []byte("cut-check")); err == nil {
-				t.Error("stream on the deliberately cut carrier survived")
+			t.Logf("STRESS_CARRIER_CUT elapsed_s=%.3f carrier=%d targets=%v", cutAt.Sub(start).Seconds(), target, targets)
+			asymmetricCommand(t, "ss", append(filter, ")")...)
+			cutDone := time.Now()
+			for _, port := range targets {
+				cuts[port] = [2]time.Time{cutAt, cutDone}
+				if err := wssmuxRecoveryEcho(users[port], []byte("cut-check")); !stressDisconnect(err) {
+					t.Errorf("unexpected result on cut carrier %d: %v", port, err)
+				}
 			}
-			if soakUsers > 0 {
-				quiet.recover(t, tun.Entry, trace.Name(), target, cutAt, traceOffset, recoveryIDs)
-			}
+			quiet.recover(t, tun.Entry, trace, targets, cutAt, offset, recoveryIDs, known, slot)
 		}
 		tick := time.NewTicker(5 * time.Second)
 	phaseLoop:
@@ -416,7 +442,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	quiet.verify(t)
 	cpu := float64(after.Utime.Nano()-before.Utime.Nano()+after.Stime.Nano()-before.Stime.Nano()) / 1e9
 	goodput := up + down
-	samples, reconnects, reasons := readStressTrace(t, trace.Name(), traceStart, users, failures, recoveryIDs, count)
+	samples, reconnects, reasons := readStressTrace(t, trace.Name(), traceStart, users, failures, recoveryIDs, count, cuts)
 	if reconnects == 0 {
 		t.Error("no replacement carrier after the deliberate cut")
 	}
@@ -458,6 +484,7 @@ type stressDirection struct {
 type stressTraffic struct {
 	up, down      stressDirection
 	backendResult chan error
+	cursor        atomic.Uint64
 }
 
 func startStressChurn(parent context.Context, n int, end time.Time, probe func(context.Context, int) time.Duration) (<-chan struct{}, func()) {
@@ -622,15 +649,19 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 	if _, err := io.ReadFull(conn, command[:]); err != nil {
 		return err
 	}
-	if command[0] == wanWarmupPayload[0] {
+	if command[0] == wanWarmupPayload[0] || command[0] == stressSoakEcho[0] {
+		expected := wanWarmupPayload
+		if command[0] == stressSoakEcho[0] {
+			expected = string(stressSoakEcho)
+		}
 		// Carrier identification uses one echo on the connection retained
 		// for the eventual duplex test.
-		warmup := make([]byte, len(wanWarmupPayload))
+		warmup := make([]byte, len(expected))
 		warmup[0] = command[0]
 		if _, err := io.ReadFull(conn, warmup[1:]); err != nil {
 			return err
 		}
-		if string(warmup) != wanWarmupPayload {
+		if string(warmup) != expected {
 			return fmt.Errorf("invalid warmup payload")
 		}
 		if _, err := conn.Write(warmup); err != nil {
@@ -639,6 +670,21 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 		if _, err := io.ReadFull(conn, command[:]); err != nil {
 			return err
 		}
+	}
+	if command[0] == 0xfe {
+		var frame [stressSegmentSize]byte
+		frame[0] = command[0]
+		if _, err := io.ReadFull(conn, frame[1:]); err != nil {
+			return err
+		}
+		if err := acceptStressSegment(frame[:], traffic); err != nil {
+			return err
+		}
+		if _, err := conn.Write(frame[:]); err != nil {
+			return err
+		}
+		_, err := io.CopyBuffer(struct{ io.Writer }{conn}, struct{ io.Reader }{conn}, make([]byte, 1024))
+		return err
 	}
 	if command[0] != 0 {
 		if _, err := conn.Write(command[:]); err != nil {
@@ -792,7 +838,7 @@ func stressPercentile(sorted []int64, percent int) int64 {
 	return sorted[(len(sorted)*percent+99)/100-1]
 }
 
-func readStressTrace(t *testing.T, path string, offset int64, initial map[int]net.Conn, failures []wanProbe, recoveryIDs map[uint64]bool, attempts int) ([]int64, int, int) {
+func readStressTrace(t *testing.T, path string, offset int64, initial map[int]net.Conn, failures []wanProbe, recoveryIDs map[uint64]bool, attempts int, cuts map[int][2]time.Time) ([]int64, int, int) {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
@@ -878,6 +924,10 @@ func readStressTrace(t *testing.T, path string, offset int64, initial map[int]ne
 	byReason := make(map[string]int)
 	for _, p := range failures {
 		stage := matchWANStage(p, events[p.port])
+		window, ok := cuts[stage.carrier]
+		if !ok || !stressDisconnect(p.err) || p.ended.Before(window[0]) || p.at.After(window[1]) {
+			t.Errorf("churn failure outside confirmed carrier cut: id=%d carrier=%d err=%v", stage.id, stage.carrier, p.err)
+		}
 		t.Logf("STRESS_FAILURE source=%d id=%d phase=%s stage=%s carrier=%d pressure=%d ready=%d busy=%d start_us=%d stage_us=%d end_us=%d err=%v", p.port, stage.id, p.phase, stage.name, stage.carrier, stage.pressure, stage.ready, stage.busy, p.at.UnixMicro(), stage.at, p.ended.UnixMicro(), p.err)
 		var timeout net.Error
 		if errors.As(p.err, &timeout) && timeout.Timeout() {
@@ -998,4 +1048,53 @@ func TestWSSMuxStressAdmissionRetry(t *testing.T) {
 			t.Fatal("accepted duplicate " + stage)
 		}
 	}
+}
+
+// This cursor belongs to the test application. smux has no migration or
+// replay facility. Never silently retry a partially acknowledged TCP write.
+const stressSegmentSize = 4096
+
+func stressSegment(slot int, offset uint64) []byte {
+	frame := make([]byte, stressSegmentSize)
+	for i := 0; i < len(frame); i += 16 {
+		frame[i], frame[i+1] = 0xfe, byte(slot)
+		binary.BigEndian.PutUint64(frame[i+2:], offset+uint64(i))
+		for j := 10; j < 16; j++ {
+			frame[i+j] = byte(slot + i + j)
+		}
+	}
+	return frame
+}
+func acceptStressSegment(frame []byte, traffic *[8]stressTraffic) error {
+	if len(frame) != stressSegmentSize || int(frame[1]) >= len(traffic) {
+		return errors.New("bad stress segment")
+	}
+	slot := int(frame[1])
+	offset := binary.BigEndian.Uint64(frame[2:])
+	if !bytes.Equal(frame, stressSegment(slot, offset)) || !traffic[slot].cursor.CompareAndSwap(offset, offset+stressSegmentSize) {
+		return fmt.Errorf("corrupt or discontinuous segment flow=%d offset=%d", slot, offset)
+	}
+	return nil
+}
+func TestWSSMuxStressSequenceAcrossReconnect(t *testing.T) {
+	var traffic [8]stressTraffic
+	echo := func(offset uint64) {
+		c, b := net.Pipe()
+		done := make(chan error, 1)
+		go func() { defer b.Close(); done <- serveStressConnection(b, nil, &traffic) }()
+		err := wssmuxEchoWithin(c, stressSegment(3, offset), time.Second)
+		c.Close()
+		if serverErr := <-done; serverErr != nil || err != nil {
+			t.Fatal(err, serverErr)
+		}
+	}
+	echo(0)
+	corrupt := stressSegment(3, stressSegmentSize)
+	corrupt[500] ^= 1
+	for _, bad := range [][]byte{corrupt, stressSegment(3, 0), stressSegment(3, 2*stressSegmentSize), corrupt[:100]} {
+		if acceptStressSegment(bad, &traffic) == nil {
+			t.Fatal("accepted duplicate, gap or corruption")
+		}
+	}
+	echo(stressSegmentSize)
 }

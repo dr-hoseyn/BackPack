@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,63 +102,112 @@ func (pool stressSoakPool) mapCarriers(t *testing.T, trace string, offset int64,
 	})
 }
 
-func (pool stressSoakPool) recover(t *testing.T, entry, trace string, carrier int, cutAt time.Time, offset int64, ids map[uint64]bool) {
+// A registration is only a candidate. Require an actual admission on the
+// new port and a sequenced round trip on that same live connection.
+func (pool stressSoakPool) recover(t *testing.T, entry string, trace *os.File, targets []int, cutAt time.Time, offset int64, ids map[uint64]bool, known map[int]bool, slot int) {
 	t.Helper()
-	f, err := os.Open(trace)
+	f, err := os.Open(trace.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(f)
-	waitWSSMuxRecoveryCondition(t, 10*time.Second, "replacement WSSMux carrier", func() bool {
+	var pending string
+	replacements := map[int]int{}
+	waitWSSMuxRecoveryCondition(t, 10*time.Second, "distinct replacement WSSMux carriers", func() bool {
 		for {
 			line, err := reader.ReadString('\n')
-			if strings.HasPrefix(line, "WSSMUX_CARRIER peer=") {
-				return true
+			if err == io.EOF {
+				pending += line
+				return false
 			}
 			if err != nil {
-				if err != io.EOF {
+				t.Fatal(err)
+			}
+			line, pending = pending+line, ""
+			if peer, ok := strings.CutPrefix(line, "WSSMUX_CARRIER peer="); ok {
+				_, raw, err := net.SplitHostPort(strings.TrimSpace(peer))
+				if err != nil {
 					t.Fatal(err)
 				}
-				return false
+				port, err := strconv.Atoi(raw)
+				if err != nil || port <= 0 {
+					t.Fatal("invalid carrier", peer)
+				}
+				if known[port] {
+					continue
+				}
+				known[port] = true
+				replacements[port] = slot + len(replacements)
+				t.Logf("STRESS_REGISTERED carrier=%d observed_ms=%.3f", port, float64(time.Since(cutAt))/1e6)
+				if len(replacements) == len(targets) {
+					return true
+				}
 			}
 		}
 	})
 	replaced := time.Since(cutAt)
 	var affected []int
 	for i := range pool {
-		if pool[i].carrier == carrier {
+		if slices.Contains(targets, pool[i].carrier) {
 			affected = append(affected, i)
 		}
 	}
-	probe := stressSoakPool{{}}
-	if err := probe[0].open(entry); err != nil {
-		t.Fatalf("fresh echo after carrier replacement: %v", err)
-	}
-	defer probe[0].conn.Close()
-	probe.mapCarriers(t, trace, offset, ids)
 	forStressSoakUsers(t, len(affected), func(j int) error {
 		user := &pool[affected[j]]
 		if err := user.conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 			return err
 		}
 		var scratch [1]byte
-		_, err := user.conn.Read(scratch[:])
-		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-			return fmt.Errorf("user on the deliberately cut carrier stayed open: %v", err)
-		}
-		if errors.Is(err, syscall.ETIMEDOUT) {
-			t.Errorf("quiet user %d on carrier %d reported a TCP timeout during recovery: %v", affected[j], carrier, err)
+		n, err := user.conn.Read(scratch[:])
+		if n != 0 || !stressDisconnect(err) {
+			return fmt.Errorf("unexpected cut result: n=%d err=%v", n, err)
 		}
 		user.conn.Close()
 		return user.open(entry)
 	})
-	pool.mapCarriers(t, trace, offset, ids)
-	t.Logf("STRESS_SOAK_RECOVERY cut_carrier=%d replacement_ms=%.3f verified_ms=%.3f restored_users=%d",
-		carrier, float64(replaced)/float64(time.Millisecond), float64(time.Since(cutAt))/float64(time.Millisecond), len(affected))
+	pool.mapCarriers(t, trace.Name(), offset, ids)
+	verify := func(users stressSoakPool) {
+		for _, u := range users {
+			if flow, ok := replacements[u.carrier]; ok {
+				if err := wssmuxEchoWithin(u.conn, stressSegment(flow, stressSegmentSize), 3*time.Second); err != nil {
+					t.Fatalf("continuation on carrier %d: %v", u.carrier, err)
+				}
+				t.Logf("STRESS_CONTINUATION flow=%d previous=%d replacement=%d bytes=%d verified_ms=%.3f", flow, targets[flow-slot], u.carrier, 2*stressSegmentSize, float64(time.Since(cutAt))/1e6)
+				delete(replacements, u.carrier)
+			}
+		}
+	}
+	verify(pool)
+	// The scheduler need not select a replacement for the first fresh user.
+	// Probe in bounded batches without altering production routing.
+	for batch := 0; len(replacements) > 0 && batch < 32 && time.Since(cutAt) < 15*time.Second; batch++ {
+		func() {
+			pos := stressOffset(t, trace)
+			probes := make(stressSoakPool, 32)
+			defer func() {
+				for _, p := range probes {
+					if p.conn != nil {
+						p.conn.Close()
+					}
+				}
+			}()
+			forStressSoakUsers(t, len(probes), func(i int) error { return probes[i].open(entry) })
+			probes.mapCarriers(t, trace.Name(), pos, ids)
+			verify(probes)
+		}()
+	}
+	if len(replacements) > 0 {
+		t.Fatalf("unverified replacement carriers %v", replacements)
+	}
+	t.Logf("STRESS_SOAK_RECOVERY cut_carrier=%d replacement_ms=%.3f verified_ms=%.3f restored_users=%d cuts=%d", targets[0], float64(replaced)/1e6, float64(time.Since(cutAt))/1e6, len(affected), len(targets))
+}
+
+func stressDisconnect(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 func (pool stressSoakPool) verify(t *testing.T) {
