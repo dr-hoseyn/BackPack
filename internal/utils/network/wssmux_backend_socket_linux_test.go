@@ -41,3 +41,36 @@ func TestWSMuxLoopbackBackendUsesBothPortParities(t *testing.T) {
 		t.Fatalf("loopback backend socket range %#x, error %v", uint32(portRange), optionErr)
 	}
 }
+
+func TestWSMuxLoopbackWindowScope(t *testing.T) {
+	old := PinTCPBuffers()
+	t.Cleanup(func() { SetPinTCPBuffers(old) })
+	for _, tc := range []struct {
+		address string
+		pin     bool
+		want    int
+	}{
+		{"127.0.0.1:8000", false, 16 << 10},
+		{"[::1]:8000", false, 16 << 10},
+		{"[::ffff:127.0.0.1]:8000", false, 16 << 10},
+		{"127.0.0.1:8000", true, 128 << 10},
+		{"192.0.2.1:8000", false, 128 << 10},
+		{"example.org:8000", false, 128 << 10},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			SetPinTCPBuffers(tc.pin)
+			fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(fd)
+			if err := unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP, 128<<10); err != nil {
+				t.Fatal(err)
+			}
+			configureWSMuxLoopback(uintptr(fd), tc.address)
+			if got, err := unix.GetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP); err != nil || got != tc.want {
+				t.Fatalf("pinned=%t, clamp=%d, want %d, error %v", tc.pin, got, tc.want, err)
+			}
+		})
+	}
+}

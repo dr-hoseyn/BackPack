@@ -8,10 +8,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setLoopbackPortSearch(fd uintptr, address string) {
+func configureWSMuxLoopback(fd uintptr, address string) {
 	target, err := netip.ParseAddrPort(address)
 	if err != nil || !target.Addr().Unmap().IsLoopback() {
 		return
+	}
+	// Set the initial advertised window before connect. A fast local
+	// sender can otherwise queue megabytes before the relay encounters
+	// WAN backpressure, then wait for a large fraction to drain before
+	// its next write wakes up. Leave socket buffers under kernel control.
+	if !PinTCPBuffers() {
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP, 16<<10)
 	}
 	// Recent Linux kernels use a unit stride with IP_LOCAL_PORT_RANGE set. With a
 	// nonzero socket range covering all usable ports, the namespace range

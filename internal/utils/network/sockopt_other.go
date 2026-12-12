@@ -7,4 +7,4 @@ package network
 // compiling.
 func setCongestion(fd uintptr, algo string) {}
 
-func setLoopbackPortSearch(fd uintptr, address string) {}
+func configureWSMuxLoopback(fd uintptr, address string) {}
