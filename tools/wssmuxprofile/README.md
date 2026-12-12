@@ -5,7 +5,7 @@ from PR #274. It compiles each production commit unchanged with the same
 temporary Linux test fixture. It runs only loopback TCP traffic using the
 configured production TLS and WebSocket path.
 
-Run on Linux with Go 1.26.11, Git, Python 3, strace and tcpdump:
+Run on Linux with Go 1.26.12, Git, Python 3, strace and tcpdump:
 
     bash tools/wssmuxprofile/run.sh ./carrier-study-results
 
