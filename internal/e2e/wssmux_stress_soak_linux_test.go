@@ -279,7 +279,7 @@ func setStressSoakPath(t *testing.T, phase int, loss string) {
 func stressPathArgs(device, delay, loss, profile string) ([]string, error) {
 	args := []string{"qdisc", "change", "dev", device, "root", "netem", "limit", "8192", "delay", delay}
 	switch profile {
-	case "", "blackout":
+	case "", "blackout", "return-rate":
 	case "jitter":
 		args = append(args, "250us", "25%")
 	case "reorder":
@@ -295,27 +295,40 @@ func stressPathArgs(device, delay, loss, profile string) ([]string, error) {
 	return append(args, "rate", "500mbit", "seed", "42"), nil
 }
 
-// Negative control. Only outbound carrier packets on the listed tuples are
-// dropped. Keep churn deadlines and all assertions unchanged.
-func stressBlackout(t *testing.T, tunnel int, targets []int) func() {
+// Override only the specified tuples. The blackout drops outbound
+// traffic, while the rate profile slows replies on an established stream.
+func stressCarrierImpairment(t *testing.T, tunnel int, targets []int, profile string) func() {
 	t.Helper()
+	src, dst := "sport", "dport"
+	label := "STRESS_BLACKOUT"
+	args := []string{"qdisc", "add", "dev", "bpdrop", "root", "netem"}
+	switch profile {
+	case "blackout":
+		args = append(args, "loss", "100%")
+	case "return-rate":
+		src, dst = dst, src
+		label = "STRESS_RETURN_RATE"
+		args = append(args, "delay", "60ms", "rate", "384kbit", "limit", "60", "seed", "42")
+	default:
+		t.Fatalf("unknown carrier impairment %q", profile)
+	}
 	asymmetricCommand(t, "ip", "link", "add", "bpdrop", "type", "ifb")
 	asymmetricCommand(t, "ip", "link", "set", "bpdrop", "up")
-	asymmetricCommand(t, "tc", "qdisc", "add", "dev", "bpdrop", "root", "netem", "loss", "100%")
+	asymmetricCommand(t, "tc", args...)
 	for _, port := range targets {
 		asymmetricCommand(t, "tc", "filter", "add", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", "1", "u32",
-			"match", "ip", "protocol", "6", "0xff", "match", "ip", "sport", strconv.Itoa(tunnel), "0xffff",
-			"match", "ip", "dport", strconv.Itoa(port), "0xffff", "action", "mirred", "egress", "redirect", "dev", "bpdrop")
+			"match", "ip", "protocol", "6", "0xff", "match", "ip", src, strconv.Itoa(tunnel), "0xffff",
+			"match", "ip", dst, strconv.Itoa(port), "0xffff", "action", "mirred", "egress", "redirect", "dev", "bpdrop")
 	}
-	t.Logf("STRESS_BLACKOUT begin_us=%d carriers=%v", time.Now().UnixMicro(), targets)
+	t.Logf("%s begin_us=%d carriers=%v", label, time.Now().UnixMicro(), targets)
 	return func() {
 		asymmetricCommand(t, "tc", "filter", "del", "dev", "lo", "protocol", "ip", "parent", "ffff:", "prio", "1")
-		t.Logf("STRESS_BLACKOUT end_us=%d %s", time.Now().UnixMicro(), asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", "bpdrop"))
+		t.Logf("%s end_us=%d %s", label, time.Now().UnixMicro(), asymmetricCommand(t, "tc", "-s", "qdisc", "show", "dev", "bpdrop"))
 	}
 }
 
 func TestWSSMuxStressPathProfiles(t *testing.T) {
-	for _, p := range []string{"", "jitter", "reorder", "burst", "blackout"} {
+	for _, p := range []string{"", "jitter", "reorder", "burst", "blackout", "return-rate"} {
 		args, err := stressPathArgs("bpnormal", "20ms", "0.01%", p)
 		if err != nil || strings.Count(strings.Join(args, " "), "loss 0.01%") != 1 {
 			t.Fatalf("%s: %v %v", p, args, err)

@@ -109,8 +109,15 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		if soakUsers == 0 {
 			t.Fatal("stress profiles require a mixed soak")
 		}
-		setStressSoakPath(t, 0, loss)
+		// Start the rate test on the ordinary path so its pre-cut
+		// traffic is identical to the default mixed workload.
+		if profile != "return-rate" {
+			setStressSoakPath(t, 0, loss)
+		}
 	}
+	// Use one delayed carrier outside the failure targets. Its sparse
+	// requests must keep making progress through a backlogged response.
+	const rateWorker = 6
 	var bulk sync.WaitGroup
 	defer func() {
 		stopBulk()
@@ -131,7 +138,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 				bulkResults[i] = fmt.Errorf("start: %w", err)
 				return
 			}
-			bulkResults[i] = runStressDuplex(conn, stop, 1, &traffic[i].down)
+			interval := stressBulkInterval
+			if profile == "return-rate" && i == rateWorker {
+				interval = 750 * time.Millisecond
+			}
+			bulkResults[i] = runStressDuplex(conn, stop, 1, &traffic[i].down, interval)
 		})
 	}
 	waitWSSMuxRecoveryCondition(t, 12*time.Second, "verified traffic in both directions on every bulk carrier", func() bool {
@@ -304,7 +315,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		generator = &net.Dialer{Timeout: 2 * time.Second, Control: stressDialRange}
 		t.Log("STRESS_GENERATOR per_socket_port_range=1")
 	}
+	var liftRate func()
 	for phase, concurrency := range concurrencyByPhase {
+		if phase == 3 && liftRate != nil {
+			liftRate()
+		}
 		phaseEnd := start.Add(time.Duration(phase+1) * duration / 4)
 		if soakUsers > 0 && phase > 0 {
 			// Exercises a path transition while the same bulk and persistent
@@ -313,7 +328,9 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		}
 		var restore func()
 		if phase == 0 && profile == "blackout" {
-			restore = stressBlackout(t, tunnelPort, ports[4:12])
+			restore = stressCarrierImpairment(t, tunnelPort, ports[4:12], profile)
+		} else if phase == 1 && profile == "return-rate" {
+			liftRate = stressCarrierImpairment(t, tunnelPort, []int{bulkPorts[rateWorker]}, profile)
 		}
 		var handoff stressHandoff
 		results := make([][]wanProbe, concurrency)
@@ -777,7 +794,7 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 		return err
 	}
 	worker := &traffic[command[0]]
-	err := runStressDuplex(conn, stop, 2, &worker.up)
+	err := runStressDuplex(conn, stop, 2, &worker.up, stressBulkInterval)
 	if worker.backendResult != nil {
 		worker.backendResult <- err
 	}
@@ -805,7 +822,7 @@ func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := make(chan error, 1)
-	go func() { result <- runStressDuplex(client, stop, 1, &traffic[0].down) }()
+	go func() { result <- runStressDuplex(client, stop, 1, &traffic[0].down, stressBulkInterval) }()
 	waitWSSMuxRecoveryCondition(t, time.Second, "duplex block verification", func() bool {
 		return traffic[0].up.verified.Load() != 0 && traffic[0].down.verified.Load() != 0
 	})
@@ -815,13 +832,15 @@ func TestWSSMuxStressBackendUpgradesWarmConnection(t *testing.T) {
 	}
 }
 
-func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, received *stressDirection) error {
-	const block = 16 << 10
-	const bitsPerSecond = 30_000_000
+const stressBlockSize = 16 << 10
+const stressBulkInterval = stressBlockSize * 8 * time.Second / 30_000_000
+
+func runStressDuplex(conn net.Conn, stop <-chan struct{}, marker byte, received *stressDirection, interval time.Duration) error {
+	const block = stressBlockSize
 	result := make(chan error, 1)
 	write := func() error {
 		payload := bytes.Repeat([]byte{marker}, block)
-		ticker := time.NewTicker(block * 8 * time.Second / bitsPerSecond)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for i := uint64(0); ; i++ {
 			if err := conn.SetWriteDeadline(time.Now().Add(8 * time.Second)); err != nil {
