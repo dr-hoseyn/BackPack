@@ -998,7 +998,7 @@ func readStressTrace(t *testing.T, path string, offset int64, initial map[int]ne
 		if !ok || !stressDisconnect(p.err) || p.ended.Before(window[0]) || p.at.After(window[1]) {
 			t.Errorf("churn failure outside confirmed carrier cut: id=%d carrier=%d err=%v", stage.id, stage.carrier, p.err)
 		}
-		t.Logf("STRESS_FAILURE source=%d id=%d phase=%s stage=%s carrier=%d pressure=%d ready=%d busy=%d start_us=%d stage_us=%d end_us=%d err=%v", p.port, stage.id, p.phase, stage.name, stage.carrier, stage.pressure, stage.ready, stage.busy, p.at.UnixMicro(), stage.at, p.ended.UnixMicro(), p.err)
+		t.Logf("STRESS_FAILURE source=%d id=%d phase=%s stage=%s carrier=%d pressure=%d ready=%d busy=%d start_us=%d stage_us=%d end_us=%d dial_us=%d first_read_us=%d read_bytes=%d expected_bytes=%d err=%v", p.port, stage.id, p.phase, stage.name, stage.carrier, stage.pressure, stage.ready, stage.busy, p.at.UnixMicro(), stage.at, p.ended.UnixMicro(), p.dial.Microseconds(), p.first.Microseconds(), p.readBytes, p.expectedBytes, p.err)
 		var timeout net.Error
 		if errors.As(p.err, &timeout) && timeout.Timeout() {
 			timeoutCount++

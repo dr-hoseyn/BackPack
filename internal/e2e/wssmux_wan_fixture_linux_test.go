@@ -71,11 +71,12 @@ const wanProbeTimeout = 2 * time.Second
 var errWANProbeMismatch = errors.New("probe echo mismatch")
 
 type wanProbe struct {
-	port        int
-	at, ended   time.Time
-	first, dial time.Duration
-	phase       string
-	err         error
+	port                     int
+	at, ended                time.Time
+	first, dial              time.Duration
+	readBytes, expectedBytes int
+	phase                    string
+	err                      error
 }
 
 func runWANProbe(entry string, request []byte) wanProbe {
@@ -138,15 +139,22 @@ func (p *wanProbe) readEcho(conn io.Reader, request []byte) {
 	reply := make([]byte, len(request))
 	// Timestamp the first successful read without forcing a second
 	// syscall when the entire reply is already in the socket.
-	n, err := io.ReadAtLeast(conn, reply, 1)
+	// A partial read can carry its own error. ReadAtLeast with a one-byte
+	// minimum would discard that error even for an incomplete echo.
+	n, err := conn.Read(reply)
 	p.first = time.Since(p.at)
 	elapsed := p.first
-	if err == nil && n < len(reply) {
-		_, err = io.ReadFull(conn, reply[n:])
+	if n == len(reply) {
+		err = nil // like ReadFull, a complete record satisfies this probe
+	} else if err == nil {
+		var rest int
+		rest, err = io.ReadFull(conn, reply[n:])
+		n += rest
 		elapsed = time.Since(p.at)
-		if err == io.EOF {
-			err = io.ErrUnexpectedEOF
-		}
+	}
+	p.readBytes, p.expectedBytes = n, len(reply)
+	if n > 0 && err == io.EOF {
+		err = io.ErrUnexpectedEOF
 	}
 	switch {
 	case err != nil:
@@ -456,7 +464,7 @@ func TestWSSMuxStressProbeReads(t *testing.T) {
 			reader := &wanEchoReader{data: tc.data, chunk: tc.chunk}
 			probe := wanProbe{at: time.Now().Add(-tc.age)}
 			probe.readEcho(reader, []byte("ping"))
-			if !errors.Is(probe.err, tc.want) || reader.calls != tc.calls || probe.first < tc.age {
+			if probe.expectedBytes != 4 || probe.readBytes != min(len(tc.data), 4) || !errors.Is(probe.err, tc.want) || reader.calls != tc.calls || probe.first < tc.age {
 				t.Fatalf("read %d times, first=%v, error=%v, want %d reads and %v", reader.calls, probe.first, probe.err, tc.calls, tc.want)
 			}
 			if tc.want == nil && reader.data != "next" {
@@ -479,4 +487,25 @@ func (r *wanEchoReader) Read(b []byte) (int, error) {
 	n := copy(b[:min(len(b), r.chunk)], r.data)
 	r.data = r.data[n:]
 	return n, nil
+}
+
+// A failing reader may return bytes and an error together. Never read past
+// the failure in search of a successful echo.
+type wanFailedRead struct{ calls int }
+
+func (r *wanFailedRead) Read(b []byte) (int, error) {
+	r.calls++
+	if r.calls == 1 {
+		return copy(b, "pi"), os.ErrDeadlineExceeded
+	}
+	return copy(b, "ng"), nil
+}
+
+func TestWSSMuxStressProbePartialTimeout(t *testing.T) {
+	r := new(wanFailedRead)
+	p := wanProbe{at: time.Now()}
+	p.readEcho(r, []byte("ping"))
+	if !os.IsTimeout(p.err) || r.calls != 1 || p.readBytes != 2 || p.expectedBytes != 4 {
+		t.Fatalf("calls=%d, bytes=%d/%d, err=%v", r.calls, p.readBytes, p.expectedBytes, p.err)
+	}
 }
