@@ -68,12 +68,25 @@ func (s *wssMuxBulkStream) observe(sample *wssMuxBulkSample, n int) {
 		sample.started, sample.bytes = now, 0
 	}
 	sample.bytes += n
-	if sample.bytes < wssMuxBulkStreamBytes {
+	// A download can slow down enough to miss the initial burst threshold
+	// while still filling the remote TCP queue. Only renew an existing
+	// stream's hint. The carrier count alone may belong to another stream.
+	burst := sample.bytes >= wssMuxBulkStreamBytes
+	if !burst && (sample != &s.readSample || sample.bytes < wssMuxBulkStreamBytes/4 ||
+		now.Sub(sample.started) < wssMuxBulkIdleTime/4 || s.active.Load() == 0) {
 		return
 	}
-	sample.started, sample.bytes = now, sample.bytes%wssMuxBulkStreamBytes
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !burst {
+		if s.expiry == nil {
+			return
+		}
+		sample.bytes = 0
+	} else {
+		sample.bytes %= wssMuxBulkStreamBytes
+	}
+	sample.started = now
 	if now.After(s.lastBulk) {
 		s.lastBulk = now
 	}
