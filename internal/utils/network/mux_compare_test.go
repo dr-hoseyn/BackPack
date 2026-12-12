@@ -85,6 +85,10 @@ func comparisonPair(t *testing.T, mode string) (*smux.Session, *smux.Session) {
 	check(err)
 	b, err := NewWatchedMuxSession(client, cfg, smux.Server)
 	check(err)
+	if multi {
+		mptcpmux.TrackSession(server, a)
+		mptcpmux.TrackSession(client, b)
+	}
 	return a, b
 }
 

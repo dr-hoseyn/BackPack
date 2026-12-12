@@ -1,8 +1,9 @@
 package cmd
 
 import (
-	"github.com/backpack/backpack/config"
 	"testing"
+
+	"github.com/backpack/backpack/config"
 )
 
 func TestMPTCPMuxRequiresPrivateDirectV2(t *testing.T) {

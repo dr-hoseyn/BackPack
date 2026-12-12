@@ -26,6 +26,184 @@ namespace-local MPTCP endpoints, requires at least two TCP subflows, removes
 the primary interface, and verifies sustained bytes on the same connection.
 It does not alter the runner host's sysctls or routing.
 
+## Experimental strict reverse transport
+
+Use `transport = "mptcpmux"` on both peers in manually managed TOML.
+This is an experimental engine option, excluded from transport fallback
+chains. It does not change WSSMux or the compatibility switch above.
+Use a fresh private token on both hosts. Replace the examples and paths.
+
+```toml
+[server]
+bind_addr = "0.0.0.0:8443"
+transport = "mptcpmux"
+token = "REPLACE_WITH_RANDOM_SHARED_SECRET"
+tls_cert = "/etc/backpack/server-chain.pem"
+tls_key = "/etc/backpack/server.key"
+mux_version = 2
+ports = ["9000=127.0.0.1:9000"]
+```
+
+```toml
+[client]
+remote_addr = "192.0.2.10:8443"
+transport = "mptcpmux"
+server_name = "tunnel.example.org"
+wss_ca_file = "/etc/backpack/ca.pem"
+token = "REPLACE_WITH_RANDOM_SHARED_SECRET"
+mux_version = 2
+connection_pool = 2
+dial_timeout = 10
+```
+
+Omit `wss_ca_file` for system trust. Here a supplied PEM bundle replaces
+system roots. The reference identity defaults to the primary address host
+and remains fixed across backup addresses. The certificate must cover
+that name or IP SAN. Restart the process to reload certificate files.
+No managed helper, proxy, legacy pool, automatic certificate, smux v1 or
+transport rotation is supported. Address retries retain the strict policy.
+
+### Design and operating limits
+
+Go's [dialer and listener](https://go.dev/src/net/mptcpsock_linux.go)
+may transparently retry with TCP. The native tunnel socket path requests
+multipath on every dial and listen. A listener must report IPPROTO_MPTCP.
+Each accepted or dialed connection must report that protocol, a remote key,
+no fallback flag and at least one established TCP subflow through
+[Linux socket diagnostics](https://www.mptcp.dev/mptcp-info.html).
+Unknown, truncated or unsupported diagnostics fail closed. The parser
+accepts up to 32 subflow records per socket. Verification runs before
+and after TLS and every five seconds thereafter. A kernel state change
+between probes can take up to one interval to detect.
+
+One crypto/tls session wraps each logical socket. Go selects TLS 1.3
+suites and randomness. Handshake budgets are ten seconds on the server
+and `dial_timeout` on the client, separate from the dial budget. Control
+authenticates the token and issues a nonce. Pool connections prove that
+nonce inside TLS before smux v2 starts. The reverse TCPMux generation
+owns cancellation, keepalives, backoff, stream deadlines and pool refill.
+A subflow can disappear without changing TLS keys or smux state. Total
+socket loss terminates affected streams. New connections can recover,
+and there is no replay of application bytes.
+
+The existing smux scheduler, stream windows and shared receive credit
+remain in force. `mux_framesize`, `mux_recievebuffer` (existing spelling),
+`mux_streambuffer`, `mux_con`, `connection_pool` and server connection
+limits determine memory exposure. The shared credit can overshoot by a
+frame. Budget per session, including socket queues and goroutine stacks.
+`mss`, `so_rcvbuf`, `so_sndbuf` and TCP buffer pinning use the existing
+socket paths. Keep kernel autotuning unless profiles justify changing it.
+No custom congestion control, batching or scheduler changes are included.
+
+### Linux deployment and diagnostics
+
+Target Ubuntu 24.04 with CONFIG_MPTCP, iproute2 and working routes for
+each independent address pair. Check both network namespaces before use.
+
+```sh
+sysctl net.mptcp.enabled net.ipv4.tcp_congestion_control
+ip mptcp limits show
+ip mptcp endpoint show
+ss -Mnti
+ss -nti
+nstat -az | grep MPTcpExt
+```
+
+Enable `net.mptcp.enabled=1` in the test namespace. Follow the
+[kernel path manager guide](https://docs.kernel.org/networking/mptcp.html).
+For an isolated two-network example see
+[the namespace fixture](../internal/e2e/testdata/mptcp-live.sh).
+Both peers allow additional subflows and ADD_ADDR. The server signals
+its second address and the client uses a subflow endpoint with fullmesh.
+The kernel handles routing, congestion control, scheduling and reinjection.
+BackPack makes no path manager changes. One established subflow satisfies
+strict negotiation. Multiple established paths can still carry unequal
+traffic or remain idle.
+
+The health snapshot's `mptcpmux` section reports active verified sockets,
+per-socket established paths with TCP acknowledged/received bytes and
+retransmissions, streams, receive credit use, backpressure, process CPU
+seconds, negotiation and TLS failures, dial/monitor errors and control
+reconnections. The existing runtime section supplies heap, FD and goroutine
+counts. MP_JOIN error counters, when available, cover the whole network
+namespace. The kernel can reorder path records. Use `ss -nti` tuples and
+interface counters for attribution across changes. ESTABLISHED alone
+cannot establish that a path is carrying traffic.
+
+### Reproducing the evaluation
+
+```sh
+BP_REQUIRE_MPTCP=1 go test -race ./cmd ./internal/mptcpmux ./internal/e2e \
+  -run 'Test(MPTCPMux|OnlyEstablished|StrictTransport|HandshakeRequiresVerified|SilentPeerReleases)' -count=1 -timeout 3m
+go test -c -o "$PWD/network.test" ./internal/utils/network
+sudo env BP_MPTCP_TLS=1 TESTBIN="$PWD/network.test" W="$(mktemp -d)" \
+  timeout 60s unshare --net --mount --fork bash internal/e2e/testdata/mptcp-live.sh
+export GOMAXPROCS=4
+for n in 128 25000 50000; do
+  BP_MUX_STREAMS=$n BP_MUX_DURATION=10s ./network.test -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 4m
+done
+```
+
+Each case opens one loopback session and N logical streams. The default
+workload sends 64 bytes and checks the echo on each worker. Mbps counts
+both payload directions. The timer includes draining outstanding replies.
+Latency uses a bounded ring per worker. CPU covers both peers. Go heap at
+the end of the run differs from peak RSS. File descriptors and goroutines
+are sampled halfway through. The workload excludes backend sockets, token
+exchange and initial handshakes. Use Linux for CPU and FD measurements.
+
+For bulk traffic try `BP_MUX_SIZE=65536` at 128 streams. Use
+`BP_MUX_CHURN=1` for short connections. For a 24-hour soak per mode set
+`BP_MUX_DURATION=24h` and `-test.timeout 75h`, recording RSS, FD and
+goroutine trends externally. Repeat with a controlled cgroup memory
+budget. For syscall counts run a separate `strace -fc` pass. Compare
+`nstat -az` and `tc -s qdisc` before and after each run in a private
+namespace. Add delay and loss with netem only on the fixture veth links.
+Capture CPU, heap, mutex and blocking profiles in separate runs before
+proposing any data path optimization.
+
+### Measured loopback results
+
+[Ubuntu 24.04 run, commit aeffc597](https://github.com/dr-hoseyn/BackPack/actions/runs/49031077926/job/150815035100)
+used four Go processors, a 10-second send window, 64-byte requests and one
+MPTCP subflow. Each row is a single sample. Units for CPU are process
+seconds per decimal GB and heap is MiB. Latencies are milliseconds.
+
+| Streams | Mode | Mbps | CPU s/GB | Heap | Allocs/op | p50 | p95 | p99 |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 128 | WSSMux | 50.57 | 449.8 | 3.50 | 1.46 | 2.59 | 4.27 | 5.24 |
+| 128 | TCP TLS | 52.00 | 439.9 | 3.33 | 0.37 | 2.44 | 4.02 | 4.83 |
+| 128 | MPTCP TLS | 44.09 | 500.5 | 2.53 | 0.34 | 2.91 | 4.81 | 5.68 |
+| 25000 | WSSMux | 49.58 | 541.0 | 179.47 | 2.24 | 614 | 1231 | 1753 |
+| 25000 | TCP TLS | 53.38 | 494.6 | 173.88 | 1.11 | 596 | 1159 | 1692 |
+| 25000 | MPTCP TLS | 42.62 | 608.0 | 172.75 | 1.34 | 684 | 1338 | 1948 |
+| 50000 | WSSMux | 44.82 | 595.4 | 350.26 | 3.24 | 1355 | 2682 | 3896 |
+| 50000 | TCP TLS | 49.32 | 530.0 | 340.06 | 1.95 | 1192 | 2360 | 3484 |
+| 50000 | MPTCP TLS | 39.12 | 667.8 | 339.70 | 3.02 | 1428 | 2754 | 3920 |
+
+At 50K, MPTCP delivered about 21% less throughput and consumed about 26%
+more CPU per GB than TCP TLS. Its small heap difference is inconclusive.
+All three took seconds at p99. The workload held about 100K goroutines
+and 11–12 descriptors at midpoint. An actual deployment also needs user
+and backend sockets. This trial gives no evidence of a throughput win.
+Use the worker counts above for this run. The initial benchmark omitted
+smux registration in its diagnostic snapshot, which therefore reported
+zero streams even though every worker completed an echo.
+
+
+
+### Readiness
+
+The [initial Linux test](https://github.com/dr-hoseyn/BackPack/actions/runs/49030813364/job/150814083654)
+verified concurrent forwarding under race detection and same-stream
+survival after primary interface loss. The second reported path grew
+from 31 to 116853 acknowledged bytes. This is a short failover test.
+Production approval still requires sustained independent-path throughput,
+24-hour stability, memory pressure, loss and leak evidence. No default
+transport change or capacity recommendation follows from loopback.
+
+
+
 ## خلاصهٔ فارسی
 
 <div dir="rtl">
@@ -35,6 +213,11 @@ It does not alter the runner host's sysctls or routing.
 چندمسیره‌شدن واقعی نیاز به آدرس، مسیر و تنظیم endpoint مستقل در لینوکس دارد؛
 این گزینه آن تنظیمات را خودکار تغییر نمی‌دهد. نتیجهٔ مذاکره در لاگ debug سرور
 ثبت می‌شود و باید تداوم انتقال پس از قطع یک مسیر هم آزمایش شود.
+
+حالت آزمایشی `mptcpmux` را در دو سمت جداگانه تنظیم کنید. در این حالت
+گواهی معتبر، توکن خصوصی، TLS 1.3 و حداقل یک زیرجریان تأییدشده لازم است.
+بازگشت به TCP عادی مجاز نیست. بقای اتصال هنگام قطع مسیر اصلی در محیط
+آزمایش بررسی شد. پایداری ۲۴ ساعته و برتری سرعت هنوز اثبات نشده‌اند.
 
 </div>
 

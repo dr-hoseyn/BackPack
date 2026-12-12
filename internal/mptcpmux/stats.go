@@ -18,18 +18,21 @@ type Socket struct {
 	Remote        string `json:"remote"`
 	Subflows      []Path `json:"subflows"`
 	Streams       int    `json:"streams"`
+	ReceiveUsed   int    `json:"receive_used"`
+	ReceiveLimit  int    `json:"receive_limit"`
 	Backpressured bool   `json:"receive_backpressured"`
 }
 
 type Stats struct {
-	Active      int      `json:"active"`
-	Sockets     []Socket `json:"sockets,omitempty"`
-	Rejected    uint64   `json:"negotiation_failures"`
-	TLSFailures uint64   `json:"tls_failures"`
-	Errors      uint64   `json:"connection_errors"`
-	Reconnects  uint64   `json:"reconnects"`
-	Unknown     int      `json:"unverified"`
-	CPUSeconds  float64  `json:"cpu_seconds,omitempty"`
+	NamespaceJoinErrors map[string]uint64 `json:"namespace_join_errors,omitempty"`
+	Active              int               `json:"active"`
+	Sockets             []Socket          `json:"sockets,omitempty"`
+	Rejected            uint64            `json:"negotiation_failures"`
+	TLSFailures         uint64            `json:"tls_failures"`
+	Errors              uint64            `json:"connection_errors"`
+	Reconnects          uint64            `json:"reconnects"`
+	Unknown             int               `json:"unverified"`
+	CPUSeconds          float64           `json:"cpu_seconds,omitempty"`
 }
 
 var (
@@ -41,7 +44,7 @@ func ControlEstablished() { controls.Add(1) }
 func DialFailed()         { connectionErrors.Add(1) }
 
 func Snapshot() *Stats {
-	s := &Stats{Rejected: rejected.Load(), TLSFailures: handshakeFailures.Load(), Errors: connectionErrors.Load(), CPUSeconds: cpuSeconds()}
+	s := &Stats{NamespaceJoinErrors: joinErrors(), Rejected: rejected.Load(), TLSFailures: handshakeFailures.Load(), Errors: connectionErrors.Load(), CPUSeconds: cpuSeconds()}
 	if n := controls.Load(); n > 0 {
 		s.Reconnects = n - 1
 	}
@@ -55,6 +58,7 @@ func Snapshot() *Stats {
 		socket := Socket{Local: c.LocalAddr().String(), Remote: c.RemoteAddr().String(), Subflows: paths}
 		if session := c.session.Load(); session != nil {
 			socket.Streams = session.NumStreams()
+			socket.ReceiveUsed, socket.ReceiveLimit = session.ReceiveBufferUsage()
 			socket.Backpressured = session.ReceiveBackpressured()
 		}
 		s.Sockets = append(s.Sockets, socket)

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -125,4 +128,34 @@ func cpuSeconds() float64 {
 		return 0
 	}
 	return float64(usage.Utime.Nano()+usage.Stime.Nano()) / 1e9
+}
+
+// Linux exposes failed MP_JOIN handshakes at network namespace scope.
+// Keep the original counter names so operators can correlate with nstat.
+func joinErrors() map[string]uint64 {
+	data, err := os.ReadFile("/proc/net/netstat")
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "MPTcpExt:") || i+1 >= len(lines) {
+			continue
+		}
+		names, values := strings.Fields(line), strings.Fields(lines[i+1])
+		if len(names) != len(values) || values[0] != "MPTcpExt:" {
+			return nil
+		}
+		counters := make(map[string]uint64)
+		for j, name := range names {
+			switch name {
+			case "MPJoinNoTokenFound", "MPJoinSynAckHMacFailure", "MPJoinAckHMacFailure", "MPJoinRejected":
+				if n, err := strconv.ParseUint(values[j], 10, 64); err == nil {
+					counters[name] = n
+				}
+			}
+		}
+		return counters
+	}
+	return nil
 }

@@ -20,7 +20,7 @@ jobs:
           go-version-file: go.mod
       - name: Strict socket, TLS, concurrent forwarding and shutdown
         run: |
-          BP_REQUIRE_MPTCP=1 go test -race ./internal/mptcpmux ./internal/e2e -run 'Test(MPTCPMux|OnlyEstablished|StrictTransport|HandshakeRequiresVerified|SilentPeerReleases)' -count=1 -v -timeout 2m
+          BP_REQUIRE_MPTCP=1 go test -race ./cmd ./internal/mptcpmux ./internal/e2e -run 'Test(MPTCPMux|OnlyEstablished|StrictTransport|HandshakeRequiresVerified|SilentPeerReleases)' -count=1 -v -timeout 2m
       - name: Keep the same TLS session and stream after primary path loss
         if: success() || failure()
         run: |
@@ -33,6 +33,9 @@ jobs:
           for n in 128 25000 50000; do
             BP_MUX_STREAMS="$n" BP_MUX_DURATION=10s GOMAXPROCS=4 "$RUNNER_TEMP/strict.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 4m
           done
+          export BP_MUX_STREAMS=128 BP_MUX_DURATION=5s GOMAXPROCS=4
+          BP_MUX_SIZE=65536 "$RUNNER_TEMP/strict.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 2m
+          BP_MUX_CHURN=1 "$RUNNER_TEMP/strict.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 2m
   networking:
     runs-on: ubuntu-latest
     timeout-minutes: 25

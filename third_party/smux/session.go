@@ -392,6 +392,13 @@ func (s *Session) WireClosed() <-chan struct{} {
 	return s.wireClosed
 }
 
+// ReceiveBufferUsage samples bytes charged against this session's shared
+// receive credit. One frame can cross the limit before the reader pauses.
+func (s *Session) ReceiveBufferUsage() (used, limit int) {
+	limit = s.config.MaxReceiveBuffer
+	return limit - int(atomic.LoadInt32(&s.bucket)), limit
+}
+
 // ReceiveBackpressured reports whether the receive loop is waiting for
 // space in the shared receive buffer.
 func (s *Session) ReceiveBackpressured() bool {

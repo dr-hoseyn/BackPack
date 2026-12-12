@@ -1,12 +1,15 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
-	"github.com/backpack/backpack/internal/mptcpmux"
 	"os"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/backpack/backpack/internal/mptcpmux"
+	"github.com/backpack/backpack/internal/server"
 )
 
 func TestMPTCPMuxConcurrentForwardingAndShutdown(t *testing.T) {
@@ -19,7 +22,25 @@ func TestMPTCPMuxConcurrentForwardingAndShutdown(t *testing.T) {
 	cli := baseClientConfig("mptcpmux", fmt.Sprintf("127.0.0.1:%d", port), srv.Token, nil)
 	srv.TLSCertFile, srv.TLSKeyFile = testCert(t)
 	cli.WSSCAFile = srv.TLSCertFile
-	tun := runPair(t, srv, cli, entry, port)
+	ctx, cancel := context.WithCancel(t.Context())
+	startServer := func() func() {
+		gen, stop := context.WithCancel(ctx)
+		node := server.NewServer(srv, gen)
+		done := make(chan struct{})
+		go func() { defer close(done); node.Start() }()
+		return func() {
+			stop()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("server shutdown timed out")
+			}
+		}
+	}
+	stop := startServer()
+	defer func() { stop() }()
+	tun := startClientAgainst(t, ctx, cli, entry, port)
+	defer cancel()
 	if err := tun.waitReady(20 * time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +57,15 @@ func TestMPTCPMuxConcurrentForwardingAndShutdown(t *testing.T) {
 	if s := mptcpmux.Snapshot(); s.Active < 4 {
 		t.Fatalf("missing verified control and pool sockets: %+v", s)
 	}
+	stop()
+	waitPortFree(t, port, 10*time.Second)
+	waitPortFree(t, entry, 10*time.Second)
+	stop = startServer()
+	if err := tun.waitReady(45 * time.Second); err != nil {
+		t.Fatalf("no recovery after server replacement: %v", err)
+	}
+	cancel()
+	stop()
 	tun.Stop()
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
 		if s := mptcpmux.Snapshot(); s.Active+s.Unknown == 0 {
