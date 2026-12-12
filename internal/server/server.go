@@ -314,6 +314,8 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 				return nil
 			}
 			tcpMuxConfig.Secure = secure
+			tcpMuxConfig.HalfClose = time.Duration(s.config.HalfCloseTimeout) * time.Second
+			tcpMuxConfig.MaxSessions = s.config.WSSMuxMaxSessions
 			tcpMuxConfig.MPTCP = true
 			tcpMuxConfig.MuxVersion = 2
 		}

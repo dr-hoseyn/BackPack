@@ -22,6 +22,7 @@ import (
 // builds a fresh set for the next run, so carrying them here keeps a goroutine
 // that outlives its run from reaching into the run that replaced it.
 type tcpMuxGen struct {
+	admissionSlots   chan struct{}
 	ctx              context.Context
 	tunnelChannel    chan pooledMuxSession
 	handshakeChannel chan controlCandidate
@@ -56,6 +57,8 @@ type TcpMuxTransport struct {
 }
 
 type TcpMuxConfig struct {
+	HalfClose        time.Duration
+	MaxSessions      int
 	Secure           mptcpmux.Transport
 	TCPFWD           bool
 	MPTCP            bool
@@ -236,11 +239,22 @@ func (s *TcpMuxTransport) Restart() {
 
 // newGen builds one generation's channels and usage monitor.
 func (s *TcpMuxTransport) newGen(ctx context.Context) *tcpMuxGen {
+	var slots chan struct{}
 	localQueue := newMuxLocalQueue(s.config.ChannelSize)
+	if s.config.Secure != nil {
+		localQueue = newBalancedMuxLocalQueue(s.config.ChannelSize)
+		localQueue.retrySlowOpen = true
+		localQueue.nextRank = make(chan struct{}, 1)
+		go localQueue.rankReadyCarriers(ctx)
+		if s.config.MaxSessions > 0 {
+			slots = make(chan struct{}, s.config.MaxSessions)
+		}
+	}
 	if s.config.TCPFWD {
 		localQueue.waiters = make(map[*muxQueueWaiter]struct{})
 	}
 	return &tcpMuxGen{
+		admissionSlots:   slots,
 		ctx:              ctx,
 		tunnelChannel:    make(chan pooledMuxSession, s.config.ChannelSize),
 		handshakeChannel: make(chan controlCandidate, 1),
@@ -455,15 +469,39 @@ func (s *TcpMuxTransport) deliverTunnelConn(g *tcpMuxGen, conn net.Conn, nonce s
 			dataConn = setup.DataConn()
 			pressure = network.TCPMuxPressure(setup.Conn)
 		}
-		session, err := network.NewWatchedMuxSession(dataConn, s.smuxCfg(), smux.Client)
+		var release func()
+		var released chan struct{}
+		if slots := g.admissionSlots; slots != nil {
+			select {
+			case slots <- struct{}{}:
+				released = make(chan struct{})
+				release = func() { <-slots; close(released) }
+			default:
+				return false
+			}
+		}
+		var progress *network.MuxWriteProgress
+		if s.config.HalfClose > 0 {
+			progress = new(network.MuxWriteProgress)
+		}
+		session, err := network.NewWatchedStreamSession(dataConn, s.smuxCfg(), smux.Client, release, progress)
 		if err != nil {
+			if release != nil {
+				release()
+			}
 			s.logger.Errorf("failed to create MUX session: %v", err)
 			return false
 		}
 		if s.config.Secure != nil {
 			mptcpmux.TrackSession(dataConn, session)
+			pressure = func() int {
+				if session.ReceiveBackpressured() {
+					return 3
+				}
+				return 0
+			}
 		}
-		entry := pooledMuxSession{Session: session, owner: ctx, pressure: pressure}
+		entry := pooledMuxSession{Session: session, owner: ctx, pressure: pressure, muxProgress: progress, admissionReleased: released}
 		if len(floor) > 0 {
 			entry.idleFloor = floor[0]
 		}
@@ -489,6 +527,9 @@ func (s *TcpMuxTransport) handleLoop(g *tcpMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
+			loop.repairPendingOnLoss = s.config.Secure != nil
+			loop.muxProgress = session.muxProgress
+			loop.admissionReleased = session.admissionReleased
 			if session.idleFloor > 0 {
 				loop.idleTimeout = 60 * time.Second
 				loop.idleRetire = func() bool {
@@ -509,7 +550,7 @@ func (s *TcpMuxTransport) handleLoop(g *tcpMuxGen) {
 // Its context is the seated client's, so the session ends with the client that
 // opened it rather than with the generation — which now outlives its clients.
 func (s *TcpMuxTransport) session(g *tcpMuxGen, owner context.Context) muxSession {
-	return muxSession{
+	loop := muxSession{
 		ctx:           owner,
 		local:         g.localChannel,
 		usage:         g.usageMonitor,
@@ -525,15 +566,28 @@ func (s *TcpMuxTransport) session(g *tcpMuxGen, owner context.Context) muxSessio
 			s.countGeneration(g.ctx, counter, delta)
 		},
 	}
+	if s.config.Secure != nil {
+		loop.relayFrame = s.muxV2.MaxFrameSize
+		loop.muxVersion = s.muxV2.Version
+		loop.halfClose = s.config.HalfClose
+		loop.udpWriteTimeout = udpIdleTimeout
+	}
+	return loop
 }
 
 // forwarder is this transport's forwarded ports for one generation.
 func (s *TcpMuxTransport) forwarder(g *tcpMuxGen) portForwarder {
-	return portForwarder{
+	f := portForwarder{
 		expireQueued: s.session(g, g.ctx).dropLocal,
 		ctx:          g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP,
 		muxQueue: g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
 		tune:   nodelayTune(s.config.Nodelay, s.logger),
 		queued: muxRequestForGeneration(g.ctx, &s.counterMutex, &s.streamCounter, &s.sessionCounter, s.config.MuxCon, g.reqNewConnChan, s.logger),
 	}
+	if s.config.Secure != nil {
+		f.tcpKeepAlive = s.config.KeepAlive
+		f.batchUDPReads = s.config.BandwidthMbps <= 0
+		f.udpQueueBytes = wssMuxUDPQueueBytes
+	}
+	return f
 }

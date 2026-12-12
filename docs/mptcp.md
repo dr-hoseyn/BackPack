@@ -264,6 +264,27 @@ zero streams even though every worker completed an echo.
 
 
 
+### Relay scheduling and limits
+
+Strict sessions share the WSSMux balanced queue, slow-open retry, pending request
+repair, frame-sized relay buffers with a per-session budget, and bounded UDP
+queues. The client limits concurrent setup to 16 dials and uses the adaptive
+pool policy. The server checks smux receive pressure. WebSocket framing and
+TCP-specific socket tuning stay on their original transports.
+
+The existing client `wsmux_max_sessions` bounds pending and live data sessions.
+Server `wssmux_max_sessions` bounds admitted data sessions after authentication.
+Set both at least as high as `connection_pool` and leave room for growth.
+Zero keeps the default behavior. Optional `half_close_timeout` on either side
+limits idle time in seconds after a half-close. Data progress is tracked per
+stream even in batched TLS writes.
+
+Run `BP_MUX_QUALITY=1 BP_MUX_MODE=mptcpmux go test ./internal/e2e -run '^TestMuxRelayQuality$' -count=1 -v`
+on Linux with MPTCP enabled. Repeat with `wssmux`. This loopback test measures
+verified echo payload once per round trip across eight bulk flows plus latency
+on new 64-byte requests. The namespace experiments measure carrier performance
+on two virtual paths separately.
+
 ### Readiness
 
 The [initial Linux test](https://github.com/dr-hoseyn/BackPack/actions/runs/49030813364/job/150814083654)

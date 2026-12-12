@@ -12,6 +12,13 @@ import (
 	"github.com/backpack/backpack/internal/server"
 )
 
+func TestMPTCPMuxHalfClose(t *testing.T) {
+	if os.Getenv("BP_REQUIRE_MPTCP") != "1" {
+		t.Skip("requires Linux MPTCP enabled")
+	}
+	testMuxHalfCloseTimeout(t, "mptcpmux")
+}
+
 func TestMPTCPMuxConcurrentForwardingAndShutdown(t *testing.T) {
 	if os.Getenv("BP_REQUIRE_MPTCP") != "1" {
 		t.Skip("requires Linux MPTCP enabled")

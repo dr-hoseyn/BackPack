@@ -11,6 +11,7 @@ import (
 	"github.com/backpack/backpack/internal/metrics"
 	"github.com/backpack/backpack/internal/mptcpmux"
 	"github.com/backpack/backpack/internal/utils"
+	"github.com/backpack/backpack/internal/utils/handlers"
 	"github.com/backpack/backpack/internal/utils/network"
 
 	"github.com/sirupsen/logrus"
@@ -38,13 +39,16 @@ type TcpMuxTransport struct {
 	// connection is far more often a dead path than an old server.
 	legacyServer legacyProbe
 	sessions     muxPoolSessions
+	poolReady    chan struct{}
 	poolLost     chan struct{}
 }
 
 type TcpMuxConfig struct {
-	Secure     mptcpmux.Transport
-	TCPFWD     bool
-	RemoteAddr string
+	HalfClose   time.Duration
+	MaxSessions int
+	Secure      mptcpmux.Transport
+	TCPFWD      bool
+	RemoteAddr  string
 	// Endpoints rotates through the server addresses (primary + fallbacks)
 	// so a filtered IP or blocked port does not stop the tunnel.
 	Endpoints        *network.Endpoints
@@ -85,6 +89,8 @@ func NewMuxClient(parentCtx context.Context, config *TcpMuxConfig, logger *logru
 		poolLost: make(chan struct{}, 1),
 	}
 	if config.Secure != nil {
+		client.poolReady = make(chan struct{}, 1)
+		client.poolDialReleased = make(chan struct{}, 1)
 		client.muxV2 = network.SecureMuxConfig(muxSettings)
 	}
 	if config.TCPFWD {
@@ -110,6 +116,7 @@ func (c *TcpMuxTransport) Restart() {
 		c.legacyServer.reset()
 		c.muxVersion.Store(0)
 		drain(c.poolLost)
+		drain(c.poolReady)
 	}, c.Start)
 }
 
@@ -282,7 +289,7 @@ func (c *TcpMuxTransport) poolMaintainer() {
 	if c.config.TCPFWD {
 		sessions = &c.sessions
 	}
-	poolSizer{
+	p := poolSizer{
 		mux:         true,
 		ctx:         c.state.Ctx(),
 		log:         c.logger,
@@ -297,10 +304,22 @@ func (c *TcpMuxTransport) poolMaintainer() {
 		maxSize:     c.poolLimit(),
 		sessions:    sessions,
 		sessionLost: c.poolLost,
-	}.maintain()
+	}
+	if c.config.Secure != nil {
+		p.sessions = &c.sessions
+		p.adaptiveWS = true
+		p.sessionReady = c.poolReady
+		p.maxPending = securePendingLimit
+		p.startReservedDial = c.startSecureDial
+		p.dialSlotReleased = c.poolDialReleased
+	}
+	p.maintain()
 }
 
 func (c *TcpMuxTransport) poolLimit() int {
+	if c.config.Secure != nil && c.config.MaxSessions > 0 {
+		return max(c.config.ConnPoolSize, c.config.MaxSessions)
+	}
 	if c.config.TCPFWD {
 		return config.TCPFWDMaxPool
 	}
@@ -317,11 +336,33 @@ func (c *TcpMuxTransport) control() controlLoop {
 	return loop
 }
 
+const securePendingLimit = 16
+
+func (c *TcpMuxTransport) startSecureDial(target int) bool {
+	ready, ok := c.beginPoolDial(min(target, c.poolLimit()), securePendingLimit)
+	if !ok {
+		return false
+	}
+	if !c.state.tryGo(func() { c.dialReserved(ready) }) {
+		ready()
+		return false
+	}
+	return true
+}
+
 func (c *TcpMuxTransport) tunnelDialer() {
-	ready, ok := c.beginPoolDial(c.poolLimit())
+	pending := 0
+	if c.config.Secure != nil {
+		pending = securePendingLimit
+	}
+	ready, ok := c.beginPoolDial(c.poolLimit(), pending)
 	if !ok {
 		return
 	}
+	c.dialReserved(ready)
+}
+
+func (c *TcpMuxTransport) dialReserved(ready func()) {
 	defer ready()
 
 	c.logger.Debugf("initiating new tunnel connection to address %s", c.config.RemoteAddr)
@@ -393,7 +434,11 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn, retirement bool) {
 	}()
 
 	// SMUX server
-	session, err := network.NewWatchedMuxSession(tunnelConn, c.smuxCfg(), smux.Server)
+	var progress *network.MuxWriteProgress
+	if c.config.HalfClose > 0 {
+		progress = new(network.MuxWriteProgress)
+	}
+	session, err := network.NewWatchedStreamSession(tunnelConn, c.smuxCfg(), smux.Server, nil, progress)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
 		return
@@ -401,6 +446,25 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn, retirement bool) {
 
 	if c.config.Secure != nil {
 		mptcpmux.TrackSession(tunnelConn, session)
+		established = true
+		defer c.sessions.add(session, false, false, nil)()
+		select {
+		case c.poolReady <- struct{}{}:
+		default:
+		}
+		backend := c.backend()
+		backend.relayFrame = c.muxV2.MaxFrameSize
+		backend.relayBudget = handlers.NewMuxRelayBufferBudget(c.muxV2.Version)
+		backend.muxProgress = progress
+		backend.halfClose = c.config.HalfClose
+		backend.carrierDone = session.CloseChan()
+		backend.muxOwnerDone = ctx.Done()
+		c.serveSessionWithClose(session, tunnelConn.RemoteAddr(), backend, session.CloseAsync)
+		select {
+		case <-session.WireClosed():
+		case <-ctx.Done():
+		}
+		return
 	}
 	established = true
 	if c.config.TCPFWD {

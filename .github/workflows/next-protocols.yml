@@ -10,6 +10,28 @@ concurrency:
   group: next-protocols-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  mux-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Compare relay performance under mixed load
+        run: |
+          baseline=aed784a97eb2ba08e8a8ed0fd916ffadcdbe1410
+          git fetch --depth=1 origin "$baseline"
+          mkdir "$RUNNER_TEMP/prev"
+          git archive "$baseline" | tar -x -C "$RUNNER_TEMP/prev"
+          cp internal/e2e/mux_quality_linux_test.go "$RUNNER_TEMP/prev/internal/e2e/"
+          go test -c -o "$RUNNER_TEMP/updated" ./internal/e2e
+          (cd "$RUNNER_TEMP/prev" && go test -c -o "$RUNNER_TEMP/base" ./internal/e2e)
+          export BP_MUX_QUALITY=1 GOMAXPROCS=4
+          for spec in base:mptcpmux updated:mptcpmux updated:wssmux updated:wssmux updated:mptcpmux base:mptcpmux; do
+            echo "CASE $spec"
+            BP_MUX_MODE="${spec#*:}" "$RUNNER_TEMP/${spec%:*}" -test.run '^TestMuxRelayQuality$' -test.v -test.timeout 1m
+          done
   mptcpmux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
