@@ -107,6 +107,14 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	configureAsymmetricPath(t, tunnelPort, victims, "stress", "42")
 
 	var bulk sync.WaitGroup
+	defer func() {
+		stopBulk()
+		// Close before joining even if a worker never finished its handshake.
+		for _, conn := range users {
+			conn.Close()
+		}
+		bulk.Wait()
+	}()
 	var bulkPorts [len(traffic)]int
 	var bulkResults [len(traffic)]error
 	for i := range traffic {
@@ -276,30 +284,23 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			// streams remain open. The next phase restores the selected loss.
 			setStressSoakPath(t, phase, loss)
 		}
-		done := make(chan struct{})
-		var churn sync.WaitGroup
 		results := make([][]wanProbe, concurrency)
 		counts := make([]int, concurrency)
-		for worker := range results {
-			churn.Go(func() {
-				for time.Now().Before(phaseEnd) {
-					request := fmt.Appendf(nil, "stress-%d-%d-%d", phase, worker, counts[worker])
-					p := runWANProbe(tun.Entry, request)
-					counts[worker]++
-					if p.err != nil {
-						results[worker] = append(results[worker], p)
-					} else {
-						churnLatencies.observe(p.ended.Sub(p.at))
-					}
-					pace := 20 * time.Millisecond
-					if extended && time.Since(start)%(2*time.Minute) >= 15*time.Second {
-						pace = 125 * time.Millisecond
-					}
-					time.Sleep(pace)
-				}
-			})
-		}
-		go func() { churn.Wait(); close(done) }()
+		done, stopChurn := startStressChurn(t.Context(), concurrency, phaseEnd, func(ctx context.Context, worker int) time.Duration {
+			request := fmt.Appendf(nil, "stress-%d-%d-%d", phase, worker, counts[worker])
+			p := runWANProbeContext(ctx, tun.Entry, request)
+			counts[worker]++
+			if p.err != nil {
+				results[worker] = append(results[worker], p)
+			} else {
+				churnLatencies.observe(p.ended.Sub(p.at))
+			}
+			if extended && time.Since(start)%(2*time.Minute) >= 15*time.Second {
+				return 125 * time.Millisecond
+			}
+			return 20 * time.Millisecond
+		})
+		defer stopChurn() // t.Fatal while cutting or recovering a carrier
 		cut := phase == carrierCutPhase || (soakUsers > 0 && phase > 0)
 		if cut {
 			// Remove an idle long-lived carrier during churn. Bulk stays on
@@ -346,6 +347,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 			}
 		}
 		tick.Stop()
+		stopChurn()
 		phaseCount, phaseFailures := 0, 0
 		for i, result := range results {
 			failures = append(failures, result...)
@@ -461,6 +463,26 @@ type stressTraffic struct {
 	backendResult chan error
 }
 
+func startStressChurn(parent context.Context, n int, end time.Time, probe func(context.Context, int) time.Duration) (<-chan struct{}, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	var workers sync.WaitGroup
+	for i := range n {
+		workers.Go(func() {
+			for ctx.Err() == nil && time.Now().Before(end) {
+				pace := probe(ctx, i)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(pace):
+				}
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() { workers.Wait(); close(done) }()
+	return done, func() { cancel(); <-done }
+}
+
 func joinStressBulk(t *testing.T, traffic []stressTraffic, ports []int, results []error) {
 	t.Helper()
 	done, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -484,16 +506,22 @@ var stressClock = time.Now()
 
 const stressProgressLimit = 5 * time.Second
 
+func (d *stressDirection) gap(now time.Duration) time.Duration {
+	return max(time.Duration(d.maxGap.Load()), now-time.Duration(d.last.Load()))
+}
+
 func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel, entry int, backend string, soak bool, stop <-chan struct{}) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	var captured bool
 	var failed [8][2]bool
+	var peaks [8][2]time.Duration
 	check := func() {
 		now := time.Since(stressClock)
 		for i := range traffic {
 			for j, direction := range []*stressDirection{&traffic[i].up, &traffic[i].down} {
-				gap := max(time.Duration(direction.maxGap.Load()), now-time.Duration(direction.last.Load()))
+				gap := direction.gap(now)
+				peaks[i][j] = max(peaks[i][j], gap)
 				if gap >= 2*time.Second && !captured {
 					captured = true
 					t.Logf("STRESS_STALL worker=%d carrier=%d direction=%d gap=%s", i, ports[i], j, gap)
@@ -508,7 +536,9 @@ func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel,
 						filter = fmt.Sprintf("( sport = :%d or dport = :%d or sport = :%s or dport = :%s or sport = :%d or dport = :%d )",
 							ports[i], ports[i], backendPort, backendPort, entry, entry)
 					}
-					output, err := exec.Command("ss", "-tinm", filter).CombinedOutput()
+					ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+					output, err := exec.CommandContext(ctx, "ss", "-tinm", filter).CombinedOutput()
+					cancel()
 					fmt.Fprintf(os.Stderr, "STRESS_SOCKET tunnel=%d carrier=%d error=%v\n%s\n", tunnel, ports[i], err, output)
 					if !soak {
 						_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
@@ -530,7 +560,7 @@ func watchStressBulk(t *testing.T, traffic []stressTraffic, ports []int, tunnel,
 			for i := range traffic {
 				t.Logf("STRESS_BULK worker=%d carrier=%d up_bytes=%d down_bytes=%d up_max_gap_ms=%d down_max_gap_ms=%d",
 					i, ports[i], traffic[i].up.verified.Load(), traffic[i].down.verified.Load(),
-					time.Duration(traffic[i].up.maxGap.Load()).Milliseconds(), time.Duration(traffic[i].down.maxGap.Load()).Milliseconds())
+					peaks[i][0].Milliseconds(), peaks[i][1].Milliseconds())
 			}
 			return
 		}
@@ -543,18 +573,29 @@ func startStressBackend(t *testing.T, stop <-chan struct{}, traffic *[8]stressTr
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	var clients sync.WaitGroup
+	var live sync.Map
+	accepted := make(chan struct{})
+	t.Cleanup(func() {
+		ln.Close()
+		<-accepted
+		live.Range(func(c, _ any) bool { c.(net.Conn).Close(); return true })
+		clients.Wait()
+	})
 	go func() {
+		defer close(accepted)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
+			live.Store(conn, struct{}{})
+			clients.Go(func() {
+				defer live.Delete(conn)
 				defer conn.Close()
 				// Closing on error wakes the public end and reports the failure there.
 				_ = serveStressConnection(conn, stop, traffic)
-			}()
+			})
 		}
 	}()
 	return ln.Addr().String()
@@ -815,4 +856,54 @@ func readStressTrace(t *testing.T, path string, start time.Time, initial map[int
 	}
 	t.Logf("STRESS_TIMEOUTS reasons=%v carriers=%v", byReason, byCarrier)
 	return samples, len(seen), timeoutCount
+}
+
+func TestWSSMuxStressCancelJoinsBlockedAndSleepingWorkers(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	entered := make(chan struct{}, 2)
+	var calls atomic.Int32
+	done, stop := startStressChurn(t.Context(), 2, time.Now().Add(time.Hour), func(ctx context.Context, i int) time.Duration {
+		calls.Add(1)
+		entered <- struct{}{}
+		if i == 0 {
+			runWANProbeContext(ctx, ln.Addr().String(), []byte("x"))
+		}
+		return time.Hour
+	})
+	defer stop()
+	<-entered
+	<-entered
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(time.Second))
+	var b [1]byte
+	if _, err := io.ReadFull(c, b[:]); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	stop()
+	select {
+	case <-done:
+	default:
+		t.Fatal("workers still running")
+	}
+	if _, err := c.Read(b[:]); err != io.EOF || calls.Load() != 2 || time.Since(start) >= time.Second {
+		t.Fatalf("cleanup: %v, calls=%d", err, calls.Load())
+	}
+}
+
+func TestWSSMuxStressReportsTerminalStall(t *testing.T) {
+	var d stressDirection
+	d.last.Store(int64(time.Second))
+	d.maxGap.Store(int64(700 * time.Millisecond))
+	if got := d.gap(9 * time.Second); got != 8*time.Second {
+		t.Fatalf("gap=%v", got)
+	}
 }

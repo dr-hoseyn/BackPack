@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,16 +65,30 @@ type wanProbe struct {
 	err       error
 }
 
-func runWANProbe(entry string, request []byte) (p wanProbe) {
+func runWANProbe(entry string, request []byte) wanProbe {
+	return runWANProbeContext(context.Background(), entry, request)
+}
+
+func runWANProbeContext(ctx context.Context, entry string, request []byte) (p wanProbe) {
 	p.at = time.Now()
 	defer func() { p.ended = time.Now() }()
 	p.phase = "dial"
-	conn, err := net.DialTimeout("tcp", entry, 2*time.Second)
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", entry)
 	if err != nil {
 		p.err = err
 		return
 	}
 	defer conn.Close()
+	if ctx.Done() != nil {
+		closed := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { conn.Close(); close(closed) })
+		defer func() {
+			if !stop() {
+				<-closed
+			}
+		}()
+	}
 	p.port = conn.LocalAddr().(*net.TCPAddr).Port
 	p.phase = "write"
 	if p.err = conn.SetDeadline(p.at.Add(2 * time.Second)); p.err != nil {
