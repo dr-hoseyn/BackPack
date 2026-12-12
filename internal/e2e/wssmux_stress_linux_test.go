@@ -57,8 +57,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	for i := range traffic {
 		traffic[i].backendResult = make(chan error, 1)
 	}
-	backend := startStressBackend(t, stop, &traffic)
+	// Cleanup runs in reverse order. Even on fatal exits the backend must
+	// finish logging and join every handler before stderr is restored.
 	tunnelPort, entryPort := freePort(t), freePort(t)
+	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
+	backend := startStressBackend(t, stop, &traffic)
 	const token = "wssmux-duplex-stress-fixture"
 	server := baseServerConfig("wssmux", tunnelPort, entryPort, backend, token)
 	client := baseClientConfig("wssmux", fmt.Sprintf("127.0.0.1:%d", tunnelPort), token, nil)
@@ -72,7 +75,6 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	if soakUsers > 0 {
 		server.MuxCon = max(server.MuxCon, (2*soakUsers+poolSize-1)/poolSize)
 	}
-	trace := prepareWANTrace(t, entryPort, os.Getenv("BP_WSSMUX_STRESS_TRACE"))
 	legacyLink := os.Getenv("BP_WSSMUX_STRESS_LATE_MTU") == "1"
 	if !legacyLink {
 		configureAsymmetricLink(t)
@@ -1138,4 +1140,31 @@ func TestWSSMuxStressSequenceAcrossReconnect(t *testing.T) {
 		}
 	}
 	echo(stressSegmentSize)
+}
+
+func TestWSSMuxStressBackendCleanup(t *testing.T) {
+	var peer net.Conn
+	t.Run("blocked backend", func(t *testing.T) {
+		var traffic [8]stressTraffic
+		addr := startStressBackend(t, make(chan struct{}), &traffic)
+		var err error
+		peer, err = net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wssmuxEchoWithin(peer, []byte(wanWarmupPayload), time.Second); err != nil {
+			t.Fatal(err)
+		}
+		// Return with the peer open and backend waiting for a command.
+	})
+	if peer == nil {
+		return
+	}
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !stressDisconnect(err) {
+		t.Fatalf("handler survived cleanup: %v", err)
+	}
 }
