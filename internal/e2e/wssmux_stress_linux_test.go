@@ -298,11 +298,20 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		if phase == 0 && profile == "blackout" {
 			restore = stressBlackout(t, tunnelPort, ports[4:12])
 		}
+		var handoff stressHandoff
 		results := make([][]wanProbe, concurrency)
 		counts := make([]int, concurrency)
 		done, stopChurn := startStressChurn(t.Context(), concurrency, phaseEnd, func(ctx context.Context, worker int) time.Duration {
 			request := fmt.Appendf(nil, "stress-%d-%d-%d", phase, worker, counts[worker])
-			p := runWANProbeContext(ctx, tun.Entry, request)
+			var p wanProbe
+			if handoff.active.Load() {
+				// Keep the unique probe payload. A length prefix permits the
+				// backend to distinguish the next record on this same socket.
+				request = append([]byte{0xfd, byte(len(request))}, request...)
+				p = runWANProbeWithHandoff(ctx, tun.Entry, request, handoff.retain)
+			} else {
+				p = runWANProbeContext(ctx, tun.Entry, request)
+			}
 			counts[worker]++
 			if p.err != nil {
 				results[worker] = append(results[worker], p)
@@ -368,7 +377,7 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 					t.Errorf("unexpected result on cut carrier %d: %v", port, err)
 				}
 			}
-			quiet.recover(t, tun.Entry, trace, targets, cutAt, offset, recoveryIDs, known, slot)
+			quiet.recover(t, tun.Entry, trace, targets, cutAt, offset, recoveryIDs, known, slot, &handoff, done)
 		}
 		tick := time.NewTicker(5 * time.Second)
 	phaseLoop:
@@ -680,6 +689,23 @@ func serveStressConnection(conn net.Conn, stop <-chan struct{}, traffic *[8]stre
 			return fmt.Errorf("invalid warmup payload")
 		}
 		if _, err := conn.Write(warmup); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(conn, command[:]); err != nil {
+			return err
+		}
+	}
+	if command[0] == 0xfd {
+		var size [1]byte
+		if _, err := io.ReadFull(conn, size[:]); err != nil {
+			return err
+		}
+		request := make([]byte, 2+int(size[0]))
+		request[0], request[1] = 0xfd, size[0]
+		if _, err := io.ReadFull(conn, request[2:]); err != nil {
+			return err
+		}
+		if _, err := conn.Write(request); err != nil {
 			return err
 		}
 		if _, err := io.ReadFull(conn, command[:]); err != nil {

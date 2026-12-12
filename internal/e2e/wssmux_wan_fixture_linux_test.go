@@ -80,7 +80,11 @@ func runWANProbe(entry string, request []byte) wanProbe {
 	return runWANProbeContext(context.Background(), entry, request)
 }
 
-func runWANProbeContext(ctx context.Context, entry string, request []byte) (p wanProbe) {
+func runWANProbeContext(ctx context.Context, entry string, request []byte) wanProbe {
+	return runWANProbeWithHandoff(ctx, entry, request, nil)
+}
+
+func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, retain func(net.Conn, time.Time) bool) (p wanProbe) {
 	p.at = time.Now()
 	defer func() { p.ended = time.Now() }()
 	p.phase = "dial"
@@ -90,7 +94,12 @@ func runWANProbeContext(ctx context.Context, entry string, request []byte) (p wa
 		p.err = err
 		return
 	}
-	defer conn.Close()
+	var retained bool
+	defer func() {
+		if !retained {
+			conn.Close()
+		}
+	}()
 	if ctx.Done() != nil {
 		closed := make(chan struct{})
 		stop := context.AfterFunc(ctx, func() { conn.Close(); close(closed) })
@@ -121,6 +130,9 @@ func runWANProbeContext(ctx context.Context, entry string, request []byte) (p wa
 	}
 	if p.err == nil && !bytes.Equal(reply, request) {
 		p.err = errWANProbeMismatch
+	}
+	if p.err == nil && retain != nil {
+		retained = retain(conn, p.at)
 	}
 	return
 }

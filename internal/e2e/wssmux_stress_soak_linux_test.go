@@ -47,13 +47,7 @@ func openStressSoakUsers(t *testing.T, entry, trace string, n int) stressSoakPoo
 		return nil
 	}
 	pool := make(stressSoakPool, n)
-	t.Cleanup(func() {
-		for _, user := range pool {
-			if user.conn != nil {
-				user.conn.Close()
-			}
-		}
-	})
+	t.Cleanup(pool.close)
 	forStressSoakUsers(t, len(pool), func(i int) error { return pool[i].open(entry) })
 	pool.mapCarriers(t, trace, 0, nil)
 	t.Logf("STRESS_SOAK_READY users=%d", len(pool))
@@ -104,7 +98,7 @@ func (pool stressSoakPool) mapCarriers(t *testing.T, trace string, offset int64,
 
 // A registration is only a candidate. Require an actual admission on the
 // new port and a sequenced round trip on that same live connection.
-func (pool stressSoakPool) recover(t *testing.T, entry string, trace *os.File, targets []int, cutAt time.Time, offset int64, ids map[uint64]bool, known map[int]bool, slot int) {
+func (pool stressSoakPool) recover(t *testing.T, entry string, trace *os.File, targets []int, cutAt time.Time, offset int64, ids map[uint64]bool, known map[int]bool, slot int, handoff *stressHandoff, done <-chan struct{}) {
 	t.Helper()
 	f, err := os.Open(trace.Name())
 	if err != nil {
@@ -182,23 +176,31 @@ func (pool stressSoakPool) recover(t *testing.T, entry string, trace *os.File, t
 		}
 	}
 	verify(pool)
-	// The scheduler need not select a replacement for the first fresh user.
-	// Probe in bounded batches without altering production routing.
-	for batch := 0; len(replacements) > 0 && batch < 32 && time.Since(cutAt) < 15*time.Second; batch++ {
-		func() {
-			pos := stressOffset(t, trace)
-			probes := make(stressSoakPool, 32)
-			defer func() {
-				for _, p := range probes {
-					if p.conn != nil {
-						p.conn.Close()
-					}
+	if len(replacements) > 0 {
+		// A separate stream of probes can repeatedly miss a carrier used
+		// exclusively by normal churn. Inspect successful churn itself.
+		pos := stressOffset(t, trace)
+		handoff.active.Store(true)
+		defer handoff.stop()
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for len(replacements) > 0 && time.Since(cutAt) < 15*time.Second {
+			select {
+			case <-done:
+				t.Fatalf("churn ended before replacement verification: %v", replacements)
+			case <-tick.C:
+			}
+			func() {
+				probes := handoff.take()
+				defer probes.close()
+				if len(probes) == 0 {
+					return
 				}
+				// These remain ordinary measured churn admissions.
+				probes.mapCarriers(t, trace.Name(), pos, nil)
+				verify(probes)
 			}()
-			forStressSoakUsers(t, len(probes), func(i int) error { return probes[i].open(entry) })
-			probes.mapCarriers(t, trace.Name(), pos, ids)
-			verify(probes)
-		}()
+		}
 	}
 	if len(replacements) > 0 {
 		t.Fatalf("unverified replacement carriers %v", replacements)
@@ -382,5 +384,78 @@ func stressSoakMetrics() []metrics.Sample {
 		{Name: "/gc/heap/allocs:bytes"},
 		{Name: "/gc/heap/allocs:objects"},
 		{Name: "/gc/cycles/total:gc-cycles"},
+	}
+}
+
+// The worker hands over ownership only after a fully verified echo.
+// Limit retained sockets even if the test thread is descheduled.
+type stressHandoff struct {
+	active atomic.Bool
+	mu     sync.Mutex
+	users  stressSoakPool
+}
+
+func (h *stressHandoff) retain(c net.Conn, opened time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.active.Load() || len(h.users) >= 256 {
+		return false
+	}
+	h.users = append(h.users, stressSoakUser{conn: c, opened: opened.UnixMicro()})
+	return true
+}
+func (h *stressHandoff) take() stressSoakPool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	users := h.users
+	h.users = nil
+	return users
+}
+func (h *stressHandoff) stop() {
+	h.active.Store(false)
+	h.take().close()
+}
+func (pool stressSoakPool) close() {
+	for _, user := range pool {
+		if user.conn != nil {
+			user.conn.Close()
+		}
+	}
+}
+func TestWSSMuxStressHandoff(t *testing.T) {
+	var h stressHandoff
+	h.active.Store(true)
+	var traffic [8]stressTraffic
+	stop := make(chan struct{})
+	backend := startStressBackend(t, stop, &traffic)
+	for i := range 2 {
+		if i == 1 {
+			h.stop()
+		}
+		p := runWANProbeWithHandoff(t.Context(), backend, []byte{0xfd, 1, 'x'}, h.retain)
+		if p.err != nil {
+			t.Fatal(p.err)
+		}
+		peers := h.take()
+		defer peers.close()
+		if len(peers) != 1-i {
+			t.Fatal("incorrect socket ownership")
+		}
+		if i == 0 {
+			if err := wssmuxEchoWithin(peers[0].conn, stressSegment(0, 0), time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	h.active.Store(true)
+	if !h.retain(a, time.Now()) {
+		t.Fatal("handoff rejected")
+	}
+	h.stop()
+	b.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := b.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("socket survived cleanup: %v", err)
 	}
 }
