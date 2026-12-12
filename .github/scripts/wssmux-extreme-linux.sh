@@ -24,6 +24,7 @@ run() {
     ' sh env GOMAXPROCS="${GOMAXPROCS:-4}" BP_ASYMMETRIC_NETNS=1 \
         BP_WSSMUX_STRESS_COMPARE=1 BP_WSSMUX_STRESS=1 \
         BP_WSSMUX_STRESS_SOAK_USERS="$users" BP_WSSMUX_STRESS_DURATION="$duration" \
+        BP_WSSMUX_STRESS_DIAL_RANGE="${DIAL_RANGE:-0}" \
         BP_WSSMUX_STRESS_DOUBLE_CUT="$cuts" BP_WSSMUX_STRESS_PROFILE="$profile" \
         BP_WSSMUX_STRESS_LOSS="$loss" BP_WSSMUX_STRESS_TRACE="$name.trace" \
         "$bin" -test.v -test.timeout="${TEST_TIMEOUT:-4h}" \

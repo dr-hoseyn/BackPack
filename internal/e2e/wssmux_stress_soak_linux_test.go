@@ -432,7 +432,7 @@ func TestWSSMuxStressHandoff(t *testing.T) {
 		if i == 1 {
 			h.stop()
 		}
-		p := runWANProbeWithHandoff(t.Context(), backend, []byte{0xfd, 1, 'x'}, h.retain)
+		p := runWANProbeWithHandoff(t.Context(), backend, []byte{0xfd, 1, 'x'}, nil, h.retain)
 		if p.err != nil {
 			t.Fatal(p.err)
 		}

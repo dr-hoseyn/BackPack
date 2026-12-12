@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -289,6 +290,11 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 	}
 	nextSocketSample := start.Add(30 * time.Second)
 	sampleSockets()
+	var generator *net.Dialer
+	if os.Getenv("BP_WSSMUX_STRESS_DIAL_RANGE") == "1" {
+		generator = &net.Dialer{Timeout: 2 * time.Second, Control: stressDialRange}
+		t.Log("STRESS_GENERATOR per_socket_port_range=1")
+	}
 	for phase, concurrency := range concurrencyByPhase {
 		phaseEnd := start.Add(time.Duration(phase+1) * duration / 4)
 		if soakUsers > 0 && phase > 0 {
@@ -305,15 +311,14 @@ func TestWSSMuxBidirectionalStress(t *testing.T) {
 		counts := make([]int, concurrency)
 		done, stopChurn := startStressChurn(t.Context(), concurrency, phaseEnd, func(ctx context.Context, worker int) time.Duration {
 			request := fmt.Appendf(nil, "stress-%d-%d-%d", phase, worker, counts[worker])
-			var p wanProbe
+			var retain func(net.Conn, time.Time) bool
 			if handoff.active.Load() {
 				// Keep the unique probe payload. A length prefix permits the
 				// backend to distinguish the next record on this same socket.
 				request = append([]byte{0xfd, byte(len(request))}, request...)
-				p = runWANProbeWithHandoff(ctx, tun.Entry, request, handoff.retain)
-			} else {
-				p = runWANProbeContext(ctx, tun.Entry, request)
+				retain = handoff.retain
 			}
+			p := runWANProbeWithHandoff(ctx, tun.Entry, request, generator, retain)
 			counts[worker]++
 			if p.err != nil {
 				results[worker] = append(results[worker], p)
@@ -1174,5 +1179,73 @@ func TestWSSMuxStressBackendCleanup(t *testing.T) {
 	}
 	if _, err := peer.Read(make([]byte, 1)); !stressDisconnect(err) {
 		t.Fatalf("handler survived cleanup: %v", err)
+	}
+}
+
+// Only for the loopback load generator. With one port parity crowded by
+// silent clients, a default Linux connect can spend most of its time in
+// the ephemeral-port search. Exercise the same per-socket option as the
+// WSSMux backend while keeping the namespace's port limits and exclusions.
+// Fail explicitly if a requested experiment is unsupported.
+func stressDialRange(_, _ string, raw syscall.RawConn) error {
+	var optErr error
+	if err := raw.Control(func(fd uintptr) {
+		ports := uint32(65535)<<16 | 1
+		optErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_LOCAL_PORT_RANGE, int(ports))
+	}); err != nil {
+		return err
+	}
+	return optErr
+}
+
+func TestWSSMuxStressGeneratorDialRange(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, enabled := range []bool{false, true, false} {
+		d := net.Dialer{Timeout: time.Second}
+		if enabled {
+			d.Control = stressDialRange
+		}
+		c, err := d.DialContext(t.Context(), "tcp4", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		server, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.Close()
+		raw, err := c.(*net.TCPConn).SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		var optErr error
+		if err := raw.Control(func(fd uintptr) { got, optErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_LOCAL_PORT_RANGE) }); err != nil {
+			t.Fatal(err)
+		}
+		if !enabled && errors.Is(optErr, unix.ENOPROTOOPT) {
+			// A requested experiment must surface the unsupported option.
+			d.Control = stressDialRange
+			conn, err := d.DialContext(t.Context(), "tcp4", listener.Addr().String())
+			if conn != nil {
+				conn.Close()
+			}
+			if !errors.Is(err, unix.ENOPROTOOPT) {
+				t.Fatalf("unsupported range: %v", err)
+			}
+			return
+		}
+		var want uint32
+		if enabled {
+			want = 0xffff0001
+		}
+		if optErr != nil || uint32(got) != want {
+			t.Fatalf("range enabled=%t got=%x err=%v", enabled, uint32(got), optErr)
+		}
 	}
 }

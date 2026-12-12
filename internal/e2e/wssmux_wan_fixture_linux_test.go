@@ -81,14 +81,16 @@ func runWANProbe(entry string, request []byte) wanProbe {
 }
 
 func runWANProbeContext(ctx context.Context, entry string, request []byte) wanProbe {
-	return runWANProbeWithHandoff(ctx, entry, request, nil)
+	return runWANProbeWithHandoff(ctx, entry, request, nil, nil)
 }
 
-func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, retain func(net.Conn, time.Time) bool) (p wanProbe) {
+func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, dialer *net.Dialer, retain func(net.Conn, time.Time) bool) (p wanProbe) {
 	p.at = time.Now()
 	defer func() { p.ended = time.Now() }()
 	p.phase = "dial"
-	dialer := net.Dialer{Timeout: 2 * time.Second}
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 2 * time.Second}
+	}
 	conn, err := dialer.DialContext(ctx, "tcp", entry)
 	p.dial = time.Since(p.at)
 	if err != nil {
