@@ -64,16 +64,20 @@ func (s *wssMuxBulkStream) observe(sample *wssMuxBulkSample, n int) {
 	}
 	now := time.Now()
 	// A partial sample must not persist for the lifetime of a quiet stream.
-	if sample.bytes == 0 || now.Sub(sample.started) >= wssMuxBulkIdleTime {
+	// Keep the clock across an exact burst or renewal. A zero timestamp
+	// also falls outside the window on the first observation.
+	elapsed := now.Sub(sample.started)
+	if elapsed >= wssMuxBulkIdleTime {
+		elapsed = 0
 		sample.started, sample.bytes = now, 0
 	}
 	sample.bytes += n
-	// A download can slow down enough to miss the initial burst threshold
-	// while still filling the remote TCP queue. Only renew an existing
-	// stream's hint. The carrier count alone may belong to another stream.
+	// A return-path stall can leave only the other half of a duplex
+	// transfer making progress. Renew an established relay on substantial
+	// traffic in either direction, at most once per quarter window for
+	// sub-burst samples. Never promote a neighbor sharing its carrier.
 	burst := sample.bytes >= wssMuxBulkStreamBytes
-	if !burst && (sample != &s.readSample || sample.bytes < wssMuxBulkStreamBytes/4 ||
-		now.Sub(sample.started) < wssMuxBulkIdleTime/4 || s.active.Load() == 0) {
+	if !burst && (elapsed < wssMuxBulkIdleTime/4 || sample.bytes < 16<<10 || s.active.Load() == 0) {
 		return
 	}
 	s.mu.Lock()

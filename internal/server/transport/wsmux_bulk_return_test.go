@@ -98,3 +98,63 @@ func TestWSSMuxDownloadRefreshPreservesInitialThresholdAndRelease(t *testing.T) 
 		}
 	})
 }
+
+// A constrained return path can deliver a pair of full relay chunks in
+// one idle interval without reaching the threshold for a new bulk stream.
+func TestWSSMuxSparseDownloadAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hot, quiet := wsMuxWaiter(1, nil), wsMuxWaiter(1, nil)
+		stream := wssMuxBulkStream{active: &hot.bulkStreams}
+		defer stream.release()
+		candidates := []*muxQueueWaiter{hot, quiet}
+		stream.observe(&stream.readSample, wssMuxBulkStreamBytes)
+		for i := range 10 {
+			time.Sleep(400 * time.Millisecond)
+			synctest.Wait()
+			if chooseReadyCarrier(candidates, nil).waiter != quiet {
+				t.Fatalf("admission returned to occupied carrier before chunk %d", i+1)
+			}
+			stream.observe(&stream.readSample, 16<<10)
+		}
+		// A trickle of small reads must not hold or reacquire the hint.
+		for range 4 {
+			time.Sleep(400 * time.Millisecond)
+			stream.observe(&stream.readSample, 1024)
+		}
+		synctest.Wait()
+		if hot.bulkStreams.Load() != 0 || chooseReadyCarrier(candidates, nil).waiter != hot {
+			t.Fatal("sparse download did not expire after falling idle")
+		}
+	})
+}
+
+// A delayed download may stop making progress while the same stream
+// continues uploading a full 16 KiB block every 750 ms. The two relay
+// writes per block must count together, even across a sample reset.
+func TestWSSMuxSparseDuplexAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hot, quiet := wsMuxWaiter(1, nil), wsMuxWaiter(1, nil)
+		stream := wssMuxBulkStream{active: &hot.bulkStreams}
+		defer stream.release()
+		candidates := []*muxQueueWaiter{hot, quiet}
+		stream.observe(&stream.readSample, wssMuxBulkStreamBytes)
+		for i := range 6 {
+			stream.observe(&stream.writeSample, 8<<10)
+			stream.observe(&stream.writeSample, 8<<10)
+			time.Sleep(750 * time.Millisecond)
+			synctest.Wait()
+			if chooseReadyCarrier(candidates, nil).waiter != quiet {
+				t.Fatalf("duplex relay lost its bulk classification after block %d", i+1)
+			}
+		}
+		// Small periodic writes must not retain or reactivate the hint.
+		for range 4 {
+			stream.observe(&stream.writeSample, 1024)
+			time.Sleep(400 * time.Millisecond)
+		}
+		synctest.Wait()
+		if got := hot.bulkStreams.Load(); got != 0 {
+			t.Fatalf("sparse upload kept %d active", got)
+		}
+	})
+}
