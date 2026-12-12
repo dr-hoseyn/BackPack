@@ -84,6 +84,9 @@ func NewMuxClient(parentCtx context.Context, config *TcpMuxConfig, logger *logru
 		config:   config,
 		poolLost: make(chan struct{}, 1),
 	}
+	if config.Secure != nil {
+		client.muxV2 = network.SecureMuxConfig(muxSettings)
+	}
 	if config.TCPFWD {
 		client.muxV1.KeepAliveInterval = network.TCPFWDNUM3KeepAlive
 	}

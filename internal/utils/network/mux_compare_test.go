@@ -21,7 +21,7 @@ import (
 
 // Measure the carrier and smux, excluding reverse pairing, TLS setup and
 // backend sockets. All modes run the same number of echo workers.
-func comparisonPair(t *testing.T, mode string) (*smux.Session, *smux.Session) {
+func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux.Session, *smux.Session) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -31,7 +31,8 @@ func comparisonPair(t *testing.T, mode string) (*smux.Session, *smux.Session) {
 	}
 	settings := MuxSettings{MaxFrameSize: 16384, MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}
 	if mode == "wssmux" {
-		server, client, _ := announcementPair(t, true, true)
+		l, addr := listen(t, false)
+		server, client, _ := announcementPairOn(t, true, true, l, addr)
 		cfg := WSMuxSessionConfig(2, settings, true)
 		a, err := NewWatchedWSMuxSession(WSMuxAnnouncementStream(server), server.NetConn(), cfg, smux.Client, nil)
 		check(err)
@@ -39,15 +40,12 @@ func comparisonPair(t *testing.T, mode string) (*smux.Session, *smux.Session) {
 		check(err)
 		return a, b
 	}
-	multi := mode == "mptcpmux"
-	var lc net.ListenConfig
-	lc.SetMultipathTCP(multi)
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	check(err)
+	multi := mode == "mptcpmux" || mode == "mptcp-original"
+	l, addr := listen(t, multi)
 	defer l.Close()
 	var d net.Dialer
 	d.SetMultipathTCP(multi)
-	client, err := d.DialContext(t.Context(), "tcp", l.Addr().String())
+	client, err := d.DialContext(t.Context(), "tcp", addr)
 	check(err)
 	server, err := l.Accept()
 	check(err)
@@ -81,6 +79,9 @@ func comparisonPair(t *testing.T, mode string) (*smux.Session, *smux.Session) {
 		server, client = s, c
 	}
 	cfg := SmuxConfig(2, settings)
+	if mode == "mptcpmux" || mode == "tcp-tuned" {
+		cfg = SecureMuxConfig(settings)
+	}
 	a, err := NewWatchedMuxSession(server, cfg, smux.Client)
 	check(err)
 	b, err := NewWatchedMuxSession(client, cfg, smux.Server)
@@ -92,7 +93,21 @@ func comparisonPair(t *testing.T, mode string) (*smux.Session, *smux.Session) {
 	return a, b
 }
 
+type comparisonListener func(*testing.T, bool) (net.Listener, string)
+
 func TestMuxCarrierComparison(t *testing.T) {
+	compareCarriers(t, func(t *testing.T, multi bool) (net.Listener, string) {
+		var lc net.ListenConfig
+		lc.SetMultipathTCP(multi)
+		l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l, l.Addr().String()
+	})
+}
+
+func compareCarriers(t *testing.T, listen comparisonListener) {
 	if os.Getenv("BP_MUX_STREAMS") == "" {
 		t.Skip("opt in with BP_MUX_STREAMS")
 	}
@@ -112,9 +127,13 @@ func TestMuxCarrierComparison(t *testing.T) {
 		}
 	}
 	churn := os.Getenv("BP_MUX_CHURN") == "1"
-	for _, mode := range []string{"wssmux", "tcp-tls", "mptcpmux"} {
+	modes := []string{"wssmux", "tcp-tls", "mptcpmux"}
+	if os.Getenv("BP_MUX_AB") == "1" {
+		modes = []string{"mptcp-original", "mptcpmux", "tcp-tls", "tcp-tuned", "wssmux"}
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
-			a, b := comparisonPair(t, mode)
+			a, b := comparisonPair(t, mode, listen)
 			var echo sync.WaitGroup
 			echo.Go(func() {
 				for {
@@ -193,6 +212,19 @@ func TestMuxCarrierComparison(t *testing.T) {
 				})
 			}
 			ready.Wait()
+			if os.Getenv("BP_MUX_PATHS") == "1" && mode == "mptcpmux" {
+				for until := time.Now().Add(8 * time.Second); ; {
+					ss := mptcpmux.Snapshot()
+					if len(ss.Sockets) == 2 && len(ss.Sockets[0].Subflows) >= 2 && len(ss.Sockets[1].Subflows) >= 2 {
+						break
+					}
+					if time.Now().After(until) {
+						t.Errorf("second subflow unavailable: %+v", ss)
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
 			runtime.GC()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)

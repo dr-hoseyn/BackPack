@@ -62,6 +62,30 @@ jobs:
               go tool pprof -top -cum -nodecount=12 ./network.test cpu
             done
           done
+  mux-paths:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check bounded writes under race scheduling
+        run: |
+          (cd third_party/smux && go test -race -run 'Test(Batch|.*Shaper|.*Payload)' -count=3 -timeout 2m)
+          go test -c -o "$RUNNER_TEMP/network.test" ./internal/utils/network
+      - name: Equal and asymmetric paths
+        run: |
+          sudo env BP_MUX_PATHS=1 TESTBIN="$RUNNER_TEMP/network.test" W="$RUNNER_TEMP/two-path" timeout 180s \
+            unshare --net --mount --fork bash internal/e2e/testdata/mptcp-live.sh
+      - name: Same-host baseline and tuned senders
+        if: success() || failure()
+        run: |
+          export BP_MUX_AB=1 BP_MUX_STREAMS=128 BP_MUX_DURATION=4s GOMAXPROCS=4
+          for size in 64 65536; do
+            echo "PAYLOAD $size"
+            BP_MUX_SIZE=$size "$RUNNER_TEMP/network.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.count 2 -test.timeout 2m
+          done
   networking:
     runs-on: ubuntu-latest
     timeout-minutes: 25

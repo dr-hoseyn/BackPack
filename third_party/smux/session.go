@@ -816,6 +816,10 @@ func (s *Session) notifyShaperConsumed() {
 
 // sendLoop serializes queued frames onto the underlying connection.
 func (s *Session) sendLoop() {
+	if s.config.BatchWrites {
+		s.sendBatches()
+		return
+	}
 	var buf []byte
 	var n int
 	var err error

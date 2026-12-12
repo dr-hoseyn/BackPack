@@ -128,6 +128,9 @@ func NewTcpMuxServer(parentCtx context.Context, config *TcpMuxConfig, logger *lo
 		limits:         newLimiter(Limits{MaxConnections: config.MaxConnections, BandwidthMbps: config.BandwidthMbps}),
 	}
 
+	if config.Secure != nil {
+		server.muxV2 = network.SecureMuxConfig(muxSettings)
+	}
 	if config.TCPFWD {
 		server.muxV1.KeepAliveInterval = network.TCPFWDNUM3KeepAlive
 	}
