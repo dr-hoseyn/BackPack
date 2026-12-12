@@ -2,13 +2,13 @@ package server
 
 import (
 	"context"
-	"github.com/backpack/backpack/internal/carrier"
-	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/carrier"
 	"github.com/backpack/backpack/internal/debugserver"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"github.com/backpack/backpack/internal/nativeudp"
 	"github.com/backpack/backpack/internal/server/transport"
 	"github.com/backpack/backpack/internal/tunnel/adaptive"

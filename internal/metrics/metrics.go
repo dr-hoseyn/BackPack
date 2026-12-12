@@ -5,7 +5,6 @@ package metrics
 
 import (
 	"encoding/json"
-	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/app"
+	"github.com/backpack/backpack/internal/mptcpmux"
+
 	"github.com/xtaci/kcp-go/v5"
 	"golang.org/x/sys/cpu"
 )

@@ -2,13 +2,14 @@ package cmd
 
 import (
 	"fmt"
-	"github.com/backpack/backpack/internal/mptcpmux"
-	"github.com/backpack/backpack/internal/utils/network"
-	"github.com/xtaci/smux"
 	"runtime"
 	"strings"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/mptcpmux"
+	"github.com/backpack/backpack/internal/utils/network"
+
+	"github.com/xtaci/smux"
 )
 
 func checkMPTCP(c *config.Config) error {

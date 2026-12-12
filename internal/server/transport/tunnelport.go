@@ -2,12 +2,13 @@ package transport
 
 import (
 	"context"
-	"github.com/backpack/backpack/internal/mptcpmux"
 	"net"
 	"time"
 
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"github.com/backpack/backpack/internal/utils/acceptloop"
 	"github.com/backpack/backpack/internal/utils/network"
+
 	"github.com/sirupsen/logrus"
 )
 

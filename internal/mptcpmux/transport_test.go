@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http/httptest"
 	"testing"
@@ -42,7 +43,7 @@ func TestStrictTransportRejectsOrdinaryTCPBeforeWriting(t *testing.T) {
 		t.Fatal("TCP fallback accepted")
 	}
 	p.SetDeadline(time.Now().Add(time.Second))
-	if n, err := p.Read(make([]byte, 1)); n != 0 || err == nil || errors.Is(err, context.DeadlineExceeded) {
+	if n, err := p.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("expected closed socket, got %d %v", n, err)
 	}
 }

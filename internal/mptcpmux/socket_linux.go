@@ -108,9 +108,9 @@ func parsePaths(b []byte) ([]Path, error) {
 	}
 	paths := make([]Path, 0, count)
 	for b = b[headerSize:]; len(b) > 0; b = b[recordSize:] {
-		if b[0] != 1 {
+		if b[0] != 1 { // TCP_ESTABLISHED
 			continue
-		} // TCP_ESTABLISHED
+		}
 		paths = append(paths, Path{Retrans: order.Uint32(b[100:]), Acked: order.Uint64(b[120:]), Received: order.Uint64(b[128:])})
 	}
 	if len(paths) == 0 {

@@ -2,19 +2,17 @@ package client
 
 import (
 	"context"
-	"github.com/backpack/backpack/internal/carrier"
-	"github.com/backpack/backpack/internal/mptcpmux"
 	"time"
 
-	"github.com/backpack/backpack/internal/utils"
-
 	"github.com/backpack/backpack/config"
-
+	"github.com/backpack/backpack/internal/carrier"
 	"github.com/backpack/backpack/internal/client/transport"
 	"github.com/backpack/backpack/internal/debugserver"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"github.com/backpack/backpack/internal/tunnel/adaptive"
 	"github.com/backpack/backpack/internal/tunnel/chain"
 	"github.com/backpack/backpack/internal/tunnel/naive"
+	"github.com/backpack/backpack/internal/utils"
 	"github.com/backpack/backpack/internal/utils/handlers"
 	"github.com/backpack/backpack/internal/utils/network"
 

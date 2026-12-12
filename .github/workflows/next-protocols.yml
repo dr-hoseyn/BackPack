@@ -27,6 +27,12 @@ jobs:
           go test -c -o "$RUNNER_TEMP/strict.test" ./internal/utils/network
           sudo env BP_MPTCP_TLS=1 TESTBIN="$RUNNER_TEMP/strict.test" W="$RUNNER_TEMP/strict-live" timeout -k 5s 60s \
             unshare --net --mount --fork bash internal/e2e/testdata/mptcp-live.sh
+      - name: Compare verified carriers on the same runner
+        if: success() || failure()
+        run: |
+          for n in 128 25000 50000; do
+            BP_MUX_STREAMS="$n" BP_MUX_DURATION=10s GOMAXPROCS=4 "$RUNNER_TEMP/strict.test" -test.run '^TestMuxCarrierComparison$' -test.v -test.timeout 4m
+          done
   networking:
     runs-on: ubuntu-latest
     timeout-minutes: 25
