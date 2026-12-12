@@ -378,3 +378,43 @@ func TestWSMuxBacklogAdaptsDuringFramedBulkWrites(t *testing.T) {
 	}
 	t.Fatalf("framed carrier did not adapt to receiver backpressure; TCP_INFO: %+v", readMuxTCPInfo(socket))
 }
+
+func TestWSMuxBacklogSlowLink(t *testing.T) {
+	const original = 512 << 10
+	var tuner wssMuxBacklogTuner
+	now := time.Now()
+	current := original
+	check := func(info *unix.TCPInfo, want int) {
+		t.Helper()
+		now = now.Add(wssMuxBacklogSampleInterval)
+		got := tuner.threshold(info, now, original, current)
+		if got != want {
+			t.Fatalf("threshold %d -> %d, want %d with %+v", current, got, want, info)
+		}
+		current = got
+		tuner.limited = current == wssMuxUnsentLimit
+	}
+	// A wide peer window and a burst on a high-capacity link do not
+	// justify throttling. The same queue at a low delivery rate does.
+	info := &unix.TCPInfo{Snd_wnd: 4 << 20, Notsent_bytes: 256 << 10, Delivery_rate: 100 << 20}
+	check(info, original)
+	info.Delivery_rate = 1 << 20
+	check(info, wssMuxSlowLinkLimit)
+	// At a writer wakeup the backlog can be below one frame.
+	info.Notsent_bytes = 32 << 10
+	info.Delivery_rate = 512 << 10
+	check(info, wssMuxSlowLinkLimit)
+	info.Delivery_rate = 100 << 20
+	check(info, original)
+	info.Delivery_rate = 48_000
+	check(info, original)
+	info.Notsent_bytes = 1 << 20
+	check(info, wssMuxSlowLinkLimit)
+	info.Notsent_bytes = 0
+	check(info, original)
+	info.Notsent_bytes = 1 << 20
+	check(info, wssMuxSlowLinkLimit)
+	check(nil, original)
+	info.Snd_wnd = 0
+	check(info, original)
+}
