@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -573,6 +574,90 @@ func TestWSSMuxDeferredCapacityRequestIsBoundedByPairingAndGeneration(t *testing
 				if got := client.dataRoutes.snapshot([]string{addr}); len(got) != 0 {
 					t.Fatalf("stale capacity request attempted an upgrade: %+v", got)
 				}
+			})
+		})
+	}
+}
+
+// The kernel reports physical closes separately even for a simultaneous cut.
+// The second loss must not wait for the next sizing tick if the first
+// replacement is still in flight and another slot is available.
+func TestWSSMuxStaggeredFloorLoss(t *testing.T) {
+	for _, limit := range []int{1, 2, 4} {
+		t.Run(fmt.Sprintf("limit-%d", limit), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const floor = 8
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: floor}, silentLogger())
+				atomic.StoreInt32(&client.poolConnections, floor)
+				var taken int32
+				starts := make(chan func(), floor)
+				go poolSizer{
+					ctx: ctx, log: silentLogger(), size: floor, maxSize: floor, maxPending: limit, mux: true, adaptiveWS: true,
+					open: &client.poolConnections, pending: &client.dialingConnections, taken: &taken,
+					sessionLost: client.poolLost, sessionReady: client.poolReady, dialSlotReleased: client.poolDialReleased,
+					startReservedDial: func(target int) bool {
+						finish, ok := client.beginPoolDial(target, limit)
+						if ok {
+							starts <- finish
+						}
+						return ok
+					},
+				}.maintain()
+				synctest.Wait()
+				lose := func(n int32) {
+					atomic.AddInt32(&client.poolConnections, -n)
+					client.poolLost <- struct{}{}
+					synctest.Wait()
+				}
+				time.Sleep(100 * time.Millisecond)
+				lose(1)
+				if len(starts) != 1 {
+					t.Fatal("missing initial repair")
+				}
+				time.Sleep(10 * time.Millisecond)
+				at := time.Now()
+				lose(1)
+				if limit > 1 && len(starts) == 1 {
+					time.Sleep(890 * time.Millisecond)
+					synctest.Wait()
+				}
+				t.Logf("second loss to reservation check: %v, pending=%d", time.Since(at), len(starts))
+				if time.Since(at) != 0 || len(starts) != min(2, limit) {
+					t.Fatal("second repair delayed or exceeded pending limit")
+				}
+				if limit == 1 {
+					// A saturated wave must resume once the first dial succeeds.
+					atomic.AddInt32(&client.poolConnections, 1)
+					(<-starts)()
+					client.poolReady <- struct{}{}
+					synctest.Wait()
+					if len(starts) != 1 {
+						t.Fatal("second repair did not resume after promotion")
+					}
+					(<-starts)()
+					synctest.Wait()
+					return
+				}
+				lose(2)
+				if len(starts) != limit {
+					t.Fatalf("coalesced loss started %d pending dials, want %d", len(starts), limit)
+				}
+				// A failed attempt releases capacity. Duplicate loss notifications
+				// without a further decrease must not restart that attempt.
+				(<-starts)()
+				synctest.Wait()
+				for range 4 {
+					lose(0)
+				}
+				if len(starts) != limit-1 {
+					t.Fatalf("retry storm after release: %d", len(starts))
+				}
+				for len(starts) > 0 {
+					(<-starts)()
+				}
+				synctest.Wait()
 			})
 		})
 	}

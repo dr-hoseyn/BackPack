@@ -105,10 +105,14 @@ func (p poolSizer) launch(target int) bool {
 }
 
 func (p poolSizer) repair(target int) bool {
+	return p.repairBatch(target, target)
+}
+
+func (p poolSizer) repairBatch(target, limit int) bool {
 	if p.pending == nil || (p.canDial != nil && !p.canDial()) {
 		return false
 	}
-	missing := target - poolOccupancy(p.pending, p.open)
+	missing := min(limit, target-poolOccupancy(p.pending, p.open))
 	if p.maxPending > 0 {
 		missing = min(missing, p.maxPending-int(atomic.LoadInt32(p.pending)))
 	}
@@ -165,6 +169,7 @@ func (p poolSizer) maintain() {
 	load.mbps() // establish a baseline before the first sizing decision
 	lastSample := time.Now()
 	repairedEarly := false
+	earlyFloor := -1 // lowest live WSSMux count in the current early repair
 	repairPending := false
 	warming := p.sessionReady != nil
 	lastRefillLive := -1 // live count when a WSSMux floor repair last scheduled dials
@@ -231,8 +236,23 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionLost:
 			warming = false
-			// A loss stops the refill until the next permitted repair.
+			// Physical closes from one outage can arrive separately. While
+			// replacement dials are pending, cover only a new net loss below
+			// the warm floor. Promotions and duplicate notices cannot renew
+			// this budget, even if a replacement immediately fails.
 			lastRefillLive = -1
+			if repairedEarly && earlyFloor > 0 {
+				live := int(atomic.LoadInt32(p.open))
+				if live < earlyFloor {
+					if atomic.LoadInt32(p.pending) > 0 {
+						// Successful promotions can free slots if the batch
+						// is capped by maxPending. A failure cannot.
+						lastRefillLive = live
+						p.repairBatch(p.size, earlyFloor-live)
+					}
+					earlyFloor = live
+				}
+			}
 			repairPending = !repairedEarly
 
 		case <-p.dialSlotReleased:
@@ -251,6 +271,7 @@ func (p poolSizer) maintain() {
 		case <-ticker.C:
 			stopRouteRetry()
 			repairedEarly = false
+			earlyFloor = -1
 			// Count the time between actual samples. The ticker can deliver
 			// an older timestamp after a scheduler or pool-loop delay.
 			now := time.Now()
@@ -375,6 +396,9 @@ func (p poolSizer) maintain() {
 			target := p.size
 			if p.adaptiveWS {
 				target = newPoolSize
+			}
+			if p.adaptiveWS {
+				earlyFloor = min(p.size, int(atomic.LoadInt32(p.open)))
 			}
 			repairedEarly = repairPool(target)
 			repairPending = !repairedEarly
