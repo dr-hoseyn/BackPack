@@ -662,3 +662,88 @@ func TestWSSMuxStaggeredFloorLoss(t *testing.T) {
 		})
 	}
 }
+
+// Subsequent physical losses can occur while all routes are cooling down.
+// Their unused reservations must survive until the existing gate reopens.
+func TestWSSMuxStaggeredRepairRouteGate(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdown=%t", shutdown), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				const floor, limit = 8, 3
+				c := NewWSMuxClient(ctx, &WsMuxConfig{Mode: config.WSSMUX, ConnPoolSize: floor}, silentLogger())
+				atomic.StoreInt32(&c.poolConnections, floor)
+				endpoints := []string{"data"}
+				var taken int32
+				starts := make(chan func(), floor)
+				go poolSizer{
+					ctx: ctx, log: silentLogger(), size: floor, maxSize: floor, maxPending: limit, mux: true, adaptiveWS: true,
+					open: &c.poolConnections, pending: &c.dialingConnections, taken: &taken,
+					sessionLost: c.poolLost, sessionReady: c.poolReady, dialSlotReleased: c.poolDialReleased,
+					canDial:      func() bool { return c.dataRoutes.anyAvailable(endpoints, time.Now()) },
+					routeRetryAt: func(now time.Time) time.Time { return c.dataRoutes.nextEligible(endpoints, now) },
+					startReservedDial: func(target int) bool {
+						finish, ok := c.beginPoolDial(target, limit)
+						if ok {
+							starts <- finish
+						}
+						return ok
+					},
+				}.maintain()
+				synctest.Wait()
+				defer func() {
+					cancel()
+					synctest.Wait()
+					for len(starts) > 0 {
+						(<-starts)()
+					}
+				}()
+				lose := func(n int32) {
+					atomic.AddInt32(&c.poolConnections, -n)
+					c.poolLost <- struct{}{}
+					synctest.Wait()
+				}
+				time.Sleep(100 * time.Millisecond)
+				lose(1)
+				if len(starts) != 1 {
+					t.Fatal("first loss not covered")
+				}
+				at := time.Now().Add(300 * time.Millisecond)
+				c.dataRoutes.mu.Lock()
+				c.dataRoutes.routes = map[string]wsMuxDataRoute{"data": {retryAt: at}}
+				c.dataRoutes.mu.Unlock()
+				lose(1)
+				time.Sleep(40 * time.Millisecond)
+				lose(1)
+				lose(0)
+				time.Sleep(time.Until(at) - time.Millisecond)
+				synctest.Wait()
+				if len(starts) != 1 {
+					t.Fatal("reservation bypassed cooldown")
+				}
+				if shutdown {
+					cancel()
+					synctest.Wait()
+				}
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				want := limit
+				if shutdown {
+					want = 1
+				}
+				if len(starts) != want {
+					t.Fatalf("at route reopening got %d reservations, want %d", len(starts), want)
+				}
+				if !shutdown {
+					(<-starts)()
+					synctest.Wait()
+					lose(0)
+					if len(starts) != limit-1 {
+						t.Fatal("replayed failed reservation")
+					}
+				}
+			})
+		})
+	}
+}

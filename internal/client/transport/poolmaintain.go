@@ -176,15 +176,17 @@ func (p poolSizer) maintain() {
 
 	var routeTimer *time.Timer
 	var routeReady <-chan time.Time
+	var deferredLosses int // unused staggered-loss budget while a route is cooling
 	stopRouteRetry := func() {
+		deferredLosses = 0
 		if routeTimer != nil {
 			routeTimer.Stop()
 			routeReady = nil
 		}
 	}
 	defer stopRouteRetry()
-	repairOrWaitForRoute := func(target int) bool {
-		if p.repair(target) {
+	repairOrWaitForRoute := func(target, limit int) bool {
+		if p.repairBatch(target, limit) {
 			stopRouteRetry()
 			return true
 		}
@@ -197,7 +199,7 @@ func (p poolSizer) maintain() {
 		if !retryAt.After(now) {
 			stopRouteRetry()
 			// A route can reopen between the gate check and the retry lookup.
-			return retryAt.Equal(now) && p.repair(target)
+			return retryAt.Equal(now) && p.repairBatch(target, limit)
 		}
 		if routeTimer == nil {
 			routeTimer = time.NewTimer(retryAt.Sub(now))
@@ -209,7 +211,7 @@ func (p poolSizer) maintain() {
 	}
 	repairPool := func(target int) bool {
 		open := int(atomic.LoadInt32(p.open))
-		launched := repairOrWaitForRoute(target)
+		launched := repairOrWaitForRoute(target, target)
 		if p.adaptiveWS && launched && open < p.size {
 			lastRefillLive = open
 		}
@@ -231,7 +233,9 @@ func (p poolSizer) maintain() {
 				// Successful repairs free pending slots to refill the warm
 				// floor. Failed dials and repeated ready notices do not.
 				lastRefillLive = open
-				p.repair(p.size)
+				if p.repair(p.size) && deferredLosses > 0 {
+					stopRouteRetry()
+				}
 			}
 
 		case <-p.sessionLost:
@@ -248,7 +252,10 @@ func (p poolSizer) maintain() {
 						// Successful promotions can free slots if the batch
 						// is capped by maxPending. A failure cannot.
 						lastRefillLive = live
-						p.repairBatch(p.size, earlyFloor-live)
+						// A closed gate must not consume this loss. Share the
+						// route timer without renewing an earlier failed dial.
+						deferredLosses += earlyFloor - live
+						repairOrWaitForRoute(p.size, deferredLosses)
 					}
 					earlyFloor = live
 				}
@@ -266,6 +273,9 @@ func (p poolSizer) maintain() {
 
 		case <-routeReady:
 			routeReady = nil
+			if deferredLosses > 0 {
+				repairOrWaitForRoute(p.size, deferredLosses)
+			}
 			repairPending = !repairedEarly
 
 		case <-ticker.C:
