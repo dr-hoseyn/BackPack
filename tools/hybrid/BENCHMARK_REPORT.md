@@ -6,6 +6,130 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Packet loss and long stalls on eight virtual CPUs
+
+**Lab decision.** Use eight carriers for this 16-stream echo workload. The strongest reduction in long stalls came from lowering the minimum TCP retransmission timeout on the two isolated routes. No application timer, retry policy, live host or production default changed. This experiment provides a route and pool configuration for a particular short-RTT link. It does not establish a universal transport fix. Keep the PR open.
+
+### Results and trade-offs
+
+* At 5% loss in the four-mode matrix, changing only the floor for eight Hybrid carriers changed throughput from 34.86 to 41.73 Mbps (+19.7%). The median p99 changed from 253.94 to 94.71 ms (-62.7%). The median of the longest echoes changed from 703.65 to 256.14 ms. Across the three runs, 11 versus 0 echoes took at least 500 ms. The longest observed echo in these groups was 705.39 versus 368.52 ms.
+* The minimum timeout is a floor on recovery, independent of application read/write deadlines. The actual TCP timeout can be longer. Multiple streams share each ordered carrier, so a delayed segment can stall several echoes. The factorial check below separates fewer streams per socket from shorter recovery waits. TCP timeout events can rise while the application spends less time waiting. Counters aggregate the two isolated namespaces. The runs do not trace each individual stall back to a specific lost segment.
+* Linux 6.18.60 accepted TCP_RTO_MIN_US on ordinary TCP sockets in the guest probe. The MPTCP socket rejected the setter and getter on both ends. The tested workaround sets rto_min on the guest veth routes only. It never silently downgrades Hybrid to TCP. The TOML template specifies pool and mux settings but cannot set the TCP floor. Without the route change, the timer benefit cannot be assumed.
+* In the short 5% run at the 40 ms floor, Hybrid had the lowest median p99. Its 94.71 ms versus MPTCP TLS Mux at 96.77 ms is a small difference across only three samples. WSSMux led on throughput at 43.89 Mbps. Hybrid improved CPU/Gbps by 21.6% relative to the 200 ms Hybrid arm, but its TCP timeout count rose from 28 to 38. The rate of echoes lasting at least 250 ms fell from 130.19 to 3.19 per 10,000. Both the throughput change and additional retransmissions matter. Native MPTCP used the fewest cores per Gbps in this loss test. With no added loss, MPTCP TLS Mux led on echo throughput. WSSMux led on 1% echo and 93 ms download throughput.
+
+### Four-mode matrix
+
+Three repetitions per row with rotated order. Each repetition uses different netem seeds with separate seeds per direction and reuses them across arms. Packet counts and timing differ between transports. Identical seeds do not produce identical application-level drops. The matrix applies loss after all handshakes and verified warmups. The cold-start screen below includes loss during setup.
+
+Rates are verified application Mbps. Echo counts both directions and measures round trips. Downloads count payload once and time sender Write calls. CPU/Gbps is total process CPU cores per delivered Gbps at achieved rates, including both endpoints and the driver. This is not a fixed-rate CPU experiment. Max is the median of run maxima, and the 250 ms column is a median rate. The 500 ms column counts all completed operations meeting that threshold across successful runs. These counters and maxima cover every operation. Percentiles use the driver's bounded per-worker latency history. Failed attempts never enter medians. Rows with fewer than three successes have no medians.
+
+#### 5% loss with a 200 ms floor
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| WSSMux | 8 | 200 | 3/3 | 39.26 | 6.077 | 256.07 | 711.55 | 131.44 | 11 | 25.2 | 27 |
+| Native MPTCP | 16 | 200 | 3/3 | 23.11 | 3.643 | 444.06 | 678.98 | 269.41 | 11 | 19.1 | 47 |
+| Hybrid | 8 | 200 | 3/3 | 34.86 | 6.382 | 253.94 | 703.65 | 130.19 | 11 | 45.3 | 28 |
+| MPTCP TLS Mux | 8 | 200 | 3/3 | 33.46 | 5.483 | 259.84 | 708.71 | 160.75 | 9 | 26.3 | 30 |
+
+#### 5% loss with a 40 ms floor
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| WSSMux | 8 | 40 | 3/3 | 43.89 | 5.155 | 103.71 | 220.22 | 0.00 | 0 | 27.1 | 37 |
+| Native MPTCP | 16 | 40 | 3/3 | 40.77 | 2.750 | 121.40 | 247.11 | 0.00 | 0 | 20.8 | 80 |
+| Hybrid | 8 | 40 | 3/3 | 41.73 | 5.003 | 94.71 | 256.14 | 3.19 | 0 | 45.3 | 38 |
+| MPTCP TLS Mux | 8 | 40 | 3/3 | 39.61 | 5.151 | 96.77 | 209.14 | 0.00 | 0 | 24.4 | 33 |
+
+#### 1% loss with a 40 ms floor
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| WSSMux | 8 | 40 | 3/3 | 73.35 | 4.283 | 35.14 | 96.41 | 0.00 | 0 | 27.2 | 2 |
+| Native MPTCP | 16 | 40 | 3/3 | 56.39 | 2.374 | 76.78 | 134.49 | 0.00 | 0 | 18.9 | 5 |
+| Hybrid | 8 | 40 | 3/3 | 61.51 | 4.627 | 40.02 | 116.58 | 0.00 | 0 | 45.3 | 2 |
+| MPTCP TLS Mux | 8 | 40 | 3/3 | 69.70 | 5.063 | 39.74 | 85.73 | 0.00 | 0 | 24.4 | 1 |
+
+#### 0% loss with a 40 ms floor
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| WSSMux | 8 | 40 | 3/3 | 82.21 | 4.522 | 17.44 | 25.86 | 0.00 | 0 | 26.7 | 0 |
+| Native MPTCP | 16 | 40 | 3/3 | 57.70 | 2.519 | 20.04 | 22.08 | 0.00 | 0 | 20.8 | 0 |
+| Hybrid | 8 | 40 | 3/3 | 68.23 | 4.958 | 17.64 | 28.02 | 0.00 | 0 | 45.4 | 0 |
+| MPTCP TLS Mux | 8 | 40 | 3/3 | 84.30 | 4.250 | 13.68 | 20.14 | 0.00 | 0 | 24.4 | 0 |
+
+#### Verified 64 KiB download at 93 ms RTT
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| WSSMux | 8 | 200 | 3/3 | 446.21 | 0.736 | 154.74 | 534.79 | 22.32 | 3 | 31.1 | 0 |
+| Native MPTCP | 16 | 200 | 3/3 | 283.43 | 0.590 | 577.74 | 1665.75 | 346.82 | 144 | 22.7 | 0 |
+| Hybrid | 8 | 200 | 3/3 | 402.51 | 0.720 | 419.27 | 839.86 | 183.26 | 65 | 53.4 | 0 |
+| MPTCP TLS Mux | 8 | 200 | 3/3 | 428.36 | 0.773 | 238.65 | 600.38 | 91.93 | 21 | 30.4 | 0 |
+
+### Hybrid diagnosis
+
+**Cold-start carrier screen.** The 5% impairment began before connecting. The minimum timeout was 40 ms. Eight carriers provided the lowest p99 at 97.36 ms. Adding four more carriers increased throughput from 39.41 to 40.54 Mbps while p99 rose to 110.84 ms and median TCP timeouts increased from 29 to 61. This is a workload-specific trade-off. The high fan-out fixture in the preceding work used a different width.
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 3 | 40 | 3/3 | 20.99 | 6.082 | 147.03 | 232.47 | 0.00 | 0 | 31.2 | 8 |
+| Hybrid | 4 | 40 | 3/3 | 26.71 | 6.308 | 111.25 | 254.43 | 4.65 | 0 | 33.2 | 10 |
+| Hybrid | 6 | 40 | 3/3 | 33.88 | 6.445 | 103.06 | 215.15 | 0.00 | 0 | 39.4 | 19 |
+| Hybrid | 8 | 40 | 3/3 | 39.41 | 6.179 | 97.36 | 217.77 | 0.00 | 0 | 43.6 | 29 |
+| Hybrid | 12 | 40 | 3/3 | 40.54 | 6.540 | 110.84 | 247.14 | 0.00 | 0 | 55.5 | 61 |
+
+**Independent, established sockets.** Three fresh seed pairs, 6 s each, 1 MiB stream limit. Increasing width from three to eight at 200 ms raised throughput while median maximum delay rose. With eight carriers and a 40 ms floor, the total number of echoes lasting at least half a second fell from ten to zero. This result was evaluated separately from the four-mode run.
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 3 | 200 | 3/3 | 20.74 | 5.737 | 303.02 | 374.73 | 182.48 | 5 | 31.2 | 8 |
+| Hybrid | 3 | 40 | 3/3 | 22.24 | 5.501 | 149.25 | 243.22 | 0.00 | 0 | 31.2 | 10 |
+| Hybrid | 8 | 200 | 3/3 | 36.10 | 5.041 | 256.86 | 710.60 | 125.71 | 10 | 45.3 | 31 |
+| Hybrid | 8 | 40 | 3/3 | 40.23 | 5.083 | 93.54 | 290.55 | 5.07 | 0 | 45.3 | 34 |
+
+**Initial cold-start check.** The initial check and width screen used 32 MiB stream limits and 5 s echoes. One six-carrier setup was reset by its peer under loss. The two remaining observations are retained in the archive.
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 3 | 200 | 3/3 | 18.01 | 7.691 | 284.05 | 752.82 | 183.37 | 13 | 31.1 | 6 |
+| Hybrid | 3 | 40 | 3/3 | 20.74 | 6.572 | 167.46 | 272.74 | 12.10 | 0 | 31.1 | 9 |
+| Hybrid | 6 | 200 | 3/3 | 31.57 | 6.513 | 260.80 | 731.67 | 122.87 | 5 | 39.3 | 15 |
+| Hybrid | 6 | 40 | 2/3 | — | — | — | — | — | — | — | — |
+
+**Longer RTT holdout.** The 93 ms model used 46.5 ms delay and 2 ms jitter per direction, 5% loss from startup, a 60 Mbps ceiling per direction, 1 MiB stream windows and 6 s echoes. With eight carriers, the default arm had one EOF during setup. On successful runs the median maximum fell from 997 to 647 ms. The longest observed echo fell from 1,415 to 713 ms. The rate of echoes lasting at least 500 ms fell from 209.92 to 98.28 per 10,000. Even when restricted to the three seeds where both arms connected, p99 fell from 604 to 501 ms. The 40 ms floor did not eliminate half-second waits at this RTT.
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 8 | 200 | 3/4 | 5.44 | 8.596 | 603.53 | 997.10 | 2041.98 | 31 | 43.5 | 4 |
+| Hybrid | 8 | 40 | 4/4 | 5.63 | 8.290 | 498.30 | 647.44 | 1850.05 | 22 | 45.3 | 10.0 |
+
+**Fewer carriers at 93 ms.** The separate three-, four- and six-carrier checks use the same three seeds as the successful default-floor runs above. For those three seeds the eight-carrier 40 ms group reached 5.60 Mbps with p99 of 501 ms. Reducing the number of carriers hurt throughput and p99. The remaining stalls are substantial, so the short-link gains do not imply that a long and lossy link is fixed.
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 3 | 40 | 3/3 | 2.96 | 7.197 | 763.47 | 916.41 | 7210.88 | 109 | 31.2 | 3 |
+| Hybrid | 4 | 40 | 3/3 | 3.99 | 8.437 | 681.28 | 829.61 | 4455.96 | 67 | 33.2 | 2 |
+| Hybrid | 6 | 40 | 3/3 | 4.87 | 7.588 | 625.46 | 906.79 | 2993.63 | 35 | 39.2 | 8 |
+
+**Download width check.** On the separate 500 Mbps download with no injected loss and default route timers, three carriers delivered 445.02 Mbps versus 400.63 Mbps with eight. The median maximum Write fell from 1,111 to 256 ms. Keep three for this bulk workload. The loss-oriented eight-carrier template is an alternative for busy short RTT links. The existing hybrid-io8.toml retains the three-carrier limits.
+
+| Mode | Sockets | Floor ms | Passed | Mbps | CPU/Gbps | p99 ms | Max ms | ≥250 ms per 10k | ≥500 ms total | RSS MiB | TCP timeouts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 3 | 200 | 3/3 | 445.02 | 0.596 | 154.37 | 255.91 | 4.59 | 0 | 35.4 | 0 |
+| Hybrid | 8 | 200 | 3/3 | 400.63 | 0.808 | 338.30 | 1110.77 | 125.90 | 68 | 53.5 | 0 |
+
+### Method and evidence
+
+All experiments used QEMU WHPX without an external adapter on an i7-11370H, Linux 6.18.60, eight vCPUs and GOMAXPROCS 8. This is a virtual single-link lab. A single Go 1.26.12 test process used two network namespaces. Each verified MPTCP socket had one established subflow. WSSMux used TCP, Hybrid used MPTCP and WSSMux framing, and MPTCP TLS Mux used the separate secure smux engine. These three encrypted transports used TLS test certificates and shared eight carriers in the matrix. Native MPTCP used 16 independent plaintext sockets. It is an unencrypted control.
+
+The short route used 4 ms delay with 2 ms jitter and 60 Mbps each way. Each of 16 workers exchanged verified 4096-byte echoes. The four-mode series used 5 s windows, a requested 65,535-byte frame limit (each mux retains its record alignment) and 1 MiB stream settings. Download used 500 Mbps and 46.5 ms per direction with no added loss. Both experimental Hybrid flags for short writes and receive growth were enabled. The driver fixes stream placement. It does not exercise production pool growth. The guest initially listed Reno and CUBIC. BBR became available during the four-mode series. We did not confirm the algorithm selected on each socket. Compare timer arms within each series. WHPX emitted interrupt warnings. These short trials cannot establish long-term reliability.
+
+120 of 122 benchmark attempts succeeded. Go reported at most 11.63 s for an individual sample. The timeout was 110 s inside the test and 120 s outside. A separate launch stopped at the isolation guard before any benchmark because the guest contained two inactive IFB interfaces. The rerun used a fresh outer namespace with loopback only. Both logs are preserved. All 60 four-mode attempts passed. The stall counter, isolation guard and transfer-verification tests passed three times each. Linux go vet passed for the network package. The analysis checked each successful sample for worker count, subflow count, completed downloads, consistent stall counts and the warm netem settings.
+
+[Compact results](loss8-summary.json) include per-run throughput, maximum delay and cumulative long-stall counts. The evidence archive includes raw JSON, console logs including failures, route verification, scripts, hashes and the analysis utility. The [lab guide](README.md) describes the reproduction steps.
+
 ## Follow-up on 50,000 streams, downloads and loss
 
 **Decision — retain both changes as lab opt-ins.** The short-frame optimization reduced kernel work and tail latency in the six-pair experiment. The bulk credit change shortened write stalls near the rate ceiling. For 5% loss, only the wider carrier configuration demonstrated a clear throughput gain in the main comparison. A matched three-carrier regression and occasional long stalls remain open. No merge or deployment.
@@ -26,7 +150,7 @@ The control is be11236b with `BP_HYBRID_SHORT_WRITES=1` and `BP_HYBRID_GROW_WIND
 
 * **50k** — throughput rose 25.2%, CPU/Gbps fell 19.5% and p99 fell 35.3%. RSS grew about 4.4 MiB. Process write calls per echo fell from 1.021 to 0.036 and kernel CPU from 1.055 to 0.236 cores. These counters come from Linux process I/O accounting and getrusage. They include both endpoints and the driver. CPU/Gbps was measured at achieved rates. There was no fixed-throughput CPU test in this series.
 * **Bulk download** — throughput rose only 0.34%. CPU/Gbps fell about 24%, write p99 fell 19.5% and the median maximum fell 41.2%. Four of five controls and all five candidates delivered more than 440 Mbps. The 370.5 Mbps control remains included. The latency measure covers the sender's Write call, including flow control. It cannot measure end-to-end download latency.
-* **Loss** — at three carriers, Mbps fell 12.6% and p99 increased 13.5%. The 4 KiB echo at 16 streams triggers neither new fast path. Netem used random drops and jitter without a paired seed. These results rule out claiming a code-level fix for loss. Six carriers raised throughput by 51.0% over the previous three-carrier control and lowered p99 by 9.5%, with 26.4% more RSS and 17.6% longer median maximum. TCP retransmission counters were 586, 561 and 926 and timeout counters 9, 11 and 23 for control, candidate and wide. Each counter covers the client namespace over a run, and the wide case transferred more bytes. Independent carriers reduce the number of streams waiting behind a lost segment on one ordered connection. They share the same single path and cannot provide link redundancy.
+* **Loss** — at three carriers, Mbps fell 12.6% and p99 increased 13.5%. The 4 KiB echo at 16 streams triggers neither new fast path. Netem used random drops and jitter without a paired seed. These results rule out claiming a code-level fix for loss. Six carriers raised throughput by 51.0% over the previous three-carrier control and lowered p99 by 9.5%, with 26.4% more RSS and 17.6% longer median maximum. TCP retransmission counters were 586, 561 and 926 and timeout counters 9, 11 and 23 for control, candidate and wide. Each counter sums the client and server namespaces over a run, and the wide case transferred more bytes. Independent carriers reduce the number of streams waiting behind a lost segment on one ordered connection. They share the same single path and cannot provide link redundancy.
 
 ### Direct comparison with the original WSSMux
 

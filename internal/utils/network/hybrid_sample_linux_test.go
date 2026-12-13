@@ -134,7 +134,7 @@ func hybridCounters() map[string]int64 {
 			}
 			for j, k := range keys {
 				switch k {
-				case "RetransSegs", "TCPOFOQueue", "TCPRcvCoalesce", "OFOQueue", "TCPTimeouts", "MPJoinAckRx", "MPJoinSynRx", "MPFallbackTokenInit", "MPCapableFallbackSYNACK", "MPCapableFallbackACK":
+				case "RetransSegs", "TCPOFOQueue", "TCPRcvCoalesce", "OFOQueue", "TCPTimeouts", "TCPLossProbes", "TCPLossProbeRecovery", "TCPSpuriousRTOs", "TCPFastRetrans", "MPJoinAckRx", "MPJoinSynRx", "MPFallbackTokenInit", "MPCapableFallbackSYNACK", "MPCapableFallbackACK":
 					if v, e := strconv.ParseInt(vals[j], 10, 64); e == nil {
 						out[keys[0]+k] = v
 					}
@@ -175,9 +175,33 @@ func hybridSnapshot() map[string]int64 {
 type hybridWorker struct {
 	ops, bytes int64
 	longest    time.Duration
+	stalls     [4]int64
 	lat        []time.Duration
 	err        error
 	raw        *net.TCPConn
+}
+
+// Count every completed operation, including those outside the latency ring.
+var stallLimits = [...]int{100, 250, 500, 1000}
+
+func (r *hybridWorker) recordDuration(d time.Duration) {
+	r.longest = max(r.longest, d)
+	for i, ms := range stallLimits {
+		if d < time.Duration(ms)*time.Millisecond {
+			break
+		}
+		r.stalls[i]++
+	}
+}
+
+func TestHybridStallLimits(t *testing.T) {
+	var r hybridWorker
+	for _, ms := range []int{99, 100, 249, 250, 499, 500, 999, 1000, 2000} {
+		r.recordDuration(time.Duration(ms) * time.Millisecond)
+	}
+	if r.stalls != [4]int64{8, 6, 4, 2} || r.longest != 2*time.Second {
+		t.Fatalf("counts %v longest %s", r.stalls, r.longest)
+	}
 }
 
 func hybridExchange(c net.Conn, p, q []byte, id int, seq int64) error {
@@ -303,7 +327,7 @@ func (r *hybridWorker) transfer(send, recv net.Conn, p, q []byte, id int, end ti
 			break
 		}
 		elapsed := time.Since(at)
-		r.longest = max(r.longest, elapsed)
+		r.recordDuration(elapsed)
 		r.lat[r.ops%int64(len(r.lat))] = elapsed
 		r.ops++
 	}
@@ -316,6 +340,48 @@ func (r *hybridWorker) transfer(send, recv net.Conn, p, q []byte, id int, end ti
 	}
 	if r.err == nil {
 		r.bytes = result.blocks * int64(len(p))
+	}
+}
+
+// Start the optional impairment after all handshakes and verified warmups.
+// Keep cold-start loss runs separate so setup failures stay visible.
+func applyHybridLabLoss() error {
+	value := os.Getenv("HY_LAB_LOSS")
+	if value == "" {
+		return nil
+	}
+	seed, err := strconv.Atoi(os.Getenv("HY_LAB_SEED"))
+	if os.Getenv("HY_ISOLATED") != "1" || os.Getenv("HY_CASE") != "loss" ||
+		!slices.Contains([]string{"0", "1", "5"}, value) || err != nil || seed < 1 || seed > 1000000 {
+		return fmt.Errorf("invalid isolated loss settings")
+	}
+	for i, ns := range []string{"bpclient", "bpserver"} {
+		dev := []string{"c1", "s1"}[i]
+		args := []string{"netns", "exec", ns, "tc", "qdisc", "replace", "dev", dev, "root", "netem", "delay", "4ms", "2ms", "loss", value + "%", "rate", "60mbit", "seed", strconv.Itoa(seed + 523*i)}
+		if b, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("netem on %s: %w %s", ns, err, b)
+		}
+		b, err := exec.Command("ip", "netns", "exec", ns, "tc", "qdisc", "show", "dev", dev).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("read netem on %s: %w", ns, err)
+		}
+		fmt.Printf("LAB_NETEM %s %s", ns, b)
+	}
+	return nil
+}
+
+func TestHybridRejectInvalidLabLoss(t *testing.T) {
+	t.Setenv("HY_LAB_LOSS", "5")
+	t.Setenv("HY_LAB_SEED", "1")
+	t.Setenv("HY_CASE", "loss")
+	t.Setenv("HY_ISOLATED", "")
+	if applyHybridLabLoss() == nil {
+		t.Fatal("unisolated setup accepted")
+	}
+	t.Setenv("HY_ISOLATED", "1")
+	t.Setenv("HY_LAB_LOSS", "25")
+	if applyHybridLabLoss() == nil {
+		t.Fatal("unexpected loss accepted")
 	}
 }
 
@@ -509,7 +575,7 @@ func TestHybridSample(t *testing.T) {
 					c = nil
 				}
 				latency := time.Since(at)
-				r.longest = max(r.longest, latency)
+				r.recordDuration(latency)
 				r.lat[r.ops%int64(len(r.lat))] = latency
 				r.ops++
 				r.bytes += int64(z) * 2
@@ -556,6 +622,12 @@ func TestHybridSample(t *testing.T) {
 		}
 		if count > 1 {
 			result["initial_carrier_paths"] = all
+		}
+	}
+	if !failed.Load() {
+		if err := applyHybridLabLoss(); err != nil {
+			t.Error(err)
+			failed.Store(true)
 		}
 	}
 	if failed.Load() {
@@ -715,6 +787,7 @@ func TestHybridSample(t *testing.T) {
 	workers.Wait()
 	var ops, bytes int64
 	var longest time.Duration
+	var stalls [len(stallLimits)]int64
 	var lat []time.Duration
 	errors := 0
 	for i, r := range rows {
@@ -725,6 +798,9 @@ func TestHybridSample(t *testing.T) {
 			errors++
 		}
 		longest = max(longest, r.longest)
+		for j, v := range r.stalls {
+			stalls[j] += v
+		}
 		ops += r.ops
 		bytes += r.bytes
 		lat = append(lat, r.lat[:min(int(r.ops), len(r.lat))]...)
@@ -753,6 +829,11 @@ func TestHybridSample(t *testing.T) {
 	result["Mbps"] = float64(bytes) * 8e-6 / seconds
 	if ops > 0 {
 		result["max_ms"] = float64(longest) / 1e6
+		for i, ms := range stallLimits {
+			result[fmt.Sprintf("stalls_ge_%dms", ms)] = stalls[i]
+			result[fmt.Sprintf("per10k_ge_%dms", ms)] = 10000 * float64(stalls[i]) / float64(ops)
+		}
+		result["latency_samples"] = len(lat)
 		result["cpu_per_Gbps"] = cpu * 1e9 / (8 * float64(bytes))
 		result["allocs_op"] = float64(after.Mallocs-before.Mallocs) / float64(ops)
 		result["B_op"] = float64(after.TotalAlloc-before.TotalAlloc) / float64(ops)

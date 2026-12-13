@@ -65,6 +65,38 @@ The existing optional BP_WSSMUX_RTT_PREFERENCE=1 setting uses the slowest
 active subflow RTT or the fastest known RTT while all paths are idle.
 This policy only affects new streams. Linux selects subflows for packets.
 
+## Loss and pause measurements in a disposable guest
+
+The [eight-carrier template](hybrid-loss8.toml) sets the pool and session
+limits for a single-interface experiment. The fixture distributes 16 streams
+statically. The template is a separate configuration example and does not
+set kernel timers or guarantee even placement in a live pool.
+
+[loss_lab.sh](loss_lab.sh) runs three rotations of the four transports.
+Use a disposable Linux guest with eight vCPUs, no external adapter, root,
+iproute2 with netem seeds, the 200 ms default TCP RTO floor and MPTCP.
+The script requires an outer network namespace containing only loopback,
+creates two inner namespaces and adjusts only their veth routes. Do not
+apply the short RTT route settings to the host. The address and delay in
+this fixture are specific to its test network.
+
+Build the Linux network test executable in the repository. Inside the
+guest, with the binary and script in the working directory, run
+
+```sh
+ip netns add outer
+HY_ISOLATED=1 HY_BIN="$PWD/net.test" ip netns exec outer sh ./loss_lab.sh >loss.log 2>&1
+ip netns del outer
+```
+
+On the analysis machine run `python tools/hybrid/loss_report.py out loss.log`.
+Keep the source log even when a test fails. The analyzer records every
+attempt and withholds medians below three successful measurements. Data
+loss starts after the verified warmup. The previous cold-start screen
+remains separate. The 93 ms download control leaves route timers at the
+kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
+limitations and measured stall rates.
+
 ## Lab-only adaptive experiments
 
 All three switches default to off. The [confirmation results](BENCHMARK_REPORT.md#adaptive-hybrid-experiments-in-the-isolated-lab) show regressions at high concurrency and under loss. Keep experiments isolated. The systemd units and production settings are unchanged.
