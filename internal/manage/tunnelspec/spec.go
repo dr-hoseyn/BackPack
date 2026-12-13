@@ -25,6 +25,7 @@ type Spec struct {
 	ClientPaths    []config.ManagedClientPath `json:"-"`
 	PathPolicy     config.PathPolicy
 	MPTCP          bool
+	MPTCPRequired  bool
 	Name           string
 	Role           string // "server" (Iran/edge that exposes ports) or "client" (kharej/origin)
 	Transport      string // tcp, tcpmux, udp, kcp, ws, wss, wsmux, wssmux
@@ -183,6 +184,9 @@ type Spec struct {
 func (s Spec) writeTuning(p func(string, ...any)) {
 	if s.MPTCP {
 		p("mptcp = true\n")
+	}
+	if s.MPTCPRequired {
+		p("mptcp_required = true\n")
 	}
 	if s.SkipOptz {
 		p("skip_optz = true\n")

@@ -14,6 +14,21 @@ import (
 
 func checkMPTCP(c *config.Config) error {
 	for _, side := range []struct {
+		required, enabled bool
+		transport         config.TransportType
+		fallbacks         []config.TransportType
+	}{
+		{c.Server.MPTCPRequired, c.Server.MPTCP, c.Server.Transport, c.Server.FallbackTransports},
+		{c.Client.MPTCPRequired, c.Client.MPTCP, c.Client.Transport, c.Client.FallbackTransports},
+	} {
+		if side.required && (!side.enabled || len(side.fallbacks) > 0 || (side.transport != config.TCP && side.transport != config.WSSMUX)) {
+			return fmt.Errorf("mptcp_required needs mptcp = true on tcp or wssmux without fallback_transports")
+		}
+		if side.enabled && side.transport == config.WSSMUX && !side.required {
+			return fmt.Errorf("wssmux with mptcp requires mptcp_required = true")
+		}
+	}
+	for _, side := range []struct {
 		on        bool
 		transport config.TransportType
 		managed   bool
@@ -28,8 +43,8 @@ func checkMPTCP(c *config.Config) error {
 		if runtime.GOOS != "linux" || side.managed || side.proxy != "" {
 			return fmt.Errorf("mptcp requires native Linux TCP tunnel sockets without managed helpers or an outbound proxy")
 		}
-		if side.transport != config.MPTCPMUX && side.transport != config.TCP && side.transport != config.TCPMUX && side.transport != config.STEALTH {
-			return fmt.Errorf("mptcp applies only to tcp, stealth and tcpmux")
+		if side.transport != config.WSSMUX && side.transport != config.MPTCPMUX && side.transport != config.TCP && side.transport != config.TCPMUX && side.transport != config.STEALTH {
+			return fmt.Errorf("mptcp applies only to tcp, stealth, tcpmux and strict wssmux")
 		}
 	}
 	s, cl := c.Server, c.Client

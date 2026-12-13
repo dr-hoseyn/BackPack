@@ -59,6 +59,7 @@ type TcpConfig struct {
 	// adaptive pool watching or assignment ACKs on ordinary managed clients.
 	DiagnosticProbe bool
 	MPTCP           bool
+	MPTCPRequired   bool
 	BindAddr        string
 	Token           string
 	SnifferLog      string
@@ -238,18 +239,19 @@ func (s *TcpTransport) control(g *tcpGen, ctx context.Context, lost func()) cont
 // tunnelPort is this generation's tunnel port; see tcpTunnelPort.
 func (s *TcpTransport) tunnelPort(g *tcpGen) tcpTunnelPort {
 	return tcpTunnelPort{
-		mptcp:     s.config.MPTCP,
-		ctx:       g.ctx,
-		addr:      s.config.BindAddr,
-		rcvBuf:    s.config.SO_RCVBUF,
-		sndBuf:    s.config.SO_SNDBUF,
-		mss:       s.config.MSS,
-		keepAlive: s.config.KeepAlive,
-		nodelay:   s.config.Nodelay,
-		listeners: &s.listeners,
-		log:       s.logger,
-		preauth:   &s.preauth,
-		admit:     func(c net.Conn) { s.admitTunnelConn(g, c) },
+		mptcp:      s.config.MPTCP,
+		verifyPeer: s.config.MPTCPRequired,
+		ctx:        g.ctx,
+		addr:       s.config.BindAddr,
+		rcvBuf:     s.config.SO_RCVBUF,
+		sndBuf:     s.config.SO_SNDBUF,
+		mss:        s.config.MSS,
+		keepAlive:  s.config.KeepAlive,
+		nodelay:    s.config.Nodelay,
+		listeners:  &s.listeners,
+		log:        s.logger,
+		preauth:    &s.preauth,
+		admit:      func(c net.Conn) { s.admitTunnelConn(g, c) },
 	}
 }
 

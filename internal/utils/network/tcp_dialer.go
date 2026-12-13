@@ -64,6 +64,9 @@ func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 	// caller asked for becomes what the handshake asks the proxy to reach.
 	dialAddress := out.dialAddress(remoteAddress)
 	proxy := out.proxy()
+	if out != nil && out.MPTCPRequired && (!out.MPTCP || proxy != nil) {
+		return nil, fmt.Errorf("strict MPTCP requires a direct MPTCP dial")
+	}
 
 	retries := max(retry, 1)   // Always make at least one attempt
 	backoff := 1 * time.Second // Initial backoff duration
@@ -79,6 +82,9 @@ func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 			attemptCtx, cancelAttempt = context.WithTimeout(ctx, timeout)
 		}
 		tcpConn, err = attemptTcpDialer(attemptCtx, dialAddress, out, timeout, keepAlive, nodelay, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange)
+		if err == nil && out != nil && out.MPTCPRequired {
+			err = verifyMPTCP(tcpConn)
+		}
 		var result net.Conn = tcpConn
 		if err == nil && proxy != nil {
 			proxyConn := tcpConn

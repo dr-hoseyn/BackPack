@@ -176,6 +176,7 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 			PathProbe:       len(s.config.Paths) != 0,
 			DiagnosticProbe: s.config.Managed(),
 			MPTCP:           s.config.MPTCP,
+			MPTCPRequired:   s.config.MPTCPRequired,
 			BindAddr:        s.config.BindAddr,
 			Nodelay:         s.config.Nodelay,
 			KeepAlive:       time.Duration(s.config.Keepalive) * time.Second,
@@ -354,6 +355,7 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 
 	case config.WSMUX, config.WSSMUX:
 		wsMuxConfig := &transport.WsMuxConfig{
+			MPTCPRequired:    s.config.MPTCPRequired,
 			MaxSessions:      s.config.WSSMuxMaxSessions,
 			AcceptUDP:        s.config.ForwardsUDP(),
 			BindAddr:         s.config.BindAddr,

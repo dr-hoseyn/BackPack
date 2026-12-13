@@ -20,17 +20,18 @@ import (
 // its own. The two transports had a copy each; what differs between them —
 // what admitting a connection means — is admit.
 type tcpTunnelPort struct {
-	mptcp     bool
-	strict    bool
-	ctx       context.Context
-	addr      string
-	rcvBuf    int
-	sndBuf    int
-	mss       int
-	keepAlive time.Duration
-	nodelay   bool
-	listeners *listenerSet
-	log       *logrus.Logger
+	mptcp      bool
+	strict     bool
+	verifyPeer bool
+	ctx        context.Context
+	addr       string
+	rcvBuf     int
+	sndBuf     int
+	mss        int
+	keepAlive  time.Duration
+	nodelay    bool
+	listeners  *listenerSet
+	log        *logrus.Logger
 	// preauth bounds the accepted connections still being judged. See
 	// acceptloop.Gate.
 	preauth *acceptloop.Gate
@@ -58,6 +59,9 @@ func (p tcpTunnelPort) serve() {
 	// clear on their own. See bindfail.go.
 	listener, ok := bindTunnelPort(p.ctx, p.log, p.addr, func() (net.Listener, error) {
 		l, err := network.ListenWithBuffers("tcp", p.addr, p.rcvBuf, p.sndBuf, p.mss, p.keepAlive, !p.nodelay, p.mptcp)
+		if err == nil && p.verifyPeer {
+			return network.RequireMPTCP(l)
+		}
 		if err == nil && p.strict {
 			if err = mptcpmux.CheckListener(l); err != nil {
 				l.Close()

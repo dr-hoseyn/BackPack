@@ -2,6 +2,7 @@ package network
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,6 +23,9 @@ func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *web
 }
 
 func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listener, addr string) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
+	return announcementPairWithDial(tb, secure, framed, listener, addr, nil)
+}
+func announcementPairWithDial(tb testing.TB, secure, framed bool, listener net.Listener, addr string, dialContext func(context.Context, string, string) (net.Conn, error)) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
 	tb.Helper()
 	accepted := make(chan *websocket.Conn, 1)
 	up := websocket.Upgrader{WriteBufferSize: wsWriteBufferSize, WriteBufferPool: wsWriteBuffers}
@@ -48,7 +52,7 @@ func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listene
 		srv.Start()
 	}
 	tb.Cleanup(srv.Close)
-	dial := websocket.Dialer{WriteBufferSize: wsWriteBufferSize}
+	dial := websocket.Dialer{NetDialContext: dialContext, WriteBufferSize: wsWriteBufferSize}
 	if framed {
 		dial.Subprotocols = []string{WSMuxBinaryProtocol}
 	}

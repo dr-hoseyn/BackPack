@@ -1,0 +1,95 @@
+#!/bin/sh
+# Execute ONLY inside a disposable network and mount namespace.
+set -eu
+: "${HY_REPS:=3}"
+: "${HY_SECONDS:=3}"
+: "${HY_BIN:=$PWD/net.test}"
+export GOMAXPROCS=${GOMAXPROCS:-2}
+[ "$HY_REPS" -ge 1 ] && [ "$HY_SECONDS" -ge 1 ] && [ "$HY_SECONDS" -le 480 ] || exit 2
+[ "$HY_ISOLATED" = 1 ] || exit 2
+ulimit -n 131072
+mount --make-rprivate /
+mkdir -p /run/netns
+mount -t tmpfs tmpfs /run/netns
+uname -a
+cat /proc/version
+grep -m1 'model name' /proc/cpuinfo
+grep 'MemTotal' /proc/meminfo
+ip -V
+tc -V
+echo "GOMAXPROCS=$GOMAXPROCS reps=$HY_REPS seconds=$HY_SECONDS"
+setup() {
+ ip netns add bpclient
+ ip netns add bpserver
+ for i in 1 2; do
+  ip link add "c$i" type veth peer name "s$i"
+  ip link set "c$i" netns bpclient
+  ip link set "s$i" netns bpserver
+  ip -n bpclient addr add "10.22$i.0.1/24" dev "c$i"
+  ip -n bpserver addr add "10.22$i.0.2/24" dev "s$i"
+  ip -n bpclient link set "c$i" up
+  ip -n bpserver link set "s$i" up
+  for side in client server; do
+   dev="$(printf %.1s "$side")$i"
+   case "$HY_CASE" in
+    loss) ip netns exec bp$side tc qdisc replace dev "$dev" root netem delay 4ms 2ms loss 0.2% rate 60mbit ;;
+    unequal) ip netns exec bp$side tc qdisc replace dev "$dev" root netem delay "$((i*10-7))ms" rate 60mbit ;;
+   esac
+  done
+ done
+ for ns in bpclient bpserver; do
+  ip -n "$ns" link set lo up
+  ip netns exec "$ns" sh -ec '
+    echo 1 >/proc/sys/net/mptcp/enabled
+    echo "1024 65535" >/proc/sys/net/ipv4/ip_local_port_range
+    ip mptcp limits set subflows 1 add_addr_accepted 1'
+ done
+ ip -n bpserver mptcp endpoint add 10.222.0.2 dev s2 signal
+}
+cleanup(){
+ for ns in bpclient bpserver; do ip netns del "$ns" 2>/dev/null || true; done
+}
+trap cleanup EXIT
+export HY_CASE HY_N HY_SIZE HY_TIME HY_MODE HY_ISOLATED
+run(){
+ HY_CASE=$1 HY_N=$2 HY_SIZE=$3 HY_TIME=${4:-${HY_SECONDS}}s
+ case " ${HY_CASES:-all} " in *" all "*|*" $HY_CASE "*) ;; *)return 0;; esac
+ for HY_MODE in $modes; do
+  echo "BEGIN $rep $HY_CASE $HY_MODE $HY_N $HY_SIZE $HY_TIME"
+  rc=0
+  set +e
+  (set -e; setup)
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ]; then
+   timeout -s KILL 590 ip netns exec bpclient "$HY_BIN" -test.run '^TestHybridSample$' -test.v -test.timeout=575s || rc=$?
+   for ns in bpclient bpserver; do ip -n "$ns" -s link show || true; done
+  fi
+  cleanup
+  echo "END $rep $HY_CASE $HY_MODE $rc"
+ done
+}
+rep=1
+while [ "$rep" -le "$HY_REPS" ]; do
+ case $((rep%3)) in
+  1)modes="wssmux mptcp hybrid";;
+  2)modes="mptcp hybrid wssmux";;
+  0)modes="hybrid wssmux mptcp";;
+ esac
+ run single 1 65536
+ run multi 32 16384
+ run mixed 32 65536
+ run paced 8 4096
+ run idle 1000 64
+ run churn 8 512
+ run loss 16 16384
+ run unequal 16 16384
+ run failure 8 4096 8
+ run sustained 16 65536 20
+ run c100 100 64
+ run c1k 1000 64
+ run c10k 10000 64
+ run c25k 25000 64
+ rep=$((rep+1))
+done
+echo SUITE_DONE

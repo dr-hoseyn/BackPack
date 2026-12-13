@@ -1,6 +1,46 @@
 package network
 
-import "net"
+import (
+	"fmt"
+	"net"
+
+	"github.com/backpack/backpack/internal/mptcpmux"
+)
+
+// RequireMPTCP takes ownership of a native listener, including on failure.
+// Keep the original TCPConn visible to TLS, socket tuning and splice.
+func RequireMPTCP(l net.Listener) (net.Listener, error) {
+	if err := mptcpmux.CheckListener(l); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return verifiedListener{l}, nil
+}
+
+type verifiedListener struct{ net.Listener }
+
+func (l verifiedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if err = verifyMPTCP(c); err == nil {
+			return c, nil
+		}
+		// Refuse only this peer. An Accept error would stop http.ServeTLS.
+		c.Close()
+	}
+}
+
+func verifyMPTCP(c net.Conn) error {
+	tcp, ok := c.(*net.TCPConn)
+	if !ok {
+		return fmt.Errorf("expected native MPTCP socket, got %T", c)
+	}
+	_, err := mptcpmux.Inspect(tcp)
+	return err
+}
 
 // MPTCPStatus reports negotiation, not the number of available subflows. Extra
 // paths are managed by Linux's path manager, outside this process.

@@ -71,6 +71,7 @@ type WsMuxTransport struct {
 }
 
 type WsMuxConfig struct {
+	MPTCPRequired    bool
 	BindAddr         string
 	Token            string
 	SimpleAuth       bool
@@ -655,7 +656,11 @@ func (s *WsMuxTransport) listenTunnel() (net.Listener, error) {
 	cfg := s.config
 	// Bind before serving so the WebSocket listener applies TCP options
 	// before Accept and accepted HTTP, TLS and upgrade sockets inherit them.
-	return network.ListenWithBuffers("tcp", cfg.BindAddr, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.KeepAlive, !cfg.Nodelay)
+	l, err := network.ListenWithBuffers("tcp", cfg.BindAddr, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.KeepAlive, !cfg.Nodelay, cfg.MPTCPRequired)
+	if err != nil || !cfg.MPTCPRequired {
+		return l, err
+	}
+	return network.RequireMPTCP(l)
 }
 
 func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {

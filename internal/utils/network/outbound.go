@@ -51,7 +51,8 @@ type Outbound struct {
 		Active(*net.TCPConn)
 	}
 	// MPTCP affects tunnel sockets only. Backend dials have no Outbound.
-	MPTCP bool
+	MPTCP         bool
+	MPTCPRequired bool
 	// Proxy routes the connection through a SOCKS5 or HTTP proxy.
 	Proxy *ProxyConfig
 	// LocalAddr is the source address to bind, as host or host:port. A bare
@@ -162,7 +163,7 @@ func (o *Outbound) proxy() *ProxyConfig {
 // IsSet reports whether anything at all is configured, so a caller can skip
 // building one.
 func (o *Outbound) IsSet() bool {
-	return o != nil && (o.MPTCP || o.Proxy != nil || o.LocalAddr != "" || o.Interface != "" || o.Mark != 0)
+	return o != nil && (o.MPTCPRequired || o.MPTCP || o.Proxy != nil || o.LocalAddr != "" || o.Interface != "" || o.Mark != 0)
 }
 
 // String renders the binding for a log line.
@@ -171,7 +172,9 @@ func (o *Outbound) String() string {
 		return "direct"
 	}
 	var parts []string
-	if o.MPTCP {
+	if o.MPTCPRequired {
+		parts = append(parts, "MPTCP required")
+	} else if o.MPTCP {
 		parts = append(parts, "MPTCP requested (TCP fallback allowed)")
 	}
 	if o.Proxy != nil {
