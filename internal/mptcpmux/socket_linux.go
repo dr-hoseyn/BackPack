@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,7 +44,7 @@ func protocol(fd int) error {
 		return err
 	}
 	if p != unix.IPPROTO_MPTCP {
-		return fmt.Errorf("mptcpmux: refused socket protocol %d, require IPPROTO_MPTCP", p)
+		return fmt.Errorf("%w: socket protocol %d, require IPPROTO_MPTCP", errFallback, p)
 	}
 	return nil
 }
@@ -54,7 +55,9 @@ func CheckListener(l net.Listener) error {
 	if !ok {
 		return fmt.Errorf("mptcpmux: unexpected listener %T", l)
 	}
-	return socketControl(tcp, protocol)
+	err := socketControl(tcp, protocol)
+	observeFallback(err)
+	return err
 }
 
 // x/sys has no typed getter for these in/out socket options.
@@ -72,9 +75,18 @@ func option(fd, name int, b []byte) (int, error) {
 }
 
 func Inspect(c *net.TCPConn) ([]Path, error) {
-	var paths []Path
+	var result []Path
 	err := socketControl(c, func(fd int) error {
 		if err := protocol(fd); err != nil {
+			return err
+		}
+		// FULL_INFO (6.5+) returns both arrays under one socket lock.
+		// Older kernels retain strict verification without temporal estimates.
+		paths, err := fullPaths(fd)
+		if !errors.Is(err, unix.ENOPROTOOPT) && !errors.Is(err, unix.EOPNOTSUPP) {
+			if err == nil {
+				result = paths
+			}
 			return err
 		}
 		var info [16]byte
@@ -84,8 +96,8 @@ func Inspect(c *net.TCPConn) ([]Path, error) {
 		}
 		// Require REMOTE_KEY_RECEIVED and reject FALLBACK even when the kernel
 		// still exposes MPTCP_INFO for a downgraded socket.
-		if n < 12 || binary.NativeEndian.Uint32(info[8:])&3 != 2 {
-			return errors.New("MPTCP fallback or missing peer key")
+		if err = verifyInfo(info[:n]); err != nil {
+			return err
 		}
 		var data [headerSize + maxPaths*recordSize]byte
 		binary.NativeEndian.PutUint32(data[:], headerSize)
@@ -94,10 +106,10 @@ func Inspect(c *net.TCPConn) ([]Path, error) {
 		if err != nil {
 			return err
 		}
-		paths, err = parsePaths(data[:n])
+		result, err = parsePaths(data[:n])
 		return err
 	})
-	return paths, err
+	return result, err
 }
 
 func parsePaths(b []byte) ([]Path, error) {
@@ -114,7 +126,7 @@ func parsePaths(b []byte) ([]Path, error) {
 		if b[0] != 1 { // TCP_ESTABLISHED
 			continue
 		}
-		paths = append(paths, Path{Retrans: order.Uint32(b[100:]), Acked: order.Uint64(b[120:]), Received: order.Uint64(b[128:])})
+		paths = append(paths, readPath(b[:recordSize]))
 	}
 	if len(paths) == 0 {
 		return nil, errors.New("no established MPTCP subflow")
@@ -158,4 +170,108 @@ func joinErrors() map[string]uint64 {
 		return counters
 	}
 	return nil
+}
+
+func verifyInfo(info []byte) error {
+	if len(info) < 12 {
+		return errors.New("short MPTCP_INFO")
+	}
+	flags := binary.NativeEndian.Uint32(info[8:])
+	if flags&1 != 0 {
+		return errFallback
+	}
+	if flags&2 == 0 {
+		return errors.New("missing MPTCP peer key")
+	}
+	return nil
+}
+
+// linux/mptcp.h permits requesting just the id prefix of subflow_info.
+// Pin the two arrays: the embedded UAPI pointers are integers, invisible
+// to the Go stack copier. Never retain kernel tokens or address tuples.
+const fullRecord = 232 // through tcpi_snd_wnd
+func fullPaths(fd int) ([]Path, error) {
+	var header [40 + 16]byte
+	var ids [maxPaths]uint32
+	var records [maxPaths][fullRecord]byte
+	var pins runtime.Pinner
+	pins.Pin(&ids)
+	pins.Pin(&records)
+	defer pins.Unpin()
+	o := binary.NativeEndian
+	o.PutUint32(header[4:], fullRecord)
+	o.PutUint32(header[12:], 4)
+	o.PutUint32(header[20:], maxPaths)
+	o.PutUint64(header[24:], uint64(uintptr(unsafe.Pointer(&ids))))
+	o.PutUint64(header[32:], uint64(uintptr(unsafe.Pointer(&records))))
+	n, err := option(fd, 4, header[:])
+	if err != nil {
+		return nil, err
+	}
+	return parseFull(header[:n], &ids, &records)
+}
+
+func parseFull(h []byte, ids *[maxPaths]uint32, records *[maxPaths][fullRecord]byte) ([]Path, error) {
+	o := binary.NativeEndian
+	if len(h) < 52 || o.Uint32(h) < fullRecord || o.Uint32(h[4:]) != fullRecord || o.Uint32(h[8:]) < 4 || o.Uint32(h[12:]) != 4 || o.Uint32(h[16:]) > maxPaths {
+		return nil, errors.New("invalid MPTCP_FULL_INFO")
+	}
+	if err := verifyInfo(h[40:]); err != nil {
+		return nil, err
+	}
+	count := int(o.Uint32(h[16:]))
+	paths := make([]Path, 0, count)
+	for i := range count {
+		if records[i][0] != 1 {
+			continue
+		}
+		for _, old := range paths {
+			if old.ID == ids[i] {
+				return nil, errors.New("duplicate subflow id")
+			}
+		}
+		p := readPath(records[i][:])
+		p.Identified, p.ID = true, ids[i]
+		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("no established MPTCP subflow")
+	}
+	return paths, nil
+}
+
+func readPath(b []byte) Path {
+	o := binary.NativeEndian
+	p := Path{CAState: b[1], InFlight: o.Uint32(b[24:]), Lost: o.Uint32(b[32:]), RTT: o.Uint32(b[68:]), RTTVar: o.Uint32(b[72:]), CWND: o.Uint32(b[80:]), Retrans: o.Uint32(b[100:]), Acked: o.Uint64(b[120:]), Received: o.Uint64(b[128:])}
+	if len(b) >= fullRecord {
+		p.Queue = o.Uint32(b[144:])
+		p.Segments = o.Uint32(b[156:])
+		p.Delivery = o.Uint64(b[160:])
+		p.Reordered = o.Uint32(b[220:])
+		p.Window = o.Uint32(b[228:])
+	}
+	return p
+}
+
+func configureCC(tcp *net.TCPConn, requested string) (string, error) {
+	var actual string
+	err := socketControl(tcp, func(fd int) error {
+		if requested != "" {
+			if err := unix.SetsockoptString(fd, unix.IPPROTO_TCP, unix.TCP_CONGESTION, requested); err != nil {
+				return err
+			}
+		}
+		name, err := unix.GetsockoptString(fd, unix.IPPROTO_TCP, unix.TCP_CONGESTION)
+		actual = strings.TrimRight(name, "\x00")
+		if requested != "" {
+			if err != nil {
+				return err
+			}
+			if actual != requested {
+				return errors.New("congestion control was not applied")
+			}
+		}
+		return nil
+	})
+	return actual, err
 }

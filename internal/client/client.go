@@ -310,6 +310,9 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 		}
 		if tr == config.MPTCPMUX {
 			secure, err := mptcpmux.Client(c.config.RemoteAddr, c.config.ServerName, c.config.WSSCAFile, tcpMuxConfig.DialTimeOut)
+			if err == nil {
+				secure, err = mptcpmux.WithCongestion(secure, c.config.MPTCPCongestion)
+			}
 			if err != nil {
 				c.logger.Errorf("mptcpmux: %v", err)
 				return nil

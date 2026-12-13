@@ -33,6 +33,9 @@ func checkMPTCP(c *config.Config) error {
 		}
 	}
 	s, cl := c.Server, c.Client
+	if s.Transport != config.MPTCPMUX && s.MPTCPCongestion != "" || cl.Transport != config.MPTCPMUX && cl.MPTCPCongestion != "" {
+		return fmt.Errorf("mptcp_congestion requires mptcpmux")
+	}
 	check := func(token string, version, frame, receive, stream int) error {
 		if strings.TrimSpace(token) == "" || strings.TrimSpace(token) == config.DefaultReverseToken {
 			return fmt.Errorf("mptcpmux requires a private token")
@@ -46,7 +49,11 @@ func checkMPTCP(c *config.Config) error {
 		if err := check(s.Token, s.MuxVersion, s.MaxFrameSize, s.MaxReceiveBuffer, s.MaxStreamBuffer); err != nil {
 			return err
 		}
-		if _, err := mptcpmux.Server(s.TLSCertFile, s.TLSKeyFile); err != nil {
+		transport, err := mptcpmux.Server(s.TLSCertFile, s.TLSKeyFile)
+		if err == nil {
+			_, err = mptcpmux.WithCongestion(transport, s.MPTCPCongestion)
+		}
+		if err != nil {
 			return fmt.Errorf("mptcpmux tls_cert and tls_key: %w", err)
 		}
 	}
@@ -54,7 +61,11 @@ func checkMPTCP(c *config.Config) error {
 		if err := check(cl.Token, cl.MuxVersion, cl.MaxFrameSize, cl.MaxReceiveBuffer, cl.MaxStreamBuffer); err != nil {
 			return err
 		}
-		if _, err := mptcpmux.Client(cl.RemoteAddr, cl.ServerName, cl.WSSCAFile, 0); err != nil {
+		transport, err := mptcpmux.Client(cl.RemoteAddr, cl.ServerName, cl.WSSCAFile, 0)
+		if err == nil {
+			_, err = mptcpmux.WithCongestion(transport, cl.MPTCPCongestion)
+		}
+		if err != nil {
 			return fmt.Errorf("mptcpmux verification: %w", err)
 		}
 	}

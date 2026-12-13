@@ -23,10 +23,35 @@ type Transport interface {
 	Wrap(context.Context, net.Conn) (net.Conn, error)
 }
 
+var errFallback = errors.New("mptcpmux: MPTCP fallback refused")
+
+func observeFallback(err error) {
+	if errors.Is(err, errFallback) {
+		fallbacks.Add(1)
+	}
+}
+
 type endpoint struct {
 	config  *tls.Config
+	cc      string
 	server  bool
 	timeout time.Duration
+}
+
+// WithCongestion copies the endpoint before publication to concurrent users.
+func WithCongestion(t Transport, name string) (Transport, error) {
+	e, ok := t.(*endpoint)
+	if !ok || len(name) > 15 {
+		return nil, errors.New("invalid mptcp_congestion")
+	}
+	for _, ch := range name {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
+			return nil, errors.New("invalid mptcp_congestion")
+		}
+	}
+	copy := *e
+	copy.cc = name
+	return &copy, nil
 }
 
 func tls13() *tls.Config {
@@ -94,9 +119,15 @@ func (e *endpoint) Wrap(ctx context.Context, raw net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("mptcpmux: expected native socket, got %T", raw)
 	}
 	if _, err := Inspect(tcp); err != nil {
+		observeFallback(err)
 		rejected.Add(1)
 		raw.Close()
 		return nil, fmt.Errorf("mptcpmux: negotiation rejected: %w", err)
+	}
+	cc, err := configureCC(tcp, e.cc)
+	if err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("mptcpmux congestion control: %w", err)
 	}
 	secure, err := e.handshake(ctx, raw)
 	if err != nil {
@@ -106,11 +137,12 @@ func (e *endpoint) Wrap(ctx context.Context, raw net.Conn) (net.Conn, error) {
 	}
 	// The first data exchange can itself expose a fallback.
 	if _, err = Inspect(tcp); err != nil {
+		observeFallback(err)
 		rejected.Add(1)
 		raw.Close()
 		return nil, fmt.Errorf("mptcpmux: after handshake: %w", err)
 	}
-	c := &connection{Conn: secure, tcp: tcp, done: make(chan struct{})}
+	c := &connection{Conn: secure, congestion: cc, tcp: tcp, done: make(chan struct{})}
 	live.Store(c, struct{}{})
 	go c.watch(ctx)
 	return c, nil
@@ -118,10 +150,11 @@ func (e *endpoint) Wrap(ctx context.Context, raw net.Conn) (net.Conn, error) {
 
 type connection struct {
 	net.Conn
-	tcp     *net.TCPConn
-	done    chan struct{}
-	once    sync.Once
-	session atomic.Pointer[smux.Session]
+	tcp        *net.TCPConn
+	congestion string
+	done       chan struct{}
+	once       sync.Once
+	session    atomic.Pointer[smux.Session]
 }
 
 // Monitor sockets, never streams. Keep an individual path outage inside
@@ -143,6 +176,7 @@ func (c *connection) watch(ctx context.Context) {
 					return
 				default:
 				}
+				observeFallback(err)
 				connectionErrors.Add(1)
 				c.Close()
 				return

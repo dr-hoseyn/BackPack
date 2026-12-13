@@ -309,6 +309,9 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 
 		if tr == config.MPTCPMUX {
 			secure, err := mptcpmux.Server(s.config.TLSCertFile, s.config.TLSKeyFile)
+			if err == nil {
+				secure, err = mptcpmux.WithCongestion(secure, s.config.MPTCPCongestion)
+			}
 			if err != nil {
 				s.logger.Errorf("mptcpmux: %v", err)
 				return nil
