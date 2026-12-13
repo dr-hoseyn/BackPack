@@ -37,6 +37,7 @@ METRICS = {
     "MPTcpExt:OFOQueue": "MPTCP out-of-order queue events",
     "MPTcpExt:MPFallbackTokenInit": "Token allocation fallbacks during measurement",
     "MPTcpExt:MPJoinAckRx": "MP_JOIN ACKs during measurement",
+    "frame_limit": "Configured mux frame limit in bytes (ignored by native MPTCP)",
     "carriers": "Initial physical connections",
     "subflows": "Established subflows at end",
     "outage_ops": "Echoes while primary was down",
@@ -51,9 +52,13 @@ def parse(path):
     active = None
     complete = False
     width = 1
+    frame_limit = 16384
     for line in path.read_text(errors="replace").splitlines():
         if line.startswith("HY_CARRIERS="):
             width = int(line.split("=", 1)[1])
+            env.append(line)
+        elif line.startswith("HY_FRAME_SIZE="):
+            frame_limit = int(line.split("=", 1)[1])
             env.append(line)
         elif line.startswith("BEGIN "):
             if active is not None:
@@ -61,7 +66,7 @@ def parse(path):
             _, rep, case, mode, n, size, duration = line.split()
             active = dict(log=path.name, rep=int(rep), case=case, mode=mode,
                           n=int(n), size=int(size), duration=duration,
-                          width=width, exit=None, valid=False, metrics=None)
+                          width=width, frame_limit=frame_limit, exit=None, valid=False, metrics=None)
             runs.append(active)
         elif line.startswith("GOGC=") and active:
             active["gogc"] = line.split("=", 1)[1]
@@ -82,6 +87,7 @@ def parse(path):
             expected = active["n"] if mode == "mptcp" else min(width, active["n"])
             paths = data.get("initial_carrier_paths", [data.get("initial_paths", [])])
             active["valid"] = (rc == "0" and data.get("errors") == 0
+                and data.get("frame_limit", 16384) == frame_limit
                 and data.get("carriers", expected if width == 1 else None) == expected
                 and (mode in ("wssmux", "mptcp") or
                      (len(paths) == expected and all(len(p) >= 2 for p in paths)))
@@ -89,6 +95,7 @@ def parse(path):
                 and (case, mode, int(rep)) == (active["case"], active["mode"], active["rep"])
                 and data.get("window_s") == int(active["duration"][:-1])
                 and (case != "pacedSingle" or data.get("ops") == active["n"] * 1000 * data["window_s"])
+                and (case != "pacedNear" or data.get("ops") == active["n"] * 900 * data["window_s"])
                 and (case != "pacedBulk" or data.get("ops") == active["n"] * 250 * data["window_s"])
                 and (case != "paced25k" or data.get("ops") == active["n"] * data["window_s"])
                 and (mode == "wssmux" or len(data.get("initial_paths", [])) >= 2))
@@ -106,7 +113,7 @@ def aggregate(rows, modes=MODES):
     groups = collections.defaultdict(list)
     configs = collections.defaultdict(set)
     for r in rows:
-        configs[r["case"]].add((r["n"], r["size"], r["duration"], r.get("width", 1)))
+        configs[r["case"]].add((r["n"], r["size"], r["duration"], r.get("width", 1), r.get("frame_limit", 16384)))
         if r["valid"]:
             groups[r["case"], r["mode"]].append(r["metrics"])
     result = {}

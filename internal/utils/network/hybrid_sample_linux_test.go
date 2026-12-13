@@ -67,7 +67,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		}
 		return c, e
 	})
-	cfg := WSMuxSessionConfig(2, MuxSettings{MaxFrameSize: 16384, MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}, true)
+	cfg := WSMuxSessionConfig(2, MuxSettings{MaxFrameSize: hybridFrameSize(t), MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}, true)
 	wire := WSMuxAnnouncementStream(server)
 	if mode == "hybrid" {
 		EnableHybridBatching(cfg, wire)
@@ -310,11 +310,14 @@ func TestHybridSample(t *testing.T) {
 				c = nil
 			}
 			for {
-				if scenario == "paced" || scenario == "paced25k" || scenario == "pacedSingle" || scenario == "pacedBulk" {
+				if scenario == "paced" || scenario == "paced25k" || scenario == "pacedSingle" || scenario == "pacedBulk" || scenario == "pacedNear" {
 					due := start.Add(time.Duration(r.ops) * 10 * time.Millisecond)
 					switch scenario {
 					case "pacedSingle":
 						due = start.Add(time.Duration(r.ops) * time.Millisecond)
+					case "pacedNear":
+						// Compute from the operation index to avoid accumulating rounding drift.
+						due = start.Add(time.Duration(r.ops) * time.Second / 900)
 					case "pacedBulk":
 						due = start.Add(time.Duration(r.ops) * 4 * time.Millisecond)
 					case "paced25k":
@@ -364,6 +367,7 @@ func TestHybridSample(t *testing.T) {
 		raw = rows[0].raw
 	}
 	result := map[string]any{"case": scenario, "mode": mode, "n": n, "size": size, "window_s": duration.Seconds(), "go": runtime.Version(), "procs": runtime.GOMAXPROCS(0)}
+	result["frame_limit"] = hybridFrameSize(t)
 	result["carriers"] = count
 	if mode == "mptcp" {
 		result["carriers"] = n

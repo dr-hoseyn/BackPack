@@ -3,15 +3,17 @@
 [server]
 transport = "wssmux"
 mux_version = 2
+mux_framesize = 65535
 mptcp = true
 mptcp_required = true
-wssmux_max_sessions = 6
-mux_con = 8192
+wssmux_max_sessions = 3
+mux_con = 16384
 
 [client]
 transport = "wssmux"
 mux_version = 2
+mux_framesize = 65535
 mptcp = true
 mptcp_required = true
-connection_pool = 6
-wsmux_max_sessions = 6
+connection_pool = 3
+wsmux_max_sessions = 3

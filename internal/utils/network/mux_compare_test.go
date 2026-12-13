@@ -34,7 +34,7 @@ func comparisonPairWithSocket(t *testing.T, mode string, listen comparisonListen
 			t.Fatal(err)
 		}
 	}
-	settings := MuxSettings{MaxFrameSize: 16384, MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}
+	settings := MuxSettings{MaxFrameSize: hybridFrameSize(t), MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}
 	if mode == "wssmux" {
 		l, addr := listen(t, false)
 		server, client, _ := announcementPairOn(t, true, true, l, addr)
@@ -263,4 +263,17 @@ func compareCarriers(t *testing.T, listen comparisonListener) {
 			t.Logf("streams=%d duration=%.3fs ops=%d Mbps=%.2f cpu_s=%.3f cpu_s/GB=%.3f heap_MiB=%.2f allocs/op=%.2f goroutines=%d fd=%d p50=%s p95=%s p99=%s sockets=%+v", n, seconds, total, gb*8000/seconds, cpu, cpu/gb, float64(after.HeapAlloc)/(1<<20), float64(after.Mallocs-before.Mallocs)/float64(total), g, len(fds), lat[len(lat)/2], lat[len(lat)*95/100], lat[len(lat)*99/100], snapshot.Sockets)
 		})
 	}
+}
+
+func hybridFrameSize(t *testing.T) int {
+	t.Helper()
+	v := os.Getenv("HY_FRAME_SIZE")
+	if v == "" {
+		return 16384
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 65535 {
+		t.Fatalf("invalid HY_FRAME_SIZE %q", v)
+	}
+	return n
 }

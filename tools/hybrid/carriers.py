@@ -15,6 +15,8 @@ def main(out, *logs):
         runs, problems, env[path.name] = report.parse(path)
         rows.extend(runs)
         errors.extend(problems)
+    if len({r['frame_limit'] for r in rows}) > 1:
+        raise ValueError('Mixed mux frame limits')
     cases = {r["case"] for r in rows}
     # The first short-window fixture called bulk "sustained".
     bulk = "sustained" if "sustained" in cases else "bulk"

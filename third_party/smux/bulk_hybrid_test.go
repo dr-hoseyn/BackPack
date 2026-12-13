@@ -124,3 +124,58 @@ func TestHybridBulkDeadlineStillOwnsBytes(t *testing.T) {
 		t.Fatal("bad queued bytes", err)
 	}
 }
+
+type ownedTestWire struct {
+	io.ReadWriteCloser
+	bulkTestWire
+	calls int
+}
+
+func (w *ownedTestWire) WriteOwnedFrame(header, storage []byte) (int, error) {
+	if cap(storage) != len(storage) || len(storage) < FrameHeadroom {
+		return 0, ErrInvalidProtocol
+	}
+	w.calls++
+	n, err := w.WriteFrameBatch([][]byte{header, storage[FrameHeadroom:]})
+	clear(storage)
+	return n, err
+}
+
+func TestHybridOwnedFrameIsolation(t *testing.T) {
+	for _, limit := range []int{8192, 16368, 65520} {
+		for _, length := range []int{8192, 16384, 65504, 65520, 65536} {
+			for _, short := range []bool{false, true} {
+				s := stripedTestSession()
+				s.config.MaxFrameSize = limit
+				w := &ownedTestWire{bulkTestWire: bulkTestWire{max: limit, cut: -1}}
+				if short {
+					w.cut = min(length, limit) + headerSize - 1
+				}
+				s.conn = w
+				input := make([]byte, length)
+				for i := range input {
+					input[i] = byte(i*7 + 1)
+				}
+				want := bytes.Clone(input)
+				result, err := queueWriteFrame[struct{}](s, Frame{ver: 2, cmd: cmdPSH, sid: 3, data: input}, nil, CLSDATA, writeCancellation{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := <-s.shaper
+				var v frameVectors
+				err = s.writeVectors(w, &v, []writeRequest{r})
+				got := <-result
+				expected := length
+				if short {
+					expected = min(length, limit) - 1
+				}
+				if got.err != err || short != errors.Is(err, io.ErrShortWrite) || (!short && err != nil) || got.n != expected || w.calls != (expected+limit-1)/limit {
+					t.Fatal(limit, length, short, got, w.calls, err)
+				}
+				if !bytes.Equal(input, want) || !bytes.Equal(w.data, want[:expected]) || len(s.stripe(3).slots) != 0 || v.parts[1] != nil {
+					t.Fatal("storage alias or unreleased request", limit, length, short)
+				}
+			}
+		}
+	}
+}

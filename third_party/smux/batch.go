@@ -83,6 +83,17 @@ func (s *Session) finishBatch(requests []writeRequest, used, written int, err er
 // It must consume the entire vector synchronously before returning.
 type frameBatchWriter interface{ WriteFrameBatch([][]byte) (int, error) }
 
+// An ownedFrameWriter may prepend headers into the first FrameHeadroom
+// bytes and mutate the remaining payload in place. It must not retain
+// either slice. The returned count includes the smux header only once.
+type ownedFrameWriter interface {
+	WriteOwnedFrame(header, storage []byte) (int, error)
+}
+
+func (r *writeRequest) owned() bool {
+	return r.payload != nil && len(*r.payload) == len(r.frame.data)+FrameHeadroom
+}
+
 type frameVectors struct {
 	headers [vectorLimit][headerSize + szCmdUPD]byte
 	parts   [2 * vectorLimit][]byte
@@ -103,7 +114,15 @@ func (s *Session) writeBulk(w frameBatchWriter, v *frameVectors, r *writeRequest
 		binary.LittleEndian.PutUint16(h[2:], uint16(size))
 		v.parts[0], v.parts[1] = h, data[:size:size]
 		var n int
-		n, err = w.WriteFrameBatch(v.parts[:2])
+		if r.owned() {
+			// The previous piece has been consumed synchronously. Its tail
+			// now provides the prefix without touching the next piece.
+			start := len(r.frame.data) - len(data)
+			end := start + FrameHeadroom + size
+			n, err = w.(ownedFrameWriter).WriteOwnedFrame(h, (*r.payload)[start:end:end])
+		} else {
+			n, err = w.WriteFrameBatch(v.parts[:2])
+		}
 		count += min(max(n-headerSize, 0), size)
 		if n != size+headerSize && err == nil {
 			err = io.ErrShortWrite
@@ -121,8 +140,12 @@ func (s *Session) writeBulk(w frameBatchWriter, v *frameVectors, r *writeRequest
 }
 
 func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []writeRequest) error {
-	if len(requests) == 1 && len(requests[0].frame.data) > batchBytes && requests[0].frame.cmd == cmdPSH && s.config.MaxFrameSize >= batchBytes/2 && len(requests[0].frame.data) > s.config.MaxFrameSize {
-		return s.writeBulk(w, v, &requests[0])
+	if len(requests) == 1 && requests[0].frame.cmd == cmdPSH && s.config.MaxFrameSize > 0 {
+		r := &requests[0]
+		split := len(r.frame.data) > batchBytes && s.config.MaxFrameSize >= batchBytes/2 && len(r.frame.data) > s.config.MaxFrameSize
+		if split || r.owned() {
+			return s.writeBulk(w, v, r)
+		}
 	}
 	used := 0
 	for i := range requests {

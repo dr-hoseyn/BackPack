@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/xtaci/smux"
 )
 
 // WebSocketStream carries an ordered byte stream in RFC 6455 binary messages.
@@ -313,4 +314,45 @@ func (c *webSocketStream) SetWriteDeadline(t time.Time) error {
 		return d.setStreamWriteDeadline(t)
 	}
 	return c.conn.NetConn().SetWriteDeadline(t)
+}
+
+// writeOwned prepends the optional SYN and PSH to an exclusively owned
+// payload. Finish all encrypted writes before reporting stream progress.
+func (c *webSocketStream) writeOwned(header, storage []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	start := smux.FrameHeadroom - len(header)
+	copy(storage[start:], header)
+	n := len(storage) - start
+	if c.openPending {
+		start -= len(c.openFrame)
+		copy(storage[start:], c.openFrame[:])
+		c.openPending = false
+	}
+	if c.announceOpen {
+		c.observeBulk(&c.writeBulk, len(storage)-start)
+	}
+	var burst *hybridRecordConn
+	if n > tlsRecordPlaintextSize {
+		burst = recordLayer(c.conn.NetConn())
+		if burst != nil {
+			burst.startBurst()
+		}
+	}
+	err := c.conn.WriteOwnedBinary(storage[start-websocket.BinaryFrameHeadroom:])
+	if burst != nil {
+		if f := burst.endBurst(); err == nil {
+			err = f
+		}
+	}
+	if err != nil {
+		return c.failWrite(0, err)
+	}
+	return n, nil
 }

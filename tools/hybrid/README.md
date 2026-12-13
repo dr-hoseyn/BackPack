@@ -74,9 +74,22 @@ A larger turn can delay another ready stream.
 Ordinary v2 Read calls with asynchronous credit can take up to seven more
 already buffered pieces after reading at least 8 KiB. ReadCoalesced retains
 its two-piece behavior. In strict WSSMux, the listener and data dialer
-buffer up to 128 KiB of encrypted input per endpoint after the first large
-TLS read request. Verification happens before wrapping the accepted socket.
-The wrapper does not change TLS, WebSocket masking or smux wire framing.
+start reading ahead on the first large TLS read. Linux TCP uses readv to
+fill the caller's buffer and keep up to 64 KiB of surplus ciphertext.
+Other connections use a portable 128 KiB buffered reader. Verification
+happens before wrapping the accepted socket.
+
+For a large, isolated request, the sender reserves 32 bytes before the
+private queue copy. It builds the smux and WebSocket headers there and
+masks client data in place. When splitting a request, only bytes from
+an already completed piece can become the next prefix. The caller can
+reuse its slice after a timeout. No pool owns the caller's memory.
+
+On verified sockets, a multi-record WebSocket write can pair encrypted
+TLS records using net.Buffers. The first large record is copied into
+private storage. Any unpaired record is written before reporting success.
+Short or failed writes terminate the session. These optimizations do not
+alter the TLS policy, WebSocket wire format or stream flow control.
 
 With GOMAXPROCS above two at session creation, 32 groups of stream IDs
 share independent admission and terminal signals. Each has 64 slots for
@@ -99,7 +112,7 @@ WSSMux deployment. Merge the corresponding keys into each peer. They omit
 addresses, credentials and port forwarding. These are starting points
 for testing. They leave the application defaults unchanged.
 
-* hybrid-bulk.toml uses six warm carriers for multi-stream transfers.
+* hybrid-bulk.toml uses three warm carriers and a 65,535-byte frame limit.
 * hybrid-fanout.toml uses two for large populations of short messages.
 * A single stream stays on one carrier. More sessions allow more
   simultaneous streams and do not stripe one ordered stream over sockets.
@@ -120,7 +133,7 @@ the two peers. Review the checkout before running privileged tests.
 
 ```sh
 HY_CARRIER_SWEEP=1 GOMAXPROCS=8 HY_SECONDS=3 bash tools/hybrid/run.sh /tmp/hybrid-widths
-HY_CARRIERS=6 GOMAXPROCS=8 HY_CASES='single bulk pacedSingle pacedBulk' HY_SECONDS=4 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-bulk8
+HY_CARRIERS=3 HY_FRAME_SIZE=65535 GOMAXPROCS=8 HY_CASES='single bulk sustained pacedSingle pacedBulk pacedNear' HY_SECONDS=5 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-bulk8
 HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-scale
 HY_CARRIERS=2 HY_CASES='multi mixed loss unequal c25k' HY_SECONDS=3 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-pool
@@ -137,6 +150,11 @@ widths from selection, preserves failures and exits nonzero for partial
 results. It records the best median throughput separately for each case.
 Review CPU cost and latency before choosing a profile.
 
+HY_FRAME_SIZE sets the same mux frame ceiling for A, C and D. The runner
+defaults to 16384 for historical comparisons. With 65535, TLS alignment
+limits A and C to 65520 bytes and D to 65528. Native B ignores the limit.
+Keep different frame limits for the same workload in separate reports.
+
 HY_CARRIERS sets the carrier count for A, C and D from 1 to 16, capped at
 the number of workers. It defaults to one. The benchmark stripes workers
 across the pool with a rotation for mixed sizes. Every MPTCP carrier must
@@ -145,6 +163,11 @@ records each carrier's measurements for multi-carrier runs. Native mode
 always uses independent connections. Use separate report directories for
 different widths or CPU configurations. Static striping isolates data
 transfer from admission. Live selection is exercised separately.
+
+The pacedNear case offers 900 echoes/s per worker with 16 workers and
+64 KiB messages (15.10 Gbps counting both directions). Always check
+elapsed_s and delivered Mbps. A sender can drain late even when the
+operation count is correct. Compare absolute CPU only at similar rates.
 
 The single, bulk and sustained cases send 64 KiB echoes with 1, 16 and
 16 workers. Sustained fixes the window at 20 seconds. The first two use

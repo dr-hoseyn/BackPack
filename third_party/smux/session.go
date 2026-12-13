@@ -143,10 +143,21 @@ func (s *Session) stripe(id uint32) ioStripe {
 		writeErr: s.chSocketWriteError, protoErr: s.chProtoError}
 }
 
+// FrameHeadroom is the private prefix reserved for an ownedFrameWriter.
+// The largest queued write is 64 KiB before the prefix is added.
+const FrameHeadroom = 32
+const bulkCapacity = (64 << 10) + FrameHeadroom
+
+var bulkPool = sync.Pool{New: func() any { b := make([]byte, bulkCapacity); return &b }}
+
 func (s *Session) releaseWritePayload(payload *[]byte, id uint32) {
 	if payload != nil {
 		size := len(*payload)
-		defaultAllocator.Put(payload)
+		if cap(*payload) == bulkCapacity {
+			bulkPool.Put(payload)
+		} else {
+			defaultAllocator.Put(payload)
+		}
 		if s.payloadSlots != nil {
 			<-s.stripe(id).admission(size)
 			return
@@ -1173,9 +1184,21 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 		}
 		// Once queued, a frame can outlive Write on timeout or shutdown.
 		// Keep the caller's slice out of every queue and carrier operation.
-		request.payload = defaultAllocator.Get(len(f.data))
-		copy(*request.payload, f.data)
-		request.frame.data = *request.payload
+		space := 0
+		if s.payloadSlots != nil && len(f.data) >= batchBytes/2 {
+			if _, ok := s.conn.(ownedFrameWriter); ok {
+				space = FrameHeadroom
+			}
+		}
+		total := len(f.data) + space
+		if total > 65536 {
+			request.payload = bulkPool.Get().(*[]byte)
+			*request.payload = (*request.payload)[:total]
+		} else {
+			request.payload = defaultAllocator.Get(total)
+		}
+		request.frame.data = (*request.payload)[space:]
+		copy(request.frame.data, f.data)
 	}
 	resultCh := resultChanPool.Get().(chan writeResult)
 	request.result = resultCh

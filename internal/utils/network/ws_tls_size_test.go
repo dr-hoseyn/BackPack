@@ -21,6 +21,8 @@ type wsTLSRecordConn struct {
 	records atomic.Int64
 }
 
+func (c *wsTLSRecordConn) UnderlyingConn() net.Conn { return c.Conn }
+
 func (c *wsTLSRecordConn) Write(p []byte) (int, error) {
 	// Go TLS emits one record per raw Write. Handshake/upgrade writes are
 	// excluded by taking the counter only after the WebSocket is ready.

@@ -4,6 +4,7 @@ set -eu
 : "${HY_REPS:=3}"
 : "${HY_CARRIERS:=1}"
 [ "$HY_CARRIERS" -ge 1 ] && [ "$HY_CARRIERS" -le 16 ] || exit 2
+export HY_FRAME_SIZE=${HY_FRAME_SIZE:-16384}
 export HY_CARRIERS
 : "${HY_SECONDS:=3}"
 : "${HY_BIN:=$PWD/net.test}"
@@ -21,6 +22,7 @@ grep -m1 'model name' /proc/cpuinfo
 grep 'MemTotal' /proc/meminfo
 ip -V
 tc -V
+echo "HY_FRAME_SIZE=$HY_FRAME_SIZE"
 echo "HY_CARRIERS=$HY_CARRIERS"
 echo "GOMAXPROCS=$GOMAXPROCS reps=$HY_REPS seconds=$HY_SECONDS"
 setup() {
@@ -120,6 +122,7 @@ while [ "$rep" -le "$HY_REPS" ]; do
  run paced 8 4096
  run pacedSingle 1 65536
  run pacedBulk 16 65536
+ run pacedNear 16 65536
  run idle 1000 64
  run churn 8 512
  run gc 128 16384

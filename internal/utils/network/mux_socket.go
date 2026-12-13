@@ -215,3 +215,19 @@ func (c *muxTCPSocket) WriteBuffers(p [][]byte) (int, error) {
 	c.buffers = saved[:0]
 	return c.writeResult(int(n), want, err, p[0])
 }
+
+// WriteOwnedFrame consumes one private smux buffer synchronously.
+func (c *muxVectorSocket) WriteOwnedFrame(header, storage []byte) (int, error) {
+	if len(header) != smuxHeaderSize || len(storage) < smux.FrameHeadroom {
+		return 0, io.ErrShortBuffer
+	}
+	ws, ok := c.writer.(*webSocketStream)
+	if !ok {
+		return c.WriteBuffers([][]byte{header, storage[smux.FrameHeadroom:]})
+	}
+	if err := c.prepareWrite(); err != nil {
+		return c.result(0, err)
+	}
+	n, err := ws.writeOwned(header, storage)
+	return c.writeResult(n, len(storage)-smux.FrameHeadroom+len(header), err, header)
+}
