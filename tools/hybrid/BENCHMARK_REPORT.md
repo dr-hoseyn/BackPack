@@ -4,7 +4,7 @@
 
 ## Deployment decision
 
-Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The short exchanges on the actual single-interface route favored TLS Mux among encrypted transports. Large raw transfers stalled on that route in both TCP and MPTCP. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
+Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
 ## Two real Linux hosts, one external interface each
 
@@ -24,6 +24,50 @@ The live BackPack carrier test used one stream, four sequential verified 4 KiB e
 | MPTCP TLS Mux | 376.19 / 408.49 / 396.59 | 396.59 | 0.6610 | 1 |
 
 In the first run the server verified all data. The client failed to read a final receipt on three WSSMux and two TLS Mux samples after the sender closed immediately. The second run used a two-way receipt and a 250 ms client hold outside the timer. The error did not recur. Both raw runs are retained. The final round passed 12/12 on both peers. No 10k or 25k load was applied to live servers.
+
+## Direct single-interface WAN follow-up
+
+The same two hosts ran commit f71e3b39 on 13 December 2026. **65/120 one-way transactions and 0/12 extended echo trials passed both peers.** No mode completed an upload of 64 KiB or more in these trials. MPTCP TLS Mux was the only encrypted mode to complete all three 1 MiB downloads. The result rules out recommending Hybrid as the default on this route.
+
+Download means listener to dialer. Upload means dialer to listener. The same host initiated every connection. Each cell gives paired passes out of three and median payload Mbps where all three passed. A blank rate means insufficient complete samples. WSSMux here uses the PR build. The separate release comparison below uses f7c84a5f.
+
+| Direction | Payload | WSSMux | Native MPTCP | Hybrid | MPTCP TLS Mux |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Download | 16 KiB | 3/3 · 1.0741 | 3/3 · 0.6903 | 3/3 · 0.6896 | 3/3 · 0.6816 |
+| Download | 32 KiB | 3/3 · 1.1620 | 3/3 · 1.1590 | 3/3 · 1.2585 | 3/3 · 1.1386 |
+| Download | 64 KiB | 1/3 | 2/3 | 3/3 · 1.6780 | 3/3 · 1.7115 |
+| Download | 256 KiB | 0/3 | 3/3 · 3.8822 | 2/3 | 3/3 · 4.2988 |
+| Download | 1 MiB | 0/3 | 3/3 · 11.4167 | 0/3 | 3/3 · 11.2286 |
+| Upload | 16 KiB | 3/3 · 1.1481 | 3/3 · 0.7124 | 3/3 · 1.0709 | 3/3 · 1.0543 |
+| Upload | 32 KiB | 1/3 | 3/3 · 1.1935 | 2/3 | 0/3 |
+| Upload | 64 KiB | 0/3 | 0/3 | 0/3 | 0/3 |
+| Upload | 256 KiB | 0/3 | 0/3 | 0/3 | 0/3 |
+| Upload | 1 MiB | 0/3 | 0/3 | 0/3 | 0/3 |
+
+### Where transfers stopped
+
+- **Hybrid 1 MiB downloads** delivered all 1,048,576 bytes with the correct digest in all three trials. The receiver finished its local digest write in 695–711 ms. The sender timed out waiting for that digest in every trial. Its subflow recorded 596,350 / 616,668 / 620,602 acknowledged bytes and five retransmissions each. The failed 256 KiB trial delivered 131,072 application bytes.
+- **WSSMux downloads** stopped at 131,040 application bytes in all six 256 KiB and 1 MiB trials. All three 64 KiB downloads reached the receiver, but only one completed both peers. A separate native 64 KiB download rejected a protocol 6 socket at setup. It stays in the denominator.
+- **Uploads** failed in 36/36 attempts at 64 KiB, 256 KiB and 1 MiB. For 1 MiB, native MPTCP delivered 42,600 / 48,280 / 49,700 bytes before timeout. All mux receivers returned zero application bytes. Kernel counters still showed partial reception on MPTCP carriers. A partial frame can leave a stream reader with zero bytes. Neither a successful local write nor an incomplete read determines how many bytes reached the peer's kernel.
+- The observations show strong directional asymmetry. Retransmissions and stalled acknowledgements cannot by themselves locate the fault. The hosts had unrelated traffic. These small bursts do not support a WAN CPU/Gbps ranking, a saturation estimate or a tail latency comparison.
+
+### Repeated traffic on the same connection
+
+The listener attempted 32 sequential 4 KiB challenges on one stream with a 14-second stream deadline. Each reply had to match before the next request. Counts below are fully verified round trips per trial. Each trial required a further two-way receipt.
+
+| Metric | WSSMux | Native MPTCP | Hybrid | MPTCP TLS Mux |
+| --- | ---: | ---: | ---: | ---: |
+| Completed rounds out of 32 | 4 / 4 / 4 | 7 / 6 / 7 | 5 / 5 / 5 | 8 / 6 / 5 |
+| Median rounds | 4 | 7 | 5 | 6 |
+| Paired passes | 0/3 | 0/3 | 0/3 | 0/3 |
+
+### Method and verification
+
+One fresh carrier and one stream per trial, three rotated repetitions, one established subflow on successful MPTCP sockets. Linux 6.8 and 7.0 used the direct IPv4 path. WSSMux, Hybrid and MPTCP TLS Mux verified the same temporary server certificate with TLS 1.3. Native MPTCP was a plaintext control. The mux frame limit was 65,535 bytes, with 32 MiB receive and 1 MiB stream buffers. These are transport tests without backend sockets.
+
+Each burst used one deterministic pseudorandom write and a 10-second transfer deadline. Timing started after synchronization and included sender hashing, payload transmission and receipt of the receiver's SHA-256 digest. Separate final receipts occurred outside the timer. Both subtests had to pass with complete verified data and, for MPTCP, a verified subflow on both ends. The longest 12-trial invocation took 171.70 seconds. The Go test and external process limits were 470 and 490 seconds respectively.
+
+[Paired measurements and failure messages](wan-results.json) retain the 132 paired trials and a separate aborted launch after a local port collision. Endpoint addresses are redacted. The local bundle also retains both raw logs, harnesses and checksums. Separately, seven Linux test groups in short mode with selected CLI and end-to-end cases yielded 887 top-level passes and 17 skips. An earlier guest lacked source files for 12 checks. Running the same binaries from populated package directories resolved those failures.
 
 ## Direct comparison with the original WSSMux release
 
