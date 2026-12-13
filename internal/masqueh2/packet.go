@@ -52,8 +52,13 @@ type Conn struct {
 func newConn(ctx context.Context) *Conn {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Conn{ctx: ctx, cancel: cancel, sessions: make(map[string]*session), pending: make(map[net.Conn]bool), in: make(chan packet, 64), wake: make(chan struct{}), writes: make(map[*writeOperation]bool)}
-	context.AfterFunc(ctx, func() { c.Close() })
 	return c
+}
+
+// Arm shutdown only after the listener or initial session is installed and
+// counted. AfterFunc may run immediately, even before registration returns.
+func (c *Conn) watchCancellation() {
+	context.AfterFunc(c.ctx, func() { c.Close() })
 }
 
 func tlsConfig(cfg *tls.Config) (*tls.Config, error) {
@@ -140,6 +145,7 @@ func Dial(ctx context.Context, addr, target, token string, cfg *tls.Config) (*Co
 		{Name: ":method", Value: "CONNECT"}, {Name: ":protocol", Value: "connect-udp"}, {Name: ":scheme", Value: "https"}, {Name: ":authority", Value: addr}, {Name: ":path", Value: path},
 		{Name: "capsule-protocol", Value: "?1"}, {Name: "authorization", Value: authorization(token), Sensitive: true},
 	}, nil)
+	c.watchCancellation()
 	select {
 	case err := <-s.ready:
 		if err != nil {
@@ -163,6 +169,9 @@ func Listen(ctx context.Context, addr, target, token string, cfg *tls.Config) (*
 	}
 	cfg, err = tlsConfig(cfg)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	l, err := tls.Listen("tcp", addr, cfg)
@@ -219,6 +228,11 @@ func Listen(ctx context.Context, addr, target, token string, cfg *tls.Config) (*
 			}()
 		}
 	}()
+	c.watchCancellation()
+	if err := ctx.Err(); err != nil {
+		c.Close()
+		return nil, err
+	}
 	return c, nil
 }
 
