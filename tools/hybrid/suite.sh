@@ -112,6 +112,7 @@ while [ "$rep" -le "$HY_REPS" ]; do
  run c100 100 64
  run c1k 1000 64
  run c10k 10000 64
+ run paced25k 25000 64
  run c25k 25000 64
  rep=$((rep+1))
 done

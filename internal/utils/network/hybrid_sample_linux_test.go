@@ -304,8 +304,14 @@ func TestHybridSample(t *testing.T) {
 				c = nil
 			}
 			for {
-				if scenario == "paced" {
+				if scenario == "paced" || scenario == "paced25k" {
 					due := start.Add(time.Duration(r.ops) * 10 * time.Millisecond)
+					if scenario == "paced25k" {
+						// One echo per stream per second in 25 evenly spaced
+						// cohorts. Use an odd cohort count to spread each burst
+						// across both carriers and both stream-ID parities.
+						due = start.Add(time.Duration(i%25)*40*time.Millisecond + time.Duration(r.ops)*time.Second)
+					}
 					if !due.Before(end) {
 						break
 					}

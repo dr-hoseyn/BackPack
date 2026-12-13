@@ -60,13 +60,19 @@ active subflow RTT or the fastest known RTT while all paths are idle.
 This policy only affects new streams. Linux selects subflows for packets.
 
 On a strict framed v2 WSSMux session, the sender takes a variable number of
-ready frames in round-robin order. At session creation with GOMAXPROCS up to two, the frame limit rises
-from 16 to 64 as the queue fills and queue admission takes a bounded snapshot.
-With greater parallelism, it keeps 16-frame batches and short per-item lock
-holds to limit writer contention. The 16 KiB budget still allows one larger frame to progress.
-It never waits to fill a batch. A fixed array references existing payloads for
-one synchronous WebSocket write. A bounded semaphore hands released payload
-slots to waiting writers. The payload budget stays at 2,049 per session.
+ready frames in round-robin order. The frame limit rises from 16 to 64 as
+the queue fills. The 16 KiB budget still allows one larger frame to progress.
+The sender never waits to fill a batch. A fixed array references existing
+payloads for one synchronous WebSocket write. A writer waits for the wire
+result, subject to the existing deadline and cancellation rules.
+
+With GOMAXPROCS above two at session creation, 32 groups of stream IDs
+share independent admission and terminal signals. Each has 64 slots for
+larger payloads and 512 slots for payloads up to 256 bytes. This caps
+additional small payload storage at 4 MiB per sending endpoint per carrier.
+The admission channel also reserves space for 18,433 request descriptors
+even at idle. A skewed stream distribution can exhaust a single group.
+At one or two processors, the existing shared 2,049 payload slots remain.
 Write-credit waiters are created on the first exhausted stream window.
 v1 and unframed peers retain the single-frame path. No wire flags were added.
 
@@ -88,6 +94,7 @@ HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-scale
 HY_CARRIERS=2 HY_CASES='multi mixed loss unequal c25k' HY_SECONDS=3 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-pool
 HY_CARRIERS=2 GOMAXPROCS=4 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-4cpu
+HY_CARRIERS=2 GOMAXPROCS=8 HY_CASES='c25k paced25k' HY_SECONDS=5 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-8cpu
 HY_AB=1 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-paired
 HY_CASES='failure loss unequal' HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-wan
 ```
@@ -100,6 +107,12 @@ records each carrier's measurements for multi-carrier runs. Native mode
 always uses independent connections. Use separate report directories for
 different widths or CPU configurations. Static striping isolates data
 transfer from admission. Live selection is exercised separately.
+
+The c25k case sends 64-byte echoes continuously. The paced25k case uses
+the same stream count and message size with one echo per second per stream
+in 25 cohorts spaced 40 ms apart. This offers 25.6 Mbps bidirectionally.
+Compare achieved throughput and elapsed time before comparing core usage.
+Latency starts at each actual send, so scheduling delay before it is excluded.
 
 The default suite rotates all four modes. HY_AB=1 alternates the order of
 Hybrid with the previous single-frame sender and optimized Hybrid. This

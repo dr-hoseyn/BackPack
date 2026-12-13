@@ -68,7 +68,7 @@ func (s *Session) finishBatch(requests []writeRequest, used, written int, err er
 	for i := range requests {
 		r := &requests[i]
 		size := r.wireSize()
-		s.releaseWritePayload(r.payload)
+		s.releaseWritePayload(r.payload, r.frame.sid)
 		if r.result != nil {
 			n := min(max(written-headerSize, 0), size-headerSize)
 			r.result <- writeResult{n: n, err: err}
@@ -124,7 +124,7 @@ func (s *Session) sendBatches() {
 		buf = make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
 	}
 	limit := maxBatchFrames
-	if s.wideBatches {
+	if s.payloadSlots != nil {
 		limit = vectorLimit
 	}
 	requests := make([]writeRequest, limit)
@@ -137,7 +137,7 @@ func (s *Session) sendBatches() {
 				// Grow only when there is already a backlog. Leave at least
 				// one more batch for the next turn under sustained load.
 				size := maxBatchFrames
-				if s.wideBatches {
+				if s.payloadSlots != nil {
 					size = min(vectorLimit, max(maxBatchFrames, s.sq.Len()/2))
 				}
 				n, full := s.sq.takeBatch(requests[:size])

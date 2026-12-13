@@ -99,11 +99,56 @@ type writeRequest struct {
 	payload  *[]byte
 }
 
-func (s *Session) releaseWritePayload(payload *[]byte) {
+const (
+	ioStripes       = 32
+	smallFrameLimit = 256
+	// At most 4 MiB of extra payload per direction, even on a stalled link.
+	smallFrameSlots = 16 << 10
+)
+
+func newIOStripes() []ioStripe {
+	stripes := make([]ioStripe, ioStripes)
+	for i := range stripes {
+		stripes[i] = ioStripe{
+			slots:    make(chan struct{}, maxWritePayloads/ioStripes),
+			small:    make(chan struct{}, smallFrameSlots/ioStripes),
+			closed:   make(chan struct{}),
+			readErr:  make(chan struct{}),
+			writeErr: make(chan struct{}),
+			protoErr: make(chan struct{}),
+		}
+	}
+	return stripes
+}
+
+// A blocking select takes the locks of every participating channel.
+// Split the fan-out for busy framed carriers without duplicating frames.
+type ioStripe struct {
+	slots, small, closed, readErr, writeErr, protoErr chan struct{}
+}
+
+func (sh ioStripe) admission(size int) chan struct{} {
+	if size <= smallFrameLimit && sh.small != nil {
+		return sh.small
+	}
+	return sh.slots
+}
+
+func (s *Session) stripe(id uint32) ioStripe {
+	if len(s.stripes) != 0 {
+		// Stream IDs advance by two on each side.
+		return s.stripes[(id>>1)%uint32(len(s.stripes))]
+	}
+	return ioStripe{slots: s.payloadSlots, closed: s.die, readErr: s.chSocketReadError,
+		writeErr: s.chSocketWriteError, protoErr: s.chProtoError}
+}
+
+func (s *Session) releaseWritePayload(payload *[]byte, id uint32) {
 	if payload != nil {
+		size := len(*payload)
 		defaultAllocator.Put(payload)
 		if s.payloadSlots != nil {
-			<-s.payloadSlots
+			<-s.stripe(id).admission(size)
 			return
 		}
 		if s.writePayloads.Add(-1) == maxWritePayloads-1 {
@@ -156,9 +201,9 @@ type Session struct {
 	receiveActivity atomic.Int32       // activity observed by the keepalive timeout
 	acceptDeadline  *deadline.Deadline // deadline for Accept()
 
-	requestID         atomic.Uint32     // Monotonic increasing write request ID
-	writeReqLock      sync.RWMutex      // fences write request admission during shutdown
-	wideBatches       bool              // permit longer queue drains on small runtimes
+	requestID         atomic.Uint32 // Monotonic increasing write request ID
+	writeReqLock      sync.RWMutex  // fences write request admission during shutdown
+	stripes           []ioStripe
 	payloadSlots      chan struct{}     // bounded admission for vector batches
 	writePayloads     atomic.Int32      // owned data buffers, including writers awaiting admission
 	writePayloadReady chan struct{}     // signals that a full payload budget has room
@@ -180,16 +225,21 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	s.chAccepts = make(chan *stream, defaultAcceptBacklog)
 	s.bucket = int32(config.MaxReceiveBuffer)
 	s.bucketNotify = make(chan struct{}, 1)
-	s.shaper = make(chan writeRequest, maxShaperSize)
+	queueSize := maxShaperSize
 	if _, ok := conn.(frameBatchWriter); ok && config.BatchWrites {
 		s.payloadSlots = make(chan struct{}, maxWritePayloads)
-		// Waking many competing writers at once increases scheduler
-		// contention on wider runtimes. Keep the original short turns
-		// there. Take a single snapshot for both sides of this queue.
-		s.wideBatches = runtime.GOMAXPROCS(0) <= 2
+		// Keep the narrow runtime's original memory footprint. With more
+		// CPUs, make room for a burst of small frames without forcing a
+		// second wait on the shared admission channel. The scheduler still
+		// takes bounded turns and a writer still waits for the wire result.
+		if runtime.GOMAXPROCS(0) > 2 {
+			s.stripes = newIOStripes()
+			queueSize = smallFrameSlots + maxWritePayloads
+		}
 	} else {
 		s.writePayloadReady = make(chan struct{}, 1)
 	}
+	s.shaper = make(chan writeRequest, queueSize)
 	s.chSocketReadError = make(chan struct{})
 	s.chSocketWriteError = make(chan struct{})
 	s.chProtoError = make(chan struct{})
@@ -358,6 +408,9 @@ func (s *Session) beginClose() bool {
 	s.dieOnce.Do(func() {
 		s.closed.Store(1)
 		close(s.die)
+		for i := range s.stripes {
+			close(s.stripes[i].closed)
+		}
 		once = true
 	})
 
@@ -432,6 +485,9 @@ func (s *Session) notifyReadError(err error) {
 	s.socketReadErrorOnce.Do(func() {
 		s.socketReadError = err
 		close(s.chSocketReadError)
+		for i := range s.stripes {
+			close(s.stripes[i].readErr)
+		}
 	})
 }
 
@@ -440,6 +496,9 @@ func (s *Session) notifyWriteError(err error) {
 	s.socketWriteErrorOnce.Do(func() {
 		s.socketWriteError = err
 		close(s.chSocketWriteError)
+		for i := range s.stripes {
+			close(s.stripes[i].writeErr)
+		}
 	})
 }
 
@@ -448,6 +507,9 @@ func (s *Session) notifyProtoError(err error) {
 	s.protoErrorOnce.Do(func() {
 		s.protoError = err
 		close(s.chProtoError)
+		for i := range s.stripes {
+			close(s.stripes[i].protoErr)
+		}
 	})
 }
 
@@ -753,7 +815,7 @@ func (s *Session) shaperLoop() {
 			return
 		case r := <-chShaper:
 			var wakeSender bool
-			if s.wideBatches {
+			if s.payloadSlots != nil {
 				// There is a single consumer. Drain a bounded snapshot under
 				// one queue lock, without starving the sender.
 				s.sq.mu.Lock()
@@ -799,7 +861,7 @@ func (s *Session) discardPendingWrites(err error) {
 	for {
 		select {
 		case req := <-s.shaper:
-			s.releaseWritePayload(req.payload)
+			s.releaseWritePayload(req.payload, req.frame.sid)
 			select {
 			case req.result <- writeResult{err: err}:
 			default:
@@ -818,7 +880,7 @@ drainQueue:
 		if !ok {
 			return
 		}
-		s.releaseWritePayload(req.payload)
+		s.releaseWritePayload(req.payload, req.frame.sid)
 		select {
 		case req.result <- writeResult{err: err}:
 		default:
@@ -918,7 +980,7 @@ EVENT_LOOP:
 					err: err,
 				}
 
-				s.releaseWritePayload(request.payload)
+				s.releaseWritePayload(request.payload, request.frame.sid)
 				if request.result != nil {
 					request.result <- result
 				}
@@ -1070,23 +1132,25 @@ func (s *Session) notifyWritePayloadReady() {
 	}
 }
 
-func reserveWritePayload[T any](s *Session, deadline <-chan T, stop <-chan struct{}) error {
+func reserveWritePayload[T any](s *Session, id uint32, size int, deadline <-chan T, stop <-chan struct{}) error {
 	// A batch can free many slots in one pass. Hand them directly to
 	// blocked writers instead of relaying a single wakeup among them.
 	if s.payloadSlots != nil {
+		sh := s.stripe(id)
+		slots := sh.admission(size)
 		select {
-		case s.payloadSlots <- struct{}{}:
+		case slots <- struct{}{}:
 			return nil
 		default:
 		}
 		select {
-		case s.payloadSlots <- struct{}{}:
+		case slots <- struct{}{}:
 			return nil
-		case <-s.die:
+		case <-sh.closed:
 			return io.ErrClosedPipe
 		case <-stop:
 			return io.ErrClosedPipe
-		case <-s.chSocketWriteError:
+		case <-sh.writeErr:
 			return s.socketWriteError
 		case <-deadline:
 			return ErrTimeout
@@ -1127,7 +1191,7 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 	if f.cmd == cmdPSH && len(f.data) > 0 {
 		// Reserve storage before copying so concurrent writers waiting for
 		// shaper space cannot grow the number of copies beyond its limit.
-		if err := reserveWritePayload(s, deadline, stop.local); err != nil {
+		if err := reserveWritePayload(s, f.sid, len(f.data), deadline, stop.local); err != nil {
 			return nil, err
 		}
 		// Once queued, a frame can outlive Write on timeout or shutdown.
@@ -1140,19 +1204,20 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 	request.result = resultCh
 	request.seq = s.requestID.Add(1)
 	if err := sendWriteRequest(s, request, deadline, stop); err != nil {
-		s.releaseWritePayload(request.payload)
+		s.releaseWritePayload(request.payload, request.frame.sid)
 		resultChanPool.Put(resultCh)
 		return nil, err
 	}
 	return resultCh, nil
 }
 
-func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T, admittedBytes int, stop writeCancellation) (int, error) {
+func waitWriteFrame[T any](s *Session, id uint32, resultCh chan writeResult, deadline <-chan T, admittedBytes int, stop writeCancellation) (int, error) {
+	sh := s.stripe(id)
 	select {
 	case result := <-resultCh:
 		resultChanPool.Put(resultCh)
 		return result.n, result.err
-	case <-s.die:
+	case <-sh.closed:
 		// sendLoop may still deliver this request's result; keep the channel
 		// out of the pool to prevent another request from reusing it.
 		return 0, io.ErrClosedPipe
@@ -1162,7 +1227,7 @@ func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-cha
 		return admittedBytes, io.ErrClosedPipe
 	case <-stop.peer:
 		return 0, io.ErrClosedPipe
-	case <-s.chSocketWriteError:
+	case <-sh.writeErr:
 		// sendLoop may still deliver this request's result; keep the channel
 		// out of the pool to prevent another request from reusing it.
 		return 0, s.socketWriteError
@@ -1185,5 +1250,5 @@ func writeFrameUntilStop[T any](s *Session, f Frame, deadline <-chan T, class CL
 	if err != nil {
 		return 0, err
 	}
-	return waitWriteFrame(s, resultCh, deadline, 0, stop)
+	return waitWriteFrame(s, f.sid, resultCh, deadline, 0, stop)
 }

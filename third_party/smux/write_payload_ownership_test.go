@@ -183,7 +183,7 @@ func TestHybridFirstCreditWakeup(t *testing.T) {
 		st.update(0, 1024)
 		select {
 		case r := <-sess.shaper:
-			sess.releaseWritePayload(r.payload)
+			sess.releaseWritePayload(r.payload, r.frame.sid)
 			r.result <- writeResult{n: 1}
 		case <-time.After(time.Second):
 			t.Fatal("missed first credit")
@@ -211,7 +211,7 @@ func TestHybridCreditDeadline(t *testing.T) {
 func TestHybridQueueTurnLimit(t *testing.T) {
 	original := runtime.GOMAXPROCS(0)
 	defer runtime.GOMAXPROCS(original)
-	for _, procs := range []int{2, 4} {
+	for _, procs := range []int{2, 4, 8} {
 		runtime.GOMAXPROCS(procs)
 		a, b := net.Pipe()
 		wire := &heldPayloadWire{Conn: a}
@@ -225,7 +225,9 @@ func TestHybridQueueTurnLimit(t *testing.T) {
 			b.Close()
 			t.Fatal(err)
 		}
-		if session.wideBatches != (procs == 2) {
+		if session.payloadSlots == nil || (len(session.stripes) > 0) != (procs > 2) ||
+			(procs > 2 && cap(session.shaper) != smallFrameSlots+maxWritePayloads) ||
+			(procs == 2 && cap(session.shaper) != maxShaperSize) {
 			t.Errorf("unexpected turn limit for %d", procs)
 		}
 		session.Close()

@@ -659,14 +659,15 @@ func (s *stream) waitRead() error {
 		}
 	}
 	var carrierErr error
+	sh := s.sess.stripe(s.id)
 	select {
 	case <-s.chReaderWakeup: // A read condition may have changed.
 		return nil
 	case <-s.chFinEvent:
 		return s.readAfterPeerFIN()
-	case <-s.sess.chSocketReadError:
+	case <-sh.readErr:
 		carrierErr = s.sess.socketReadError
-	case <-s.sess.chProtoError:
+	case <-sh.protoErr:
 		carrierErr = s.sess.protoError
 	case <-s.readDeadline.Done():
 		return ErrTimeout
@@ -878,7 +879,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	}
 	// A forced close releases the writer without taking the admitted frame
 	// out of the send queue. Graceful FIN must let that frame finish in order.
-	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{local: s.chWriteAborted})
+	return waitWriteFrame(s.sess, s.id, result, deadline, int(size), writeCancellation{local: s.chWriteAborted})
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
@@ -927,7 +928,7 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	_, err = waitWriteFrame(s.sess, result, timer.C, 0, stop)
+	_, err = waitWriteFrame(s.sess, s.id, result, timer.C, 0, stop)
 	s.tryHalfCloseCleanup()
 	return err
 }

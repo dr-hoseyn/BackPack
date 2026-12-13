@@ -157,25 +157,25 @@ func TestHybridVectorPayloads(t *testing.T) {
 func TestHybridPayloadBudget(t *testing.T) {
 	s := &Session{payloadSlots: make(chan struct{}, maxWritePayloads), die: make(chan struct{}), chSocketWriteError: make(chan struct{})}
 	for range maxWritePayloads {
-		if err := reserveWritePayload[struct{}](s, nil, nil); err != nil {
+		if err := reserveWritePayload[struct{}](s, 0, 1, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	closed := make(chan struct{})
 	close(closed)
-	if err := reserveWritePayload(s, closed, nil); err != ErrTimeout {
+	if err := reserveWritePayload(s, 0, 1, closed, nil); err != ErrTimeout {
 		t.Fatal(err)
 	}
-	if err := reserveWritePayload[struct{}](s, nil, closed); err != io.ErrClosedPipe {
+	if err := reserveWritePayload[struct{}](s, 0, 1, nil, closed); err != io.ErrClosedPipe {
 		t.Fatal(err)
 	}
-	s.releaseWritePayload(defaultAllocator.Get(1))
-	if err := reserveWritePayload[struct{}](s, nil, nil); err != nil {
+	s.releaseWritePayload(defaultAllocator.Get(1), 0)
+	if err := reserveWritePayload[struct{}](s, 0, 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.socketWriteError = io.ErrUnexpectedEOF
 	close(s.chSocketWriteError)
-	if err := reserveWritePayload[struct{}](s, nil, nil); err != io.ErrUnexpectedEOF {
+	if err := reserveWritePayload[struct{}](s, 0, 1, nil, nil); err != io.ErrUnexpectedEOF {
 		t.Fatal(err)
 	}
 	if len(s.payloadSlots) != maxWritePayloads {

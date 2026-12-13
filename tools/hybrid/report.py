@@ -11,6 +11,7 @@ LABELS = dict(zip(MODES, ("WSSMux", "MPTCP", "Hybrid", "MPTCP TLS Mux")))
 LABELS["hybrid-old"] = "Hybrid without batching"
 METRICS = {
     "Mbps": "Payload throughput in Mbps",
+    "ops": "Completed echoes",
     "cpu_cores": "CPU cores",
     "cpu_pct": "CPU percent of one core",
     "cpu_per_Gbps": "Cores per Gbps",
@@ -87,6 +88,7 @@ def parse(path):
                 and all(active[k] == data.get(k) for k in ("case", "mode", "n", "size"))
                 and (case, mode, int(rep)) == (active["case"], active["mode"], active["rep"])
                 and data.get("window_s") == int(active["duration"][:-1])
+                and (case != "paced25k" or data.get("ops") == active["n"] * data["window_s"])
                 and (mode == "wssmux" or len(data.get("initial_paths", [])) >= 2))
             active = None
         elif line == "SUITE_DONE":
