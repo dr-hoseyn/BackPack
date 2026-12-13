@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -152,5 +153,56 @@ func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
 				t.Fatalf("remaining bytes = (%q, %v), want (%q, nil)", got, err, tail)
 			}
 		})
+	}
+}
+
+// Race first publication against returning credit. A missed notification
+// would strand the writer when the peer has no further updates to send.
+func TestHybridFirstCreditWakeup(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	sess := &Session{config: cfg, payloadSlots: make(chan struct{}, 2), shaper: make(chan writeRequest, 2), die: make(chan struct{})}
+	for i := range 128 {
+		st := newStream(uint32(2*i+1), 1024, sess)
+		atomic.StoreUint32(&st.peerWindow, 0)
+		if st.writerReady.Load() {
+			t.Fatal("unexpected initial waiter")
+		}
+		done := make(chan error, 1)
+		go func() { _, err := st.Write([]byte("x")); done <- err }()
+		if i%2 == 0 {
+			deadline := time.Now().Add(time.Second)
+			for !st.writerReady.Load() {
+				if time.Now().After(deadline) {
+					t.Fatal("no credit waiter")
+				}
+				time.Sleep(time.Microsecond)
+			}
+		}
+		st.update(0, 1024)
+		select {
+		case r := <-sess.shaper:
+			sess.releaseWritePayload(r.payload)
+			r.result <- writeResult{n: 1}
+		case <-time.After(time.Second):
+			t.Fatal("missed first credit")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHybridCreditDeadline(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	sess := &Session{config: cfg, payloadSlots: make(chan struct{}, 2)}
+	st := newStream(1, 1024, sess)
+	atomic.StoreUint32(&st.peerWindow, 0)
+	if err := st.SetWriteDeadline(time.Now().Add(5 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.Write([]byte("x")); n != 0 || !errors.Is(err, ErrTimeout) {
+		t.Fatal(n, err)
 	}
 }

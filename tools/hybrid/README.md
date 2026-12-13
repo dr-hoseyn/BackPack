@@ -48,11 +48,24 @@ for endpoint provisioning. The app does not set routes or kernel parameters.
 A lost subflow can be recovered inside Linux. A completely lost carrier
 terminates its streams. New streams can use a replacement carrier. No replay.
 
-On a strict framed v2 WSSMux session, the sender takes up to 16 ready frames
-in round-robin order within 16 KiB, allowing one larger frame to make progress.
+On strict WSSMux the server samples MPTCP subflows during carrier selection
+at most once per 50 ms per candidate. It combines existing socket pressure
+with active subflow loss, timeout retries, and delay spread. After a drop
+from multiple paths to one, a carrier yields to a healthy sibling for up to
+five seconds. A sole available carrier remains usable. A slow idle backup
+does not by itself cost a penalty. A failed sample uses ordinary socket
+pressure and clears the RTT estimate. Negotiation still fails closed.
+The existing optional BP_WSSMUX_RTT_PREFERENCE=1 setting uses the slowest
+active subflow RTT or the fastest known RTT while all paths are idle.
+This policy only affects new streams. Linux selects subflows for packets.
+
+On a strict framed v2 WSSMux session, the sender takes a variable number of
+ready frames in round-robin order. The frame limit rises from 16 to 64 as
+the queue fills. The 16 KiB budget still allows one larger frame to progress.
 It never waits to fill a batch. A fixed array references existing payloads for
 one synchronous WebSocket write. A bounded semaphore hands released payload
 slots to waiting writers. The payload budget stays at 2,049 per session.
+Write-credit waiters are created on the first exhausted stream window.
 v1 and unframed peers retain the single-frame path. No wire flags were added.
 
 To roll back C, drain traffic, clear both flags on both peers, and restart
@@ -71,9 +84,20 @@ the two peers. Review the checkout before running privileged tests.
 ```sh
 HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-scale
+HY_CARRIERS=2 HY_CASES='multi mixed loss unequal c25k' HY_SECONDS=3 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-pool
+HY_CARRIERS=2 GOMAXPROCS=4 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-4cpu
 HY_AB=1 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-paired
 HY_CASES='failure loss unequal' HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-wan
 ```
+
+HY_CARRIERS sets the carrier count for A, C and D from 1 to 16, capped at
+the number of workers. It defaults to one. The benchmark stripes workers
+across the pool with a rotation for mixed sizes. Every MPTCP carrier must
+start with at least two established paths. The array initial_carrier_paths
+records each carrier's measurements for multi-carrier runs. Native mode
+always uses independent connections. Use separate report directories for
+different widths or CPU configurations. Static striping isolates data
+transfer from admission. Live selection is exercised separately.
 
 The default suite rotates all four modes. HY_AB=1 alternates the order of
 Hybrid with the previous single-frame sender and optimized Hybrid. This
@@ -89,7 +113,7 @@ Each case uses a fresh process, new network namespaces and two veth pairs.
 The server signals its second address. The client can add one subflow.
 A and C use the repository's TLS WebSocket carrier fixture and
 production watched sessions. Mode B dials a separate strict tunnel socket
-per worker. Every initial native socket and the carriers of C and D must
+per worker. Every initial native socket and all carriers of C and D must
 establish at least two subflows. During churn, replacements must negotiate
 MPTCP but may close before the second subflow joins. The test verifies
 worker identity, sequence and all payload bytes. Sample windows exclude
@@ -127,6 +151,8 @@ tests write configuration under /etc/backpack. Use an isolated guest with
 that empty directory for those tests.
 
 ```sh
+go test -race -count=1 -timeout 8m github.com/xtaci/smux ./internal/utils/network ./internal/mptcpmux ./internal/server/transport \
+  -run 'Test(Hybrid|Batch|MuxQueueHybrid|PathPressure|WriteDeadlineReleasesCallerPayload)'
 BP_REQUIRE_MPTCP=1 go test -race -count=1 -timeout 8m ./cmd ./internal/e2e ./internal/utils/network \
   -run 'Test(StrictTransport|MPTCPRequest|WSMuxReceivePressure|WSMuxHalfClose|WSSMuxReplacesOne)'
 go test -count=1 -timeout 8m ./internal/mptcpmux ./internal/client/transport ./internal/server/transport ./internal/utils/handlers \

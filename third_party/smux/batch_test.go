@@ -182,3 +182,30 @@ func TestHybridPayloadBudget(t *testing.T) {
 		t.Fatal("budget changed")
 	}
 }
+
+func TestHybridFullVector(t *testing.T) {
+	var v frameVectors
+	sink := &batchSink{}
+	sess := &Session{config: DefaultConfig()}
+	requests := make([]writeRequest, vectorLimit)
+	for i := range requests {
+		requests[i].frame = Frame{2, cmdPSH, uint32(i*2 + 1), []byte{byte(i)}}
+	}
+	if err := sess.writeVectors(sink, &v, requests); err != nil {
+		t.Fatal(err)
+	}
+	if sink.calls != 1 || sink.Len() != vectorLimit*(headerSize+1) {
+		t.Fatal(sink.calls, sink.Len())
+	}
+	for i := range requests {
+		b := sink.Bytes()[i*(headerSize+1):]
+		if rawHeader(b[:headerSize]).StreamID() != uint32(2*i+1) || b[headerSize] != byte(i) {
+			t.Fatal(i)
+		}
+	}
+	for _, p := range v.parts {
+		if p != nil {
+			t.Fatal("retained payload")
+		}
+	}
+}

@@ -26,6 +26,7 @@ func TestHybridRejoin(t *testing.T) {
 	}
 	t.Logf("rejoin transport %s", mode)
 	p := makeHybridPair(t, mode)
+	pressure, rtt := HybridPressure(p.carrier, true)
 	var peers sync.WaitGroup
 	peers.Go(func() {
 		for {
@@ -76,6 +77,16 @@ func TestHybridRejoin(t *testing.T) {
 				t.Fatal(e)
 			}
 			if len(paths) == want {
+				// Expire the cached admission sample before each transition.
+				time.Sleep(wsMuxSampleInterval + time.Millisecond)
+				score := pressure()
+				if rtt == nil || rtt(time.Now()) <= 0 {
+					t.Fatal("missing live RTT")
+				}
+				if want == 1 && score < 4 {
+					t.Fatalf("withdrawn path penalty %d", score)
+				}
+				t.Logf("pressure %d RTT %v", score, rtt(time.Now()))
 				t.Logf("phase %d socket=%s established=%d paths=%+v", phase, p.carrier.LocalAddr(), len(paths), paths)
 				return
 			}

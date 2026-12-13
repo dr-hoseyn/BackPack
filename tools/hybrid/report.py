@@ -106,6 +106,9 @@ def aggregate(rows, modes=MODES):
         if r["valid"]:
             groups[r["case"], r["mode"]].append(r["metrics"])
     result = {}
+    procs = {r["metrics"].get("procs") for r in rows if r["valid"]}
+    if len(procs) > 1:
+        raise ValueError("Mixed GOMAXPROCS settings. Report separately.")
     for case, settings in configs.items():
         if len(settings) != 1:
             raise ValueError(f"{case} has incompatible workloads. Report separately.")
