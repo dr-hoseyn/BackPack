@@ -59,12 +59,24 @@ The existing optional BP_WSSMUX_RTT_PREFERENCE=1 setting uses the slowest
 active subflow RTT or the fastest known RTT while all paths are idle.
 This policy only affects new streams. Linux selects subflows for packets.
 
-On a strict framed v2 WSSMux session, the sender takes a variable number of
-ready frames in round-robin order. The frame limit rises from 16 to 64 as
-the queue fills. The 16 KiB budget still allows one larger frame to progress.
-The sender never waits to fill a batch. A fixed array references existing
-payloads for one synchronous WebSocket write. A writer waits for the wire
-result, subject to the existing deadline and cancellation rules.
+## Hybrid bulk transfer
+
+The strict framed v2 sender owns the scheduler and the socket write path.
+An isolated request skips the scheduling heap. With queued work, streams
+take round-robin turns and a short-frame batch can grow from 16 to 64
+frames without waiting to fill. For frame sizes of at least 8 KiB a
+single turn can admit up to 64 KiB from one write within the current
+credit window. The sender splits that owned buffer at the configured PSH
+limit. Writes still wait for the wire result or their existing deadline
+and cancellation signals. On timeout, admitted bytes cannot be retried.
+A larger turn can delay another ready stream.
+
+Ordinary v2 Read calls with asynchronous credit can take up to seven more
+already buffered pieces after reading at least 8 KiB. ReadCoalesced retains
+its two-piece behavior. In strict WSSMux, the listener and data dialer
+buffer up to 128 KiB of encrypted input per endpoint after the first large
+TLS read request. Verification happens before wrapping the accepted socket.
+The wrapper does not change TLS, WebSocket masking or smux wire framing.
 
 With GOMAXPROCS above two at session creation, 32 groups of stream IDs
 share independent admission and terminal signals. Each has 64 slots for
@@ -80,6 +92,23 @@ To roll back C, drain traffic, clear both flags on both peers, and restart
 them with the original WSSMux settings. Do not mix strict and plain peers.
 Mode B also requires restoring the original WSSMux transport and TLS settings.
 
+## Choosing carrier count on eight processors
+
+The example overlays in this folder are settings for an existing strict
+WSSMux deployment. Merge the corresponding keys into each peer. They omit
+addresses, credentials and port forwarding. These are starting points
+for testing. They leave the application defaults unchanged.
+
+* hybrid-bulk.toml uses six warm carriers for multi-stream transfers.
+* hybrid-fanout.toml uses two for large populations of short messages.
+* A single stream stays on one carrier. More sessions allow more
+  simultaneous streams and do not stripe one ordered stream over sockets.
+
+Both examples allow at least 25,000 streams across the pool. Check the
+server's max_connections, listener limits and file descriptor budget too.
+The runner distributes workers statically. Production placement uses live
+load and path health. Retest on the intended hosts before applying a cap.
+
 ## Reproduce
 
 Run on a disposable Linux host with CONFIG_MPTCP, iproute2 with MPTCP and
@@ -90,6 +119,8 @@ and uses sudo only for a private network and mount namespace containing
 the two peers. Review the checkout before running privileged tests.
 
 ```sh
+HY_CARRIER_SWEEP=1 GOMAXPROCS=8 HY_SECONDS=3 bash tools/hybrid/run.sh /tmp/hybrid-widths
+HY_CARRIERS=6 GOMAXPROCS=8 HY_CASES='single bulk pacedSingle pacedBulk' HY_SECONDS=4 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-bulk8
 HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-scale
 HY_CARRIERS=2 HY_CASES='multi mixed loss unequal c25k' HY_SECONDS=3 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-pool
@@ -99,6 +130,13 @@ HY_AB=1 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybri
 HY_CASES='failure loss unequal' HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-wan
 ```
 
+HY_CARRIER_SWEEP=1 runs three differently ordered passes over 1, 2, 4,
+6, 8, 12 and 16 carriers, only for Hybrid bulk and c25k. It replaces
+HY_REPS, HY_CASES and the fixed width. The report excludes incomplete
+widths from selection, preserves failures and exits nonzero for partial
+results. It records the best median throughput separately for each case.
+Review CPU cost and latency before choosing a profile.
+
 HY_CARRIERS sets the carrier count for A, C and D from 1 to 16, capped at
 the number of workers. It defaults to one. The benchmark stripes workers
 across the pool with a rotation for mixed sizes. Every MPTCP carrier must
@@ -107,6 +145,13 @@ records each carrier's measurements for multi-carrier runs. Native mode
 always uses independent connections. Use separate report directories for
 different widths or CPU configurations. Static striping isolates data
 transfer from admission. Live selection is exercised separately.
+
+The single, bulk and sustained cases send 64 KiB echoes with 1, 16 and
+16 workers. Sustained fixes the window at 20 seconds. The first two use
+HY_SECONDS. pacedSingle schedules 1,000 echoes/s. pacedBulk schedules
+250 echoes/s on each of 16 workers. Their offered rates are 1.048576 and
+4.194304 Gbps. The report checks completion counts. Compare CPU directly
+only when actual throughputs also match.
 
 The c25k case sends 64-byte echoes continuously. The paced25k case uses
 the same stream count and message size with one echo per second per stream

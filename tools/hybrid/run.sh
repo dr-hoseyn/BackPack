@@ -9,6 +9,10 @@ out=$(cd "$out" && pwd)
 export GOMAXPROCS=${GOMAXPROCS:-2}
 export HY_SECONDS=${HY_SECONDS:-2} HY_REPS=${HY_REPS:-3}
 export HY_CARRIERS=${HY_CARRIERS:-1}
+export HY_CARRIER_SWEEP=${HY_CARRIER_SWEEP:-0}
+if [[ "$HY_CARRIER_SWEEP" = 1 ]]; then
+ export HY_REPS=3 HY_CASES="bulk c25k"
+fi
 export HY_AB=${HY_AB:-0}
 export HY_CASES=${HY_CASES:-all} GOGC=${GOGC:-100}
 {
@@ -34,7 +38,11 @@ priv=()
 if (( EUID != 0 )); then priv=(sudo); fi
 rc=0
 "${priv[@]}" unshare --net --mount --fork env HY_ISOLATED=1 HY_BIN="$out/net.test" \
- HY_CARRIERS="$HY_CARRIERS" HY_AB="$HY_AB" HY_SECONDS="$HY_SECONDS" HY_REPS="$HY_REPS" HY_CASES="$HY_CASES" \
+ HY_CARRIER_SWEEP="$HY_CARRIER_SWEEP" HY_CARRIERS="$HY_CARRIERS" HY_AB="$HY_AB" HY_SECONDS="$HY_SECONDS" HY_REPS="$HY_REPS" HY_CASES="$HY_CASES" \
  GOGC="$GOGC" GOMAXPROCS="$GOMAXPROCS" sh tools/hybrid/suite.sh >"$out/raw.log" 2>&1 || rc=$?
-python3 tools/hybrid/report.py "$out" "$out/raw.log" || rc=1
+if [[ "$HY_CARRIER_SWEEP" = 1 ]]; then
+ python3 tools/hybrid/carriers.py "$out" "$out/raw.log" || rc=1
+else
+ python3 tools/hybrid/report.py "$out" "$out/raw.log" || rc=1
+fi
 exit "$rc"

@@ -1,0 +1,123 @@
+package smux
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+type bulkTestWire struct {
+	max     int
+	cut     int
+	lengths []int
+	data    []byte
+}
+
+func (w *bulkTestWire) WriteFrameBatch(parts [][]byte) (int, error) {
+	if len(parts) != 2 || len(parts[0]) != headerSize || parts[0][0] != 2 || parts[0][1] != cmdPSH ||
+		binary.LittleEndian.Uint32(parts[0][4:]) != 3 || int(binary.LittleEndian.Uint16(parts[0][2:])) != len(parts[1]) || len(parts[1]) > w.max {
+		return 0, ErrInvalidProtocol
+	}
+	w.lengths = append(w.lengths, len(parts[1]))
+	n := len(parts[1]) + headerSize
+	if w.cut >= 0 {
+		if w.cut < n {
+			n = w.cut
+		}
+		w.cut -= n
+	}
+	w.data = append(w.data, parts[1][:max(0, n-headerSize)]...)
+	return n, nil
+}
+
+func TestHybridBulkProgressAndRelease(t *testing.T) {
+	for _, size := range []int{8192, 16368, 32752, 65535} {
+		for _, cut := range []int{-1, 0, 3, size + headerSize + 4, size + 2*headerSize + 13} {
+			s := stripedTestSession()
+			s.config.MaxFrameSize = size
+			data := make([]byte, 65536)
+			for i := range data {
+				data[i] = byte(i * 7)
+			}
+			result, err := queueWriteFrame[struct{}](s, Frame{ver: 2, cmd: cmdPSH, sid: 3, data: data}, nil, CLSDATA, writeCancellation{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := <-s.shaper
+			w := &bulkTestWire{max: size, cut: cut}
+			var v frameVectors
+			err = s.writeVectors(w, &v, []writeRequest{r})
+			got := <-result
+			if err != got.err || (cut < 0 && (err != nil || got.n != len(data))) || (cut >= 0 && !errors.Is(err, io.ErrShortWrite)) {
+				t.Fatal(size, cut, err, got)
+			}
+			if len(w.lengths) > 8 || got.n != len(w.data) || !bytes.Equal(data[:got.n], w.data) || len(s.stripe(3).slots) != 0 || v.parts[1] != nil {
+				t.Fatal(size, cut, w.lengths, got)
+			}
+		}
+	}
+}
+
+func TestHybridBulkDeadlineStillOwnsBytes(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	wire := &heldPayloadWire{Conn: a, queued: make(chan struct{}), release: make(chan struct{})}
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveDisabled = true
+	cfg.MaxFrameSize = 16368
+	cfg.BatchWrites = true
+	client, err := Client(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := Server(b, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer server.Close()
+	defer func() {
+		select {
+		case <-wire.release:
+		default:
+			close(wire.release)
+		}
+	}()
+	sender, err := client.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := server.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{1, 2, 3, 4}, 16384)
+	input := bytes.Clone(want)
+	done := make(chan writeResult, 1)
+	go func() { n, err := sender.Write(input); done <- writeResult{n: n, err: err} }()
+	select {
+	case <-wire.queued:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no wire write")
+	}
+	sender.SetWriteDeadline(time.Now().Add(-time.Second))
+	select {
+	case res := <-done:
+		if res.n != len(input) || res.err != ErrTimeout {
+			t.Fatal(res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("deadline missed")
+	}
+	clear(input)
+	close(wire.release)
+	receiver.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(receiver, input); err != nil || !bytes.Equal(want, input) {
+		t.Fatal("bad queued bytes", err)
+	}
+}

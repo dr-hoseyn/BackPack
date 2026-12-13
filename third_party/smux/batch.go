@@ -88,7 +88,42 @@ type frameVectors struct {
 	parts   [2 * vectorLimit][]byte
 }
 
+// A bulk write consumes one scheduler turn. Keep the individual PSH
+// frames aligned to the configured size so the receiver can start
+// processing the first piece while the remaining pieces are sent.
+func (s *Session) writeBulk(w frameBatchWriter, v *frameVectors, r *writeRequest) error {
+	data := r.frame.data
+	h := v.headers[0][:headerSize:headerSize]
+	h[0], h[1] = r.frame.ver, cmdPSH
+	binary.LittleEndian.PutUint32(h[4:], r.frame.sid)
+	count := 0
+	var err error
+	for len(data) > 0 {
+		size := min(len(data), s.config.MaxFrameSize)
+		binary.LittleEndian.PutUint16(h[2:], uint16(size))
+		v.parts[0], v.parts[1] = h, data[:size:size]
+		var n int
+		n, err = w.WriteFrameBatch(v.parts[:2])
+		count += min(max(n-headerSize, 0), size)
+		if n != size+headerSize && err == nil {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			break
+		}
+		data = data[size:]
+	}
+	clear(v.parts[:2])
+	s.releaseWritePayload(r.payload, r.frame.sid)
+	r.result <- writeResult{n: count, err: err}
+	*r = writeRequest{}
+	return err
+}
+
 func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []writeRequest) error {
+	if len(requests) == 1 && len(requests[0].frame.data) > batchBytes && requests[0].frame.cmd == cmdPSH && s.config.MaxFrameSize >= batchBytes/2 && len(requests[0].frame.data) > s.config.MaxFrameSize {
+		return s.writeBulk(w, v, &requests[0])
+	}
 	used := 0
 	for i := range requests {
 		r := &requests[i]
@@ -112,48 +147,69 @@ func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []w
 	return s.finishBatch(requests, used, written, err)
 }
 
+// A single owner can schedule and send without waking another goroutine.
+func (s *Session) sendFramed(w frameBatchWriter) {
+	defer s.finishShaper()
+	var v frameVectors
+	var reqs [vectorLimit]writeRequest
+	// This goroutine owns the queue up to finishShaper. Close waits
+	// for chShaperDone before draining any remaining admissions.
+	q := s.sq
+	for {
+		select {
+		case <-s.die:
+			return
+		default:
+		}
+		if q.Len() == 0 {
+			select {
+			case <-s.die:
+				return
+			case r := <-s.shaper:
+				if len(s.shaper) == 0 {
+					reqs[0] = r
+					if err := s.writeVectors(w, &v, reqs[:1]); err != nil {
+						s.notifyWriteError(err)
+						return
+					}
+					continue
+				}
+				q.pushLocked(r)
+			}
+		}
+		for range min(len(s.shaper), vectorLimit, maxShaperSize-q.Len()) {
+			q.pushLocked(<-s.shaper)
+		}
+		size := min(vectorLimit, max(maxBatchFrames, q.Len()/2))
+		n, _ := q.takeBatch(reqs[:size])
+		if err := s.writeVectors(w, &v, reqs[:n]); err != nil {
+			s.notifyWriteError(err)
+			return
+		}
+	}
+}
+
 func (s *Session) sendBatches() {
-	// Fixed per-session scratch. The largest possible frame is a uint16
-	// payload plus its header. Ordinary sessions only need one record.
-	var buf []byte
-	var vectors *frameVectors
-	w, ok := s.conn.(frameBatchWriter)
-	if ok {
-		vectors = new(frameVectors)
-	} else {
-		buf = make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
-	}
-	limit := maxBatchFrames
 	if s.payloadSlots != nil {
-		limit = vectorLimit
+		s.sendFramed(s.conn.(frameBatchWriter))
+		return
 	}
-	requests := make([]writeRequest, limit)
+	buf := make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
+	requests := make([]writeRequest, maxBatchFrames)
 	for {
 		select {
 		case <-s.die:
 			return
 		case <-s.chShaperPending:
 			for {
-				// Grow only when there is already a backlog. Leave at least
-				// one more batch for the next turn under sustained load.
-				size := maxBatchFrames
-				if s.payloadSlots != nil {
-					size = min(vectorLimit, max(maxBatchFrames, s.sq.Len()/2))
-				}
-				n, full := s.sq.takeBatch(requests[:size])
+				n, full := s.sq.takeBatch(requests)
 				if full || n == 0 {
 					s.notifyShaperConsumed()
 				}
 				if n == 0 {
 					break
 				}
-				var err error
-				if vectors != nil {
-					err = s.writeVectors(w, vectors, requests[:n])
-				} else {
-					err = s.writeBatch(buf, requests[:n])
-				}
-				if err != nil {
+				if err := s.writeBatch(buf, requests[:n]); err != nil {
 					s.notifyWriteError(err)
 					return
 				}

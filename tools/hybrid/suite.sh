@@ -15,6 +15,7 @@ mount --make-rprivate /
 mkdir -p /run/netns
 mount -t tmpfs tmpfs /run/netns
 uname -a
+grep -m1 flags /proc/cpuinfo || true
 cat /proc/version
 grep -m1 'model name' /proc/cpuinfo
 grep 'MemTotal' /proc/meminfo
@@ -87,6 +88,21 @@ if [ "${HY_REJOIN:-0}" = 1 ]; then
  exit 0
 fi
 normal_gc=${GOGC:-100}
+if [ "${HY_CARRIER_SWEEP:-0}" = 1 ]; then
+ modes=hybrid
+ rep=1
+ HY_CASES="bulk c25k"
+ for order in '1 2 4 6 8 12 16' '16 12 8 6 4 2 1' '6 2 12 4 16 1 8'; do
+  for HY_CARRIERS in $order; do
+   echo "HY_CARRIERS=$HY_CARRIERS"
+   run bulk 16 65536
+   run c25k 25000 64
+  done
+  rep=$((rep+1))
+ done
+ echo SUITE_DONE
+ exit 0
+fi
 rep=1
 while [ "$rep" -le "$HY_REPS" ]; do
  case $((rep%4)) in
@@ -102,12 +118,15 @@ while [ "$rep" -le "$HY_REPS" ]; do
  run multi 32 16384
  run mixed 32 65536
  run paced 8 4096
+ run pacedSingle 1 65536
+ run pacedBulk 16 65536
  run idle 1000 64
  run churn 8 512
  run gc 128 16384
  run loss 16 16384
  run unequal 16 16384
  run failure 8 4096 8
+ run bulk 16 65536
  run sustained 16 65536 20
  run c100 100 64
  run c1k 1000 64

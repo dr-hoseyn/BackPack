@@ -1,0 +1,17 @@
+# Merge these keys into existing client and server configurations.
+# Use the common keys at both ends. Retain your TLS settings and identity.
+[server]
+transport = "wssmux"
+mux_version = 2
+mptcp = true
+mptcp_required = true
+wssmux_max_sessions = 2
+mux_con = 32768
+
+[client]
+transport = "wssmux"
+mux_version = 2
+mptcp = true
+mptcp_required = true
+connection_pool = 2
+wsmux_max_sessions = 2

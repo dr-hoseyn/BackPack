@@ -54,10 +54,16 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		return hybridPair{open: func() (net.Conn, error) { return dial(t.Context(), "", "") }, accept: l.Accept, close: func() { l.Close() }}
 	}
 	var raw *net.TCPConn
+	if mode == "hybrid" {
+		l = HybridRecordListener{l}
+	}
 	server, client, _ := announcementPairWithDial(t, true, true, l, addr, func(ctx context.Context, n, a string) (net.Conn, error) {
 		c, e := dial(ctx, n, a)
 		if e == nil {
 			raw = c.(*net.TCPConn)
+			if mode == "hybrid" {
+				c = &hybridRecordConn{Conn: c}
+			}
 		}
 		return c, e
 	})
@@ -304,9 +310,14 @@ func TestHybridSample(t *testing.T) {
 				c = nil
 			}
 			for {
-				if scenario == "paced" || scenario == "paced25k" {
+				if scenario == "paced" || scenario == "paced25k" || scenario == "pacedSingle" || scenario == "pacedBulk" {
 					due := start.Add(time.Duration(r.ops) * 10 * time.Millisecond)
-					if scenario == "paced25k" {
+					switch scenario {
+					case "pacedSingle":
+						due = start.Add(time.Duration(r.ops) * time.Millisecond)
+					case "pacedBulk":
+						due = start.Add(time.Duration(r.ops) * 4 * time.Millisecond)
+					case "paced25k":
 						// One echo per stream per second in 25 evenly spaced
 						// cohorts. Use an odd cohort count to spread each burst
 						// across both carriers and both stream-ID parities.

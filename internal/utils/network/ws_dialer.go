@@ -249,6 +249,9 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 				return nil, err
 			}
 			own(rawConn)
+			if mode == config.WSSMUX && dataPath && out != nil && out.MPTCPRequired {
+				rawConn = &hybridRecordConn{Conn: rawConn}
+			}
 			return uTLSClientConn(ctx, rawConn, sni, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
 		}
 

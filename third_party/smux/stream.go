@@ -373,6 +373,17 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		updateAt = int(s.windowUpdateThreshold - s.incr)
 	}
 	n, first, second = s.bufferRing.consumeRead(b, coalesce, updateAt)
+	// A large Read may drain data already queued behind a full PSH.
+	// Limit lock hold time and never wait for the next frame.
+	if !coalesce && s.sess.payloadSlots != nil && s.sess.config.AsyncWindowUpdates && n >= batchBytes/2 {
+		for i := 0; i < 7 && n < len(b) && s.bufferRing.size > 0; i++ {
+			more, owner := s.bufferRing.consumeFront(b[n:])
+			n += more
+			if owner != nil {
+				defaultAllocator.Put(owner)
+			}
+		}
+	}
 	s.wakeupReaderIfBuffered()
 
 	// Track consumed bytes and send periodic window updates. Updating after
@@ -773,6 +784,12 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	s.v2WriteLock.Lock()
 	defer s.v2WriteLock.Unlock()
 
+	// A vector sender can split a bounded group after admission.
+	turn := s.frameSize
+	if s.sess.payloadSlots != nil && turn >= batchBytes/2 {
+		turn = 64 << 10
+	}
+
 	// Split the input into frames, respecting the peer's receive window.
 	sent := 0
 	frame := newFrame(byte(s.sess.config.Version), cmdPSH, s.id)
@@ -802,8 +819,10 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			// Split the batch into frames and send them in order.
 			bts := b[:n]
 			for len(bts) > 0 {
-				// Keep each frame within the configured maximum size.
-				size := min(len(bts), s.frameSize)
+				size := min(len(bts), turn)
+				if size <= batchBytes {
+					size = min(size, s.frameSize)
+				}
 				frame.data = bts[:size]
 
 				nw, err := s.writeDataFrame(frame)

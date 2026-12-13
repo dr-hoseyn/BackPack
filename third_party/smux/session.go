@@ -257,7 +257,9 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	// Release the accept-deadline timer when the session is collected.
 	runtime.AddCleanup(s, freeDeadline, s.acceptDeadline)
 
-	go s.shaperLoop()
+	if s.payloadSlots == nil {
+		go s.shaperLoop()
+	}
 	go s.recvLoop()
 	go s.sendLoop()
 	if !config.KeepAliveDisabled {
@@ -791,20 +793,7 @@ func (s *Session) keepalive() {
 
 // shaperLoop prioritizes control frames and schedules data frames fairly across streams.
 func (s *Session) shaperLoop() {
-	defer func() {
-		err := io.ErrClosedPipe
-		select {
-		case <-s.chSocketWriteError:
-			if s.socketWriteError != nil {
-				err = s.socketWriteError
-			}
-		default:
-		}
-		s.writeReqLock.Lock()
-		s.discardPendingWrites(err)
-		s.writeReqLock.Unlock()
-		close(s.chShaperDone)
-	}()
+	defer s.finishShaper()
 	chShaper := s.shaper
 
 	for {
@@ -814,25 +803,13 @@ func (s *Session) shaperLoop() {
 		case <-s.chSocketWriteError:
 			return
 		case r := <-chShaper:
-			var wakeSender bool
-			if s.payloadSlots != nil {
-				// There is a single consumer. Drain a bounded snapshot under
-				// one queue lock, without starving the sender.
-				s.sq.mu.Lock()
-				wakeSender = s.sq.pushLocked(r)
-				for range min(len(chShaper), vectorLimit, maxShaperSize-s.sq.Len()) {
-					s.sq.pushLocked(<-chShaper)
-				}
-				s.sq.mu.Unlock()
-			} else {
-				wakeSender = s.sq.Push(r)
-				// Batch additional requests while there is room in the shaper queue.
-				for len(chShaper) > 0 && s.sq.Len() < maxShaperSize {
-					select {
-					case r := <-chShaper:
-						wakeSender = s.sq.Push(r) || wakeSender
-					default:
-					}
+			wakeSender := s.sq.Push(r)
+			// Batch additional requests while there is room in the shaper queue.
+			for len(chShaper) > 0 && s.sq.Len() < maxShaperSize {
+				select {
+				case r := <-chShaper:
+					wakeSender = s.sq.Push(r) || wakeSender
+				default:
 				}
 			}
 			// A nonempty shaper is already being drained or has a pending wakeup.
@@ -1251,4 +1228,19 @@ func writeFrameUntilStop[T any](s *Session, f Frame, deadline <-chan T, class CL
 		return 0, err
 	}
 	return waitWriteFrame(s, f.sid, resultCh, deadline, 0, stop)
+}
+
+func (s *Session) finishShaper() {
+	err := io.ErrClosedPipe
+	select {
+	case <-s.chSocketWriteError:
+		if s.socketWriteError != nil {
+			err = s.socketWriteError
+		}
+	default:
+	}
+	s.writeReqLock.Lock()
+	s.discardPendingWrites(err)
+	s.writeReqLock.Unlock()
+	close(s.chShaperDone)
 }

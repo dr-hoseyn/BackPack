@@ -665,7 +665,11 @@ func (s *WsMuxTransport) listenTunnel() (net.Listener, error) {
 	if err != nil || !cfg.MPTCPRequired {
 		return l, err
 	}
-	return network.RequireMPTCP(l)
+	verified, err := network.RequireMPTCP(l)
+	if err != nil || cfg.Mode != config.WSSMUX {
+		return verified, err
+	}
+	return network.HybridRecordListener{Listener: verified}, nil
 }
 
 func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {
