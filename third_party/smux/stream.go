@@ -886,20 +886,27 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	if !once {
 		return io.ErrClosedPipe
 	}
-	s.waitDataAdmission()
-
-	// Notify the peer that no more data will be written on this stream.
+	// Serialize FIN admission with data and a concurrent full Close.
+	// Close can interrupt a blocked admission and take over the FIN.
+	s.dataWriteMu.Lock()
+	if s.isForcedClosed() {
+		s.dataWriteMu.Unlock()
+		return io.ErrClosedPipe
+	}
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
-
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	result, err := queueWriteFrame(s.sess, f, timer.C, CLSDATA, writeCancellation{})
+	stop := writeCancellation{local: s.chWriteAborted}
+	result, err := queueWriteFrame(s.sess, f, timer.C, CLSDATA, stop)
+	if err == nil {
+		s.finAwaitingAdmission.Store(false)
+	}
+	s.dataWriteMu.Unlock()
 	if err != nil {
 		return err
 	}
-	s.finAwaitingAdmission.Store(false)
-	_, err = waitWriteFrame(s.sess, result, timer.C, 0, writeCancellation{})
+	_, err = waitWriteFrame(s.sess, result, timer.C, 0, stop)
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -925,7 +932,9 @@ func (s *stream) Close() error {
 	}
 
 	// Mark the local write side closed if it has not already been closed.
+	var firstWriteClose bool
 	s.writeClosedOnce.Do(func() {
+		firstWriteClose = true
 		close(s.chWriteClosed)
 	})
 	s.waitDataAdmission()
@@ -934,6 +943,12 @@ func (s *stream) Close() error {
 	// receive credit now so sibling streams can progress even if FIN waits
 	// on a stalled carrier write.
 	s.sess.streamClosed(s.id)
+
+	// An admitted FIN belongs to the sender, even if CloseWrite timed
+	// out waiting for its result. Only retry a failed admission.
+	if !firstWriteClose && !s.finAwaitingAdmission.Load() {
+		return nil
+	}
 
 	// Send FIN after prior data frames so the peer observes them in order.
 	f := newFrame(byte(s.sess.config.Version), cmdFIN, s.id)
