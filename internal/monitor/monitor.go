@@ -130,9 +130,8 @@ func Run() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	startSocksRelays(ctx, logger)
-
 	var wg sync.WaitGroup
+	startSocksRelays(ctx, logger, &wg)
 	jobs := []struct {
 		name string
 		fn   func(context.Context)
@@ -204,6 +203,7 @@ func Run() {
 	// The monitor is a long-lived service; systemd stops it with SIGTERM.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
 	<-sig
 
 	logger.Info("backpack monitor stopping")
@@ -227,7 +227,7 @@ func Run() {
 //     with a bare "EOF" that pointed at the wrong machine entirely.
 //   - It listens on the legacy fixed port as well as the derived ones, so a
 //     tunnel configured by an older version keeps working after an upgrade.
-func startSocksRelays(ctx context.Context, logger *logrus.Logger) {
+func startSocksRelays(ctx context.Context, logger *logrus.Logger, wg *sync.WaitGroup) {
 	auth := func(_, pass string) bool { return manage.TokenMatches(pass) }
 
 	tunnels := manage.List()
@@ -250,7 +250,7 @@ func startSocksRelays(ctx context.Context, logger *logrus.Logger) {
 	}
 
 	for port, why := range ports {
-		go func(port int, why string) {
+		wg.Go(func() {
 			addr := fmt.Sprintf("127.0.0.1:%d", port)
 			if err := socks.Serve(ctx, addr, auth); err != nil {
 				// Not fatal: another tunnel's endpoint may still work, and the
@@ -258,7 +258,7 @@ func startSocksRelays(ctx context.Context, logger *logrus.Logger) {
 				logger.Warnf("SOCKS relay for %s could not listen on %s: %v", why, addr, err)
 				return
 			}
-			logger.Infof("SOCKS relay for %s listening on %s", why, addr)
-		}(port, why)
+			logger.Debugf("SOCKS relay for %s stopped on %s", why, addr)
+		})
 	}
 }

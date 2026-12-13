@@ -368,6 +368,9 @@ func CountedConn(c net.Conn) net.Conn { return &countedConn{Conn: c} }
 
 type countedConn struct{ net.Conn }
 
+// UnderlyingConn lets a relay reach CloseWrite without bypassing accounting on I/O.
+func (c *countedConn) UnderlyingConn() net.Conn { return c.Conn }
+
 func (c *countedConn) Read(b []byte) (int, error) {
 	return countRead(c.Conn.Read(b))
 }

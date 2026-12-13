@@ -1,6 +1,7 @@
 package socks
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -32,7 +33,7 @@ const udpIdle = 60 * time.Second
 
 // handleUDPAssociate opens a relay socket, tells the client where to send, and
 // relays until the control connection (conn) closes.
-func handleUDPAssociate(conn net.Conn) {
+func handleUDPAssociate(ctx context.Context, conn net.Conn) {
 	// Bind the relay on the same IP the control connection arrived on (loopback
 	// for the built-in proxy), port chosen by the kernel.
 	localIP := net.IPv4zero
@@ -54,14 +55,20 @@ func handleUDPAssociate(conn net.Conn) {
 
 	// The UDP association lives only as long as its TCP control connection: when
 	// the client closes it (or it drops), tear the relay down.
-	go func() {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var control sync.WaitGroup
+	control.Go(func() {
 		io.Copy(io.Discard, conn)
+		cancel()
 		relay.Close()
-	}()
-
+	})
 	r := &udpRelay{relay: relay, flows: map[string]*udpFlow{}}
-	defer r.closeAll()
-	r.serve()
+	r.serve(ctx)
+	conn.Close()
+	control.Wait()
+	r.closeAll()
+	r.pumps.Wait()
 }
 
 // udpBindReply builds the SOCKS5 reply naming the relay's bound address.
@@ -85,16 +92,17 @@ type udpRelay struct {
 	relay  *net.UDPConn
 	client *net.UDPAddr // learned from the first datagram
 
+	pumps sync.WaitGroup
 	mu    sync.Mutex
 	flows map[string]*udpFlow // keyed by destination
 }
 
 type udpFlow struct {
-	out    *net.UDPConn
+	out    net.Conn
 	header []byte // SOCKS5 UDP header for replies from this destination
 }
 
-func (r *udpRelay) serve() {
+func (r *udpRelay) serve(ctx context.Context) {
 	buf := make([]byte, 64*1024)
 	for {
 		n, from, err := r.relay.ReadFromUDP(buf)
@@ -112,23 +120,19 @@ func (r *udpRelay) serve() {
 		if !ok {
 			continue
 		}
-		r.forward(net.JoinHostPort(host, strconv.Itoa(port)), data, hdr)
+		r.forward(ctx, net.JoinHostPort(host, strconv.Itoa(port)), data, hdr)
 	}
 }
 
 // forward sends data to dst, opening (and caching) an outbound socket and a
 // reply pump the first time a destination is seen.
-func (r *udpRelay) forward(dst string, data, header []byte) {
+func (r *udpRelay) forward(ctx context.Context, dst string, data, header []byte) {
 	r.mu.Lock()
 	f := r.flows[dst]
 	r.mu.Unlock()
 
 	if f == nil {
-		raddr, err := net.ResolveUDPAddr("udp", dst)
-		if err != nil || !Target(raddr.IP) {
-			return // unresolvable, or refused: see policy.go
-		}
-		out, err := net.DialUDP("udp", nil, raddr)
+		out, err := DialTargetContext(ctx, "udp", dst, 0)
 		if err != nil {
 			return
 		}
@@ -136,7 +140,7 @@ func (r *udpRelay) forward(dst string, data, header []byte) {
 		r.mu.Lock()
 		r.flows[dst] = f
 		r.mu.Unlock()
-		go r.pumpReplies(dst, f)
+		r.pumps.Go(func() { r.pumpReplies(dst, f) })
 	}
 
 	f.out.SetWriteDeadline(time.Now().Add(5 * time.Second))

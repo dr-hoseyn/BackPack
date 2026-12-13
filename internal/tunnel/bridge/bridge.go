@@ -1,13 +1,11 @@
 // Package bridge joins two connections: the last step of both the direct and
-// layer-3 engines' port forwarding.
+// layer-3 engines' port forwarding, and of the built-in proxies.
 package bridge
 
 import (
 	"context"
 	"io"
 	"net"
-
-	"github.com/backpack/backpack/internal/metrics"
 )
 
 // Join copies both directions, preserving directional EOF until the response drains.
@@ -61,11 +59,6 @@ func halfCloseWriter(conn net.Conn) writeHalfCloser {
 		// TCP sockets discards the response when a Direct user ends an upload.
 		if write, ok := conn.(writeHalfCloser); ok {
 			return write
-		}
-		raw, counted := metrics.Uncount(conn)
-		if counted {
-			conn = raw
-			continue
 		}
 		if wrapper, ok := conn.(interface{ UnderlyingConn() net.Conn }); ok {
 			conn = wrapper.UnderlyingConn()
