@@ -27,6 +27,8 @@ import (
 // Run one workload per process in the isolated namespaces from tools/hybrid.
 // Keep both endpoints in this process for combined CPU and memory accounting.
 type hybridPair struct {
+	live         func() int
+	auto         [2]*atomic.Bool
 	open, accept func() (net.Conn, error)
 	carrier      *net.TCPConn
 	close        func()
@@ -35,7 +37,7 @@ type hybridPair struct {
 func makeHybridPair(t *testing.T, mode string) hybridPair {
 	if mode == "mptcpmux" {
 		a, b, raw := comparisonPairWithSocket(t, mode, pathListener)
-		return hybridPair{func() (net.Conn, error) { return a.OpenStream() }, func() (net.Conn, error) { return b.AcceptStream() }, raw, func() { a.Close(); b.Close() }}
+		return hybridPair{open: func() (net.Conn, error) { return a.OpenStream() }, accept: func() (net.Conn, error) { return b.AcceptStream() }, carrier: raw, close: func() { a.Close(); b.Close() }}
 	}
 	multi := mode != "wssmux"
 	l, addr := pathListener(t, multi)
@@ -97,7 +99,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		a.Close()
 		t.Fatal(err)
 	}
-	return hybridPair{func() (net.Conn, error) { return a.OpenStream() }, func() (net.Conn, error) { return b.AcceptStream() }, raw, func() { a.Close(); b.Close(); l.Close() }}
+	return hybridPair{open: func() (net.Conn, error) { return a.OpenStream() }, accept: func() (net.Conn, error) { return b.AcceptStream() }, carrier: raw, close: func() { a.Close(); b.Close(); l.Close() }, live: a.NumStreams, auto: [2]*atomic.Bool{cfg.DelayedWrites, peerCfg.DelayedWrites}}
 }
 
 func hybridPaths(c *net.TCPConn) ([]mptcpmux.Path, error) {
@@ -412,6 +414,64 @@ func labCongestion(c *net.TCPConn) string {
 	return active
 }
 
+// Run a separate cohort on two real carriers before assigning the timed
+// streams. All mux profiles use this warmup. Only Auto consumes its decision.
+func hybridPilot(t *testing.T, pool []hybridPair, n, size int, paced bool, ceiling int) int {
+	conns := make([]net.Conn, n)
+	for i := range conns {
+		c, err := pool[i%len(pool)].open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		conns[i] = c
+		if err := c.SetDeadline(time.Now().Add(25 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var policy HybridPool
+	target := 2
+	for tick := 0; tick < 2; tick++ {
+		var wg sync.WaitGroup
+		var ops atomic.Int64
+		start := time.Now()
+		for id, c := range conns {
+			wg.Go(func() {
+				p, q := make([]byte, size), make([]byte, size)
+				for k := int64(0); time.Since(start) < time.Second; k++ {
+					if paced {
+						time.Sleep(time.Until(start.Add(time.Duration(k) * 10 * time.Millisecond)))
+					}
+					if err := hybridExchange(c, p, q, id, k+1); err != nil {
+						t.Error(err)
+						return
+					}
+					ops.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if t.Failed() {
+			t.FailNow()
+		}
+		now := time.Now()
+		mbps := int(float64(ops.Load()) * float64(size) * 16 / now.Sub(start).Seconds() / 1e6)
+		if pool[0].auto[0] != nil {
+			var window HybridWindow
+			for _, pair := range pool {
+				window.Add(pair.carrier, pair.live())
+			}
+			next, valid := policy.Target(now, window, mbps, 2, ceiling)
+			if !valid {
+				t.Fatalf("no path evidence: %+v", window)
+			}
+			target = next
+			t.Logf("auto tick=%d streams=%d observed=%d delayed=%d Mbps=%d target=%d", tick+1, window.streams, window.measured, window.delayed, mbps, target)
+		}
+	}
+	return target
+}
+
 func TestHybridSample(t *testing.T) {
 	mode, scenario := os.Getenv("HY_MODE"), os.Getenv("HY_CASE")
 	if mode == "" {
@@ -445,7 +505,7 @@ func TestHybridSample(t *testing.T) {
 			peers[i] = make(chan net.Conn, 1)
 		}
 	}
-	pool := make([]hybridPair, count)
+	pool := make([]hybridPair, 0, count)
 	var echo sync.WaitGroup
 	// Run after all acceptors exit. A failed warm-up may have published
 	// a socket before the opening worker could take ownership of it.
@@ -461,12 +521,10 @@ func TestHybridSample(t *testing.T) {
 		})
 	}
 	t.Cleanup(echo.Wait)
-	for i := range pool {
+	addPair := func() {
 		pair := makeHybridPair(t, mode)
-		pool[i] = pair
+		pool = append(pool, pair)
 		t.Cleanup(pair.close)
-	}
-	for _, pair := range pool {
 		echo.Go(func() {
 			for {
 				c, e := pair.accept()
@@ -482,6 +540,21 @@ func TestHybridSample(t *testing.T) {
 				})
 			}
 		})
+	}
+	var pilotTime time.Duration
+	if os.Getenv("HY_PILOT") == "1" && os.Getenv("HY_ISOLATED") == "1" && count >= 2 && (scenario == "loss" || scenario == "paced") {
+		addPair()
+		addPair()
+		start := time.Now()
+		target := hybridPilot(t, pool, n, size, scenario == "paced", count)
+		pilotTime = time.Since(start)
+		if pool[0].auto[0] != nil {
+			count = target
+		}
+		t.Logf("selected carriers=%d", count)
+	}
+	for len(pool) < count {
+		addPair()
 	}
 	pair := pool[0]
 	rows := make([]hybridWorker, n)
@@ -625,6 +698,9 @@ func TestHybridSample(t *testing.T) {
 		result["latency_kind"] = "write"
 	}
 	result["frame_limit"] = hybridFrameSize(t)
+	if pilotTime != 0 {
+		result["pilot_s"] = pilotTime.Seconds()
+	}
 	if mode == "wssmux" || mode == "hybrid" {
 		result["ws_read_buffer"] = wsReadBufferSize
 	}
@@ -779,6 +855,17 @@ func TestHybridSample(t *testing.T) {
 		}
 	}
 	result["elapsed_s"] = seconds
+	if pool[0].auto[0] != nil {
+		high := 0
+		for _, p := range pool {
+			for _, flag := range p.auto {
+				if flag.Load() {
+					high++
+				}
+			}
+		}
+		result["auto_delayed_peers"] = high
+	}
 	result["cpu_cores"] = cpu / seconds
 	result["cpu_pct"] = cpu * 100 / seconds
 	result["heap_MiB"] = float64(after.HeapAlloc) / (1 << 20)

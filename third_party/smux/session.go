@@ -1197,7 +1197,7 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 		// Keep the caller's slice out of every queue and carrier operation.
 		space := 0
 		if s.payloadSlots != nil && (len(f.data) >= batchBytes/2 ||
-			(len(f.data) >= 4<<10 && s.config.OwnMediumWrites && s.config.Version == 2)) {
+			(len(f.data) >= 4<<10 && s.config.Version == 2 && (s.config.OwnMediumWrites || (s.config.DelayedWrites != nil && s.config.DelayedWrites.Load())))) {
 			if _, ok := s.conn.(ownedFrameWriter); ok {
 				space = FrameHeadroom
 			}

@@ -6,6 +6,99 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Automatic Hybrid pool and sender
+
+**Decision.** Leave PR 317 open. The new controller is optional. It selects settings without a workload label and saves CPU against WSSMux in the main comparisons. The severe-loss speed target is still unproven. Light-message p99 and negotiation failures need attention. No live hosts, tunnels or host networking settings were touched in this round.
+
+### Eight-vCPU results
+
+Measurements used local Linux 6.18.60 with eight virtual CPUs, GOMAXPROCS=8, no external NIC, two fresh namespaces per attempt and a single veth pair. All successful MPTCP sockets had one established subflow. WSSMux uses the original TCP-based protocol in this checkout. The historical f7c84a5f comparison appears later in the full report. The three muxes used TLS 1.3 and certificate verification. Native MPTCP used 16 plaintext connections. Client CC is read back on the mux sockets or first native socket. Server CC was not instrumented. The different congestion controls make this a comparison of complete profiles.
+
+Each trial used 16 streams and verified 4 KiB echo payloads. Throughput counts both directions, including final drain time. CPU/Gbps is process CPU cores per delivered Gbps including both peers and generator. Read and write calls come from process I/O counters. Kernel cores refer to system CPU charged to this process. Max is the median of run maxima, Worst the largest observed. Except for totals, worst values and counts, columns are medians of valid runs. Setup includes the pilot and is outside steady-state CPU and latency. RSS covers the shared process. In paired tables, parentheses give the number of improvements. The change is the median of within-pair changes. It can differ from a ratio of group medians. A dash indicates a fixed rate, a zero denominator or fewer than three pairs.
+
+**A. Severe loss, four repetitions per arm.** Netem applied 46.5 ms delay, 2 ms jitter, 5% independent loss and 60 Mbps per direction from setup. All arms used a 10 ms minimum route RTO and tcp_recovery=3 inside the guest. The timed interval was seven seconds plus drain. All muxes used ten carriers. Hybrid fixed used direct batches and private medium buffers on both peers without yielding.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Setup s | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 10 | cubic | 4/4 | 6.05 | 6.723 | 505.278 | 675.71 | 1073.75 | 27.5 | 8.52 | 118.05 | 32 | 1 | 22.0 | 10.5 | 215.5 | 0.0 |
+| Hybrid fixed | 10 | cubic | 4/4 | 6.08 | 7.702 | 503.987 | 732.76 | 1009.63 | 29.4 | 9.38 | 118.44 | 32 | 1 | 30.5 | 15.0 | 213.5 | 0.0 |
+| WSSMux | 10 | bbr | 4/4 | 6.26 | 7.222 | 507.057 | 725.60 | 797.41 | 25.5 | 8.58 | 101.30 | 27 | 0 | 29.5 | 13.0 | 235.0 | 0.0 |
+| MPTCP TLS Mux | 10 | cubic | 4/4 | 5.96 | 6.337 | 519.564 | 828.34 | 1064.64 | 26.6 | 8.82 | 133.79 | 38 | 1 | 19.0 | 9.5 | 214.5 | 0.0 |
+| Native MPTCP | 16 | bbr | 4/4 | 4.89 | 6.084 | 600.613 | 1371.90 | 9168.44 | 20.9 | 1.99 | 157.40 | 36 | 6 | 26.5 | 7.0 | 204.0 | 0.0 |
+
+Auto was 3.3% slower than WSSMux by group medians. It used 6.9% less CPU/Gbps and had 0.4% lower p99, but 16.5% more half-second stalls per 10,000 echoes. The worst Auto echo exceeded one second. CPU at different delivered rates is a normalized cost, not a matched-throughput experiment.
+
+| Compare Hybrid to | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid fixed | 4 | +0.9% (3) | -9.2% (3) | +1.7% (2) | +9.5% (1) | -0.6% (2) |
+| WSSMux | 4 | -0.9% (1) | -9.2% (4) | -1.6% (3) | -2.9% (3) | +13.1% (2) |
+| MPTCP TLS Mux | 4 | +4.0% (3) | +2.4% (2) | -4.3% (3) | -12.0% (3) | -21.1% (3) |
+| Native MPTCP | 4 | +23.5% (4) | +11.0% (0) | -15.7% (3) | -34.7% (4) | -24.5% (2) |
+
+**B. Paced messages, five repetitions per arm.** On an unshaped link, each stream scheduled one echo per 10 ms for five seconds. The muxes used two carriers. Hybrid fixed used the regular queue with responder-only yielding and normal storage. This is a separate manual setting appropriate for the paced workload.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Setup s | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 2 | cubic | 5/5 | 105.04 | 1.639 | 1.162 | 10.36 | 30.43 | 24.9 | 2.02 | 2551 | 2337 | 0.092 | 45.8 | 0.99 |
+| Hybrid fixed | 2 | cubic | 5/5 | 105.04 | 1.563 | 0.926 | 8.23 | 27.52 | 26.3 | 2.02 | 2545 | 2320 | 0.087 | 52.5 | 0.97 |
+| WSSMux | 2 | bbr | 5/5 | 105.04 | 1.904 | 1.025 | 2.56 | 30.01 | 24.3 | 2.02 | 3574 | 3370 | 0.099 | 128.5 | 1.46 |
+| MPTCP TLS Mux | 2 | cubic | 5/5 | 105.05 | 1.581 | 1.036 | 3.40 | 40.02 | 24.2 | 2.01 | 2787 | 2705 | 0.093 | 55.6 | 1.04 |
+| Native MPTCP | 16 | bbr | 5/5 | 105.04 | 1.217 | 0.597 | 8.34 | 9.93 | 20.9 | 0.00 | 6446 | 3253 | 0.105 | 11.0 | 0.02 |
+
+At about 105 Mbps, Auto used 13.9% less CPU/Gbps than WSSMux and had 13.3% higher p99. Compared with the manual Hybrid profile, Auto had higher group medians for both CPU and p99. The manual and automatic senders converged on the same settings. These short trials do not isolate the cost of polling from timing variance.
+
+| Compare Hybrid to | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid fixed | 5 | — | +5.4% (2) | -4.8% (4) | +25.8% (2) | — |
+| WSSMux | 5 | — | -4.9% (4) | +7.9% (2) | +1.4% (2) | — |
+| MPTCP TLS Mux | 5 | — | -3.9% (3) | -7.1% (3) | +43.9% (2) | — |
+| Native MPTCP | 5 | — | +25.1% (0) | +34.5% (1) | +11.2% (2) | — |
+
+**C. Independent check.** Six fresh loss seeds, three runs per order, same settings as A. Same-seed comparisons do not guarantee the same dropped bytes because packetization differs.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Setup s | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 10 | cubic | 5/6 | 5.75 | 8.943 | 522.297 | 956.36 | 1194.77 | 28.9 | 7.21 | 140.41 | 49 | 5 | 26.0 | 12.0 | 227.0 | 0.0 |
+| WSSMux | 10 | bbr | 6/6 | 5.98 | 10.864 | 512.311 | 781.07 | 3629.89 | 27.3 | 7.73 | 139.87 | 65 | 2 | 20.0 | 10.0 | 219.0 | 0.0 |
+
+| Compare Hybrid to | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---:|---:|---:|---:|---:|---:|
+| WSSMux | 5 | -4.1% (1) | -14.9% (4) | +5.9% (1) | +24.7% (2) | +0.6% (2) |
+
+**A and C pooled.** All successful Auto (9/10) and WSSMux (10/10) loss trials are included in the group medians. Paired columns use the 9 seeds with both arms successful. Higher throughput and lower costs or delays count as improvements.
+
+| Metric | Auto, all valid | WSSMux, all valid | Ratio change | Paired median change | Auto wins |
+|---|---:|---:|---:|---:|---:|
+| Mbps | 5.893 | 6.053 | -2.6% | -1.0% | 2/9 |
+| cpu_per_Gbps | 7.297 | 9.291 | -21.5% | -13.0% | 8/9 |
+| p99_ms | 521.271 | 512.311 | +1.7% | +2.0% | 4/9 |
+| max_ms | 741.050 | 769.048 | -3.6% | -1.3% | 5/9 |
+| per10k_ge_500ms | 140.406 | 111.900 | +25.5% | +0.6% | 4/9 |
+| rss_MiB | 27.512 | 27.260 | +0.9% | +6.4% | 0/9 |
+| setup_s | 8.078 | 7.980 | +1.2% | -0.4% | 5/9 |
+
+The speed gap persisted in C. Auto won two of nine throughput pairs. CPU/Gbps improved in eight of nine, although the group medians shifted substantially between A and C. Pooling masks that variance. Auto used more resident memory in every matched pair. The half-second stall result was sensitive to aggregation. The paired median difference was +0.6% while the ratio of group medians was +25.5%. There is no reliable improvement in pauses or throughput. Earlier 8, 10, 12 and 16-carrier experiments also gave inconsistent speed and tail rankings, so the ten-carrier preference is experimental.
+
+In repetition 372, both pilot carriers worked and the third connection ended in EOF during WebSocket setup. The raw counters showed three MP_CAPABLE attempts, two server MP_CAPABLE acknowledgments, one server MPCapableFallbackACK and one client MPCapableDataFallback. Neither namespace recorded MPFallbackTokenInit. This is consistent with a negotiation fallback, without establishing which packet triggered it. No retry or insecure fallback was introduced to mask the failed attempt.
+
+### How selection was verified
+
+Each encrypted arm began with 16 extra warmup streams over two actual carriers for two one-second windows plus drain. Only Auto passed live socket metrics, stream counts and byte rates to the pool policy with floor 2 and ceiling 16. The median Auto pilot took 2.82 s in A and 2.00 s in B. It selected 10 on the severe link and 2 on the paced link in all successful trials. All 20 sender flags were in delayed mode at the end of successful loss tests. All four were clear for paced traffic. The harness closed the warmup streams and opened the remaining carriers directly before assigning timed streams round-robin. Native MPTCP skipped the pilot.
+
+This measures selection and the resulting steady state. It bypasses the production dial ramp, CPU gate and idle retirement loop. The running service uses passive observations without generating a pilot. Existing streams stay on their original carrier. The controller checks at most 16 active sockets per sizing tick and falls back to existing growth logic above 64 active streams or without usable observations. Per-sender checks run at setup and at most once per second while writing. The three-carrier bulk preference and high-fan-out fallback were unit tested only in this round. See [settings and thresholds](README.md#automatic-hybrid).
+
+**Live RTT change.** Three independent tests held the same 16 verified streams on two MPTCP carriers. Adding 95 ms to one direction changed the target from 2 to 10 and switched all four sender flags to delayed mode. Removing the delay restored target 2 and cleared all four flags. Median observation times were 3.002 s for entry and 3.001 s for recovery, measured at one-second intervals. All three tests passed without reconnecting the streams. They verified the new target and live sender behavior, without opening eight extra carriers. Actual steady-state widths were exercised separately in A, B and C.
+
+### Validation and preserved attempts
+
+57 benchmark attempts, 56 successful. The longest test took 17.84 s including setup, below the 120 s process guard. Timeout and setup failures remain in the denominator. No failed trial was replaced.
+
+- lab10c hybrid long, repetition 372, exit 1. hybrid_sample_linux_test.go:62: EOF
+
+The Linux race builds ran smux short tests plus selected network and client transport tests, including repeated ownership, adaptive delivery, short write, timeout, yield and shutdown cases. There were 449 top-level passes counting repetitions, ten skips, no detected races and no failures. The live delay transition ran separately without the race detector. Carrier failure, path rejoin, health cost and long transfers were among the skipped tests. The 50,000-entry unit test verifies a cap on inspections, without opening 50,000 connections. Linux go vet passed for all three packages. The three timed series used the same binary hash. The transition run used a separate build with additional test code.
+
+[Run-level metrics and decisions](hybrid10-summary.json) include failure details. The local lab-evidence.zip contains complete logs, scripts, SHA-256 hashes, extracted samples, validation results and a reproducible summary. The bundle excludes the guest image and compiled binaries.
+
 ## Medium writes and lossy link throughput
 
 **Decision.** At ten carriers the optional sender increased median throughput by 3.9% over the previous direct path. It still trailed WSSMux at the same carrier count by 0.8%. Hybrid used less CPU and had fewer long stalls in that comparison. For paced messages, the existing scheduler had the best Hybrid medians in the final series. Keep the new threshold opt-in and retain the original defaults. PR 317 remains open. This work only used local source and disposable guests. No live tunnel or host networking setting changed.

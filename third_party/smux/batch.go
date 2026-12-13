@@ -293,7 +293,7 @@ func (s *Session) growFrameQueue() bool {
 // A scheduler handoff can let other runnable writers share one TLS record.
 // Never yield for a lone stream, a control frame, a full batch or bulk data.
 func (s *Session) yieldForBatch(r writeRequest) bool {
-	if !s.config.YieldForBatch || s.config.Version != 2 || r.frame.cmd != cmdPSH ||
+	if !s.config.YieldForBatch || (s.config.DelayedWrites != nil && s.config.DelayedWrites.Load()) || s.config.Version != 2 || r.frame.cmd != cmdPSH ||
 		len(r.frame.data) <= smallFrameLimit || r.wireSize() > batchBytes/2 || len(s.shaper) != 0 {
 		return false
 	}
@@ -313,6 +313,10 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 	q := s.sq
 	q.preferShort = s.config.PreferShortWrites && s.config.Version == 2
 	direct := s.config.DirectBatch && s.config.Version == 2
+	adaptive := s.config.DelayedWrites
+	if s.config.Version != 2 {
+		adaptive = nil
+	}
 	compact := s.config.CompactWrites && s.config.Version == 2 && len(s.stripes) != 0
 	for {
 		select {
@@ -353,7 +357,7 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 						return
 					}
 					continue
-				} else if direct && r.frame.cmd == cmdPSH && len(r.frame.data) > smallFrameLimit && r.wireSize() <= batchBytes/2 {
+				} else if (direct || (adaptive != nil && adaptive.Load())) && r.frame.cmd == cmdPSH && len(r.frame.data) > smallFrameLimit && r.wireSize() <= batchBytes/2 {
 					if n := s.directBatch(r, reqs[:]); n > 0 {
 						if err := s.writeVectors(w, &v, reqs[:n]); err != nil {
 							s.notifyWriteError(err)

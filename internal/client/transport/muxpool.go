@@ -18,17 +18,22 @@ type muxPoolSessions struct {
 }
 
 type muxRetirement struct {
+	auto      bool
 	supported bool
 	localIdle bool
 	socket    net.Conn
 }
 
 func (p *muxPoolSessions) add(session *smux.Session, retirement, localIdle bool, socket net.Conn) func() {
+	return p.register(session, muxRetirement{supported: retirement, localIdle: localIdle, socket: socket})
+}
+
+func (p *muxPoolSessions) register(session *smux.Session, policy muxRetirement) func() {
 	p.mu.Lock()
 	if p.sessions == nil {
 		p.sessions = make(map[*smux.Session]muxRetirement)
 	}
-	p.sessions[session] = muxRetirement{supported: retirement, localIdle: localIdle, socket: socket}
+	p.sessions[session] = policy
 	p.mu.Unlock()
 	return func() {
 		p.mu.Lock()
@@ -62,6 +67,41 @@ func (p *muxPoolSessions) snapshot() (active, total int, retirement, localIdle b
 		localIdle = localIdle && policy.localIdle
 	}
 	return
+}
+
+// Match the pressure sampler's lock discipline. Open streams remain
+// attached to their original carriers throughout a sizing decision.
+func (p *muxPoolSessions) hybridWindow() network.HybridWindow {
+	var live [16]struct {
+		socket  net.Conn
+		streams int
+	}
+	i, rest := 0, 0
+	p.mu.Lock()
+	for session, policy := range p.sessions {
+		if !policy.auto || policy.socket == nil || session.IsClosed() {
+			continue
+		}
+		count := session.NumStreams()
+		if count == 0 {
+			continue
+		}
+		if i == len(live) {
+			rest += count
+			continue
+		}
+		live[i].socket, live[i].streams = policy.socket, count
+		i++
+	}
+	p.mu.Unlock()
+	var w network.HybridWindow
+	for _, c := range live[:i] {
+		w.Add(c.socket, c.streams)
+	}
+	if rest != 0 {
+		w.Add(nil, rest)
+	}
+	return w
 }
 
 // Sample a bounded set of active carriers on sizing ticks. Copy the sockets

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -107,7 +108,22 @@ func TestHybridDirectFallback(t *testing.T) {
 	}
 }
 
-func TestHybridDirectDelivery(t *testing.T) {
+type autoTestWire struct {
+	hybridTestConn
+	flag *atomic.Bool
+}
+
+func (w autoTestWire) WriteFrameBatch(parts [][]byte) (int, error) {
+	w.flag.Store(!w.flag.Load())
+	return w.hybridTestConn.WriteFrameBatch(parts)
+}
+func (w autoTestWire) WriteOwnedFrame(header, storage []byte) (int, error) {
+	defer clear(storage)
+	return w.WriteFrameBatch([][]byte{header, storage[FrameHeadroom:]})
+}
+func TestHybridAutoDelivery(t *testing.T)   { testHybridDelivery(t, true) }
+func TestHybridDirectDelivery(t *testing.T) { testHybridDelivery(t, false) }
+func testHybridDelivery(t *testing.T, auto bool) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -117,7 +133,14 @@ func TestHybridDirectDelivery(t *testing.T) {
 	cfg.CompactWrites = true
 	cfg.DirectBatch = true
 	cfg.KeepAliveDisabled = true
-	c, err := Client(hybridTestConn{a}, cfg)
+	var wire io.ReadWriteCloser = hybridTestConn{a}
+	if auto {
+		cfg.DirectBatch = false
+		cfg.DelayedWrites = new(atomic.Bool)
+		cfg.YieldForBatch = true
+		wire = autoTestWire{hybridTestConn{a}, cfg.DelayedWrites}
+	}
+	c, err := Client(wire, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

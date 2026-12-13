@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync/atomic"
 	"time"
 )
 
@@ -89,6 +90,11 @@ type Config struct {
 	// OwnMediumWrites lets the framed v2 sender reserve header space in
 	// private payloads starting at 4 KiB, avoiding a second copy on solo writes.
 	OwnMediumWrites bool
+
+	// DelayedWrites, when provided, switches framed v2 sends between
+	// direct, owned medium writes and the normal queue. Only the latter
+	// may yield. Changes affect subsequent work, never payload ownership.
+	DelayedWrites *atomic.Bool
 
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.

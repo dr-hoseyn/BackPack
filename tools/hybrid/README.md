@@ -97,6 +97,47 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Automatic Hybrid
+
+For an isolated trial, set `BP_HYBRID_AUTO=1` on both endpoints of mode C
+with negotiated framed smux v2. Set the client pool floor to 2 and allow at
+least 10 carriers to reproduce the tested range. The experiment used a
+ceiling of 16. For the other independent switches it used
+`BP_HYBRID_COMPACT=1`, `BP_HYBRID_SHORT_WRITES=1` and
+`BP_HYBRID_GROW_WINDOW=1`. Auto overrides the Hybrid CC hint with CUBIC on
+new data dials and controls direct batching, medium-frame ownership and
+yielding per session. Unset AUTO to use the previous manual settings.
+No new framing is required.
+
+The client samples up to 16 active carrier sockets per sizing tick outside
+the session registry lock. It uses the lowest positive subflow RTT and the
+existing all-path stall check. The following preferences apply after two
+matching observations, within the configured floor and ceiling.
+
+| Observation | Preferred carriers |
+|---|---:|
+| At least half the measured sockets stalled or at RTT ≥60 ms | Up to 10, capped by the active stream count |
+| Otherwise ≥128 Mbps total and ≥32 Mbps per stream | Up to 3, capped by the active stream count |
+| Other measured traffic | 2 |
+| No useful readings, idle, or more than 64 streams | Existing pool logic |
+
+These are preferences for new streams. Existing streams stay on their
+carriers. Growth needs spare CPU and a complete pool and can at most double
+the target per tick. Existing demand and pressure checks can still request
+extra capacity. Idle retirement retains the normal 30 s client quiet period
+and server-side idle closure. No active connection is closed for resizing.
+
+Each sending side samples once during setup and at most once per second
+while writing. High delay or a stall enables direct batches with private
+medium-frame storage. A healthy RTT ≤35 ms restores queued writes with
+responder-only yielding when eligible. Changes after setup need two
+agreeing observations. Between thresholds the sender retains its state.
+No per-stream polling or background probe traffic is added.
+
+See the [eight-vCPU results](BENCHMARK_REPORT.md#automatic-hybrid-pool-and-sender)
+for measured limits. The optional isolated `HY_PILOT=1` warmup in the test
+harness does generate traffic. It is separate from application sampling.
+
 ## Medium frame ownership
 
 `BP_HYBRID_OWN_MEDIUM=1` extends the existing private-buffer WebSocket

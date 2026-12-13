@@ -30,7 +30,11 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 	if len(writes) != 0 {
 		progress = writes[0]
 	}
-	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier), onClose, progress)
+	tune := newWSMuxBacklogTuner(carrier)
+	if cfg != nil && cfg.BatchWrites && cfg.Version == 2 && cfg.DelayedWrites != nil {
+		tune = tuneHybridSender(carrier, cfg.DelayedWrites, tune)
+	}
+	return newWatchedMuxSession(conn, cfg, start, tune, onClose, progress)
 }
 
 func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time), onClose func(), progress *MuxWriteProgress) (*smux.Session, error) {

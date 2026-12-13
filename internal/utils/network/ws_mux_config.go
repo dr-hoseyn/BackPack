@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sync/atomic"
 
 	"github.com/backpack/backpack/config"
 	"github.com/xtaci/smux"
@@ -40,6 +41,9 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 // Control channels, non-Hybrid dials and listeners retain the global hint.
 func hybridCongestion(hybrid bool) string {
 	if hybrid {
+		if os.Getenv("BP_HYBRID_AUTO") == "1" {
+			return "cubic"
+		}
 		switch cc := os.Getenv("BP_HYBRID_CC"); cc {
 		case "cubic", "bbr":
 			return cc
@@ -66,6 +70,13 @@ func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
 	// accepting peer to yield once to other ready response writers.
 	policy := os.Getenv("BP_HYBRID_YIELD")
 	cfg.YieldForBatch = cfg.BatchWrites && (policy == "1" || (policy == "responder" && !stream.announceOpen))
+	cfg.DelayedWrites = nil
+	if cfg.BatchWrites && os.Getenv("BP_HYBRID_AUTO") == "1" {
+		cfg.DelayedWrites = new(atomic.Bool)
+		cfg.DirectBatch = false
+		cfg.OwnMediumWrites = false
+		cfg.YieldForBatch = !stream.announceOpen
+	}
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux
