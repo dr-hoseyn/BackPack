@@ -36,7 +36,8 @@ func (w *bulkTestWire) WriteFrameBatch(parts [][]byte) (int, error) {
 
 func TestHybridBulkProgressAndRelease(t *testing.T) {
 	for _, size := range []int{8192, 16368, 32752, 65535} {
-		for _, cut := range []int{-1, 0, 3, size + headerSize + 4, size + 2*headerSize + 13} {
+		wireBytes := 65536 + ((65536+size-1)/size)*headerSize
+		for _, cut := range []int{-1, 0, 3, size + headerSize + 4, size + 2*headerSize + 13, wireBytes - 1, wireBytes} {
 			s := stripedTestSession()
 			s.config.MaxFrameSize = size
 			data := make([]byte, 65536)
@@ -52,7 +53,9 @@ func TestHybridBulkProgressAndRelease(t *testing.T) {
 			var v frameVectors
 			err = s.writeVectors(w, &v, []writeRequest{r})
 			got := <-result
-			if err != got.err || (cut < 0 && (err != nil || got.n != len(data))) || (cut >= 0 && !errors.Is(err, io.ErrShortWrite)) {
+			// A limit beyond the final byte cannot produce a short write.
+			short := cut >= 0 && cut < wireBytes
+			if err != got.err || (!short && (err != nil || got.n != len(data))) || (short && !errors.Is(err, io.ErrShortWrite)) {
 				t.Fatal(size, cut, err, got)
 			}
 			if len(w.lengths) > 8 || got.n != len(w.data) || !bytes.Equal(data[:got.n], w.data) || len(s.stripe(3).slots) != 0 || v.parts[1] != nil {
