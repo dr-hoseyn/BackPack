@@ -55,7 +55,9 @@ run(){
  HY_CASE=$1 HY_N=$2 HY_SIZE=$3 HY_TIME=${4:-${HY_SECONDS}}s
  case " ${HY_CASES:-all} " in *" all "*|*" $HY_CASE "*) ;; *)return 0;; esac
  for HY_MODE in $modes; do
+  if [ "$HY_CASE" = gc ]; then export GOGC=25; else export GOGC="$normal_gc"; fi
   echo "BEGIN $rep $HY_CASE $HY_MODE $HY_N $HY_SIZE $HY_TIME"
+  echo "GOGC=$GOGC"
   rc=0
   set +e
   (set -e; setup)
@@ -63,12 +65,18 @@ run(){
   set -e
   if [ "$rc" = 0 ]; then
    timeout -s KILL 590 ip netns exec bpclient "$HY_BIN" -test.run '^TestHybridSample$' -test.v -test.timeout=575s || rc=$?
-   for ns in bpclient bpserver; do ip -n "$ns" -s link show || true; done
+   for ns in bpclient bpserver; do
+    ip -n "$ns" -s link show || true
+    if [ "$rc" != 0 ]; then
+     ip netns exec "$ns" grep '^MPTcpExt:' /proc/net/netstat || true
+    fi
+   done
   fi
   cleanup
   echo "END $rep $HY_CASE $HY_MODE $rc"
  done
 }
+normal_gc=${GOGC:-100}
 rep=1
 while [ "$rep" -le "$HY_REPS" ]; do
  case $((rep%3)) in
@@ -82,6 +90,7 @@ while [ "$rep" -le "$HY_REPS" ]; do
  run paced 8 4096
  run idle 1000 64
  run churn 8 512
+ run gc 128 16384
  run loss 16 16384
  run unequal 16 16384
  run failure 8 4096 8

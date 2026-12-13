@@ -25,6 +25,7 @@ func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *web
 func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listener, addr string) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
 	return announcementPairWithDial(tb, secure, framed, listener, addr, nil)
 }
+
 func announcementPairWithDial(tb testing.TB, secure, framed bool, listener net.Listener, addr string, dialContext func(context.Context, string, string) (net.Conn, error)) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
 	tb.Helper()
 	accepted := make(chan *websocket.Conn, 1)

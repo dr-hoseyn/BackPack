@@ -342,7 +342,7 @@ func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, pr
 		return false
 	}
 	n.Transport = "tcp"
-	n.MPTCP = false
+	n.MPTCP, n.MPTCPRequired = false, false
 	n.AcceptUDP, n.SimpleAuth, n.LoadBalance, n.HealthFailover = false, false, false, false
 	n.FallbackAddrs, n.FallbackTransports = nil, nil
 	n.FallbackDwell, n.SOMark = 0, 0

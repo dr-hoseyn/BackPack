@@ -17,9 +17,11 @@ func checkMPTCP(c *config.Config) error {
 		required, enabled bool
 		transport         config.TransportType
 		fallbacks         []config.TransportType
+		managed           bool
+		proxy             string
 	}{
-		{c.Server.MPTCPRequired, c.Server.MPTCP, c.Server.Transport, c.Server.FallbackTransports},
-		{c.Client.MPTCPRequired, c.Client.MPTCP, c.Client.Transport, c.Client.FallbackTransports},
+		{c.Server.MPTCPRequired, c.Server.MPTCP, c.Server.Transport, c.Server.FallbackTransports, c.Server.Managed(), ""},
+		{c.Client.MPTCPRequired, c.Client.MPTCP, c.Client.Transport, c.Client.FallbackTransports, c.Client.Managed(), c.Client.Proxy},
 	} {
 		if side.required && (!side.enabled || len(side.fallbacks) > 0 || (side.transport != config.TCP && side.transport != config.WSSMUX)) {
 			return fmt.Errorf("mptcp_required needs mptcp = true on tcp or wssmux without fallback_transports")
@@ -27,17 +29,7 @@ func checkMPTCP(c *config.Config) error {
 		if side.enabled && side.transport == config.WSSMUX && !side.required {
 			return fmt.Errorf("wssmux with mptcp requires mptcp_required = true")
 		}
-	}
-	for _, side := range []struct {
-		on        bool
-		transport config.TransportType
-		managed   bool
-		proxy     string
-	}{
-		{c.Server.MPTCP, c.Server.Transport, c.Server.Managed(), ""},
-		{c.Client.MPTCP, c.Client.Transport, c.Client.Managed(), c.Client.Proxy},
-	} {
-		if !side.on && side.transport != config.MPTCPMUX {
+		if !side.enabled && side.transport != config.MPTCPMUX {
 			continue
 		}
 		if runtime.GOOS != "linux" || side.managed || side.proxy != "" {

@@ -346,6 +346,9 @@ func TestHybridSample(t *testing.T) {
 	result["setup_allocs_per_conn"] = float64(readyMem.Mallocs-init.Mallocs) / float64(n)
 	result["available_kB_at_ready"] = procValue("/proc/meminfo", "MemAvailable")
 	counters := hybridSnapshot()
+	// These are Linux process I/O accounting counters, not a count of
+	// all syscalls. Probe outside the Go allocation and CPU interval.
+	reads, writes := procValue("/proc/self/io", "syscr"), procValue("/proc/self/io", "syscw")
 	runtime.ReadMemStats(&before)
 	cpu := mptcpmux.Snapshot().CPUSeconds
 	start = time.Now()
@@ -408,6 +411,11 @@ func TestHybridSample(t *testing.T) {
 	seconds := time.Since(start).Seconds()
 	cpu = mptcpmux.Snapshot().CPUSeconds - cpu
 	runtime.ReadMemStats(&after)
+	for k, base := range map[string]int64{"syscr": reads, "syscw": writes} {
+		if count := procValue("/proc/self/io", k); base >= 0 && count >= base {
+			result[k+"_s"] = float64(count-base) / seconds
+		}
+	}
 	result["elapsed_s"] = seconds
 	result["cpu_cores"] = cpu / seconds
 	result["cpu_pct"] = cpu * 100 / seconds

@@ -1,0 +1,161 @@
+"""Preserve failures, merge disjoint runs, and compute per-workload medians."""
+import collections
+import json
+import pathlib
+import statistics
+import sys
+
+MODES = ("wssmux", "mptcp", "hybrid")
+METRICS = {
+    "Mbps": "Payload throughput in Mbps",
+    "cpu_cores": "CPU cores",
+    "cpu_pct": "CPU percent of one core",
+    "cpu_per_Gbps": "Cores per Gbps",
+    "rss_MiB": "RSS in MiB",
+    "rss_B_per_conn": "RSS per connection in bytes",
+    "heap_MiB": "End heap in MiB",
+    "setup_B_per_conn": "Setup bytes allocated per connection",
+    "setup_allocs_per_conn": "Setup allocations per connection",
+    "allocs_op": "Allocations per echo",
+    "B_op": "Bytes allocated per echo",
+    "goroutines": "Goroutines",
+    "syscr_s": "Read-family calls per second",
+    "syscw_s": "Write-family calls per second",
+    "fds": "Open descriptors",
+    "p50_ms": "p50 in ms",
+    "p95_ms": "p95 in ms",
+    "p99_ms": "p99 in ms",
+    "max_ms": "Worst echo in ms",
+    "gc": "GC cycles",
+    "gc_pause_ms": "Total GC pause in ms",
+    "Tcp:RetransSegs": "TCP retransmitted segments",
+    "TcpExt:TCPOFOQueue": "TCP out-of-order queue events",
+    "MPTcpExt:OFOQueue": "MPTCP out-of-order queue events",
+    "subflows": "Established subflows at end",
+    "outage_ops": "Echoes while primary was down",
+    "min_outage_ops": "Fewest outage echoes on any worker",
+    "setup_s": "Setup in seconds",
+    "elapsed_s": "Timed interval including drain in seconds",
+}
+
+
+def parse(path):
+    runs, errors, env = [], [], []
+    active = None
+    complete = False
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith("BEGIN "):
+            if active is not None:
+                errors.append(f"{path.name} missing END before {line}")
+            _, rep, case, mode, n, size, duration = line.split()
+            active = dict(log=path.name, rep=int(rep), case=case, mode=mode,
+                          n=int(n), size=int(size), duration=duration,
+                          exit=None, valid=False, metrics=None)
+            runs.append(active)
+        elif line.startswith("GOGC=") and active:
+            active["gogc"] = line.split("=", 1)[1]
+        elif line.startswith("MEASURE ") and active:
+            try:
+                active["metrics"] = json.loads(line[8:])
+            except ValueError:
+                errors.append(f"{path.name} invalid JSON for {case} {mode}")
+        elif line.startswith("END ") and active:
+            _, rep, case, mode, rc = line.split()
+            active["exit"] = int(rc)
+            data = active["metrics"] or {}
+            active["valid"] = (rc == "0" and data.get("errors") == 0
+                and all(active[k] == data.get(k) for k in ("case", "mode", "n", "size"))
+                and (case, mode, int(rep)) == (active["case"], active["mode"], active["rep"])
+                and data.get("window_s") == int(active["duration"][:-1])
+                and (mode == "wssmux" or len(data.get("initial_paths", [])) >= 2))
+            active = None
+        elif line == "SUITE_DONE":
+            complete = True
+        elif not runs and line.strip():
+            env.append(line)
+    if not complete or not runs or active is not None:
+        errors.append(f"{path.name} incomplete or empty suite")
+    return runs, errors, env
+
+
+def aggregate(rows):
+    groups = collections.defaultdict(list)
+    configs = collections.defaultdict(set)
+    for r in rows:
+        configs[r["case"]].add((r["n"], r["size"], r["duration"]))
+        if r["valid"]:
+            groups[r["case"], r["mode"]].append(r["metrics"])
+    result = {}
+    for case, settings in configs.items():
+        if len(settings) != 1:
+            raise ValueError(f"{case} has incompatible workloads. Report separately.")
+        result[case] = {}
+        for mode in MODES:
+            samples = groups[case, mode]
+            d = {"samples": len(samples)}
+            for key in METRICS:
+                v = [s[key] for s in samples if key in s]
+                if v and len(v) == len(samples):
+                    d[key] = statistics.median(v)
+            result[case][mode] = d
+    return result
+
+
+def display(v):
+    return "—" if v is None else f"{v:,.5g}"
+
+
+def delta(x, base):
+    if x is None or not base:
+        return "—"
+    return f"{100 * (x / base - 1):+.1f}%"
+
+
+def main(out, *logs):
+    rows, errors, environment = [], [], {}
+    for log in logs:
+        runs, issues, env = parse(log)
+        rows.extend(runs)
+        errors.extend(issues)
+        environment[log.name] = env
+    for r in rows:
+        if not r["valid"]:
+            errors.append("{log}  |  {case}  |  {mode}  |  rep {rep}  |  exit {exit}".format(**r))
+    medians = aggregate(rows)
+    for case, group in medians.items():
+        if not all(g["samples"] for g in group.values()):
+            errors.append(f"{case} lacks a complete three-mode comparison")
+    build = out / "build.txt"
+    data = dict(build=build.read_text() if build.exists() else None,
+                environment=environment, runs=rows, medians=medians, errors=errors)
+    (out / "results.json").write_text(json.dumps(data, indent=2) + "\n")
+    lines = ["# Carrier benchmark", "",
+             f"{sum(r['valid'] for r in rows)} of {len(rows)} samples passed. "
+             "Tables show medians. Each change uses WSSMux as the denominator. "
+             "A dash indicates missing data or an undefined ratio.", "",
+             "Throughput counts both directions of verified echoes. CPU and RSS include "
+             "both endpoints and the driver. Native MPTCP has no TLS or WebSocket framing. "
+             "A subflow count measures established paths, including paths that may be idle. "
+             "Out-of-order counters are kernel events, not wire packet counts. "
+             "Read and write call rates use Linux process I/O counters when available. Total syscall rates are unavailable.", ""]
+    if errors:
+        lines += ["## Failures", ""] + ["- " + e for e in errors] + [""]
+    for case, group in medians.items():
+        r = next(r for r in rows if r["case"] == case)
+        lines += [f"## {case}", "", f"{r['n']:,} connections, {r['duration']} send window. "
+                  + ("Mixed payloads." if case == "mixed" else f"{r['size']:,} bytes per request.")
+                  + " Successful samples in column order " + " / ".join(str(group[m]["samples"]) for m in MODES) + ".",
+                  "", "| Metric | WSSMux | MPTCP | Change | Hybrid | Change |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for key, name in METRICS.items():
+            a, b, c = [group[m].get(key) for m in MODES]
+            if any(x is not None for x in (a, b, c)):
+                lines.append(f"| {name} | {display(a)} | {display(b)} | {delta(b,a)} | {display(c)} | {delta(c,a)} |")
+        lines.append("")
+    (out / "BENCHMARK_REPORT.md").write_text("\n".join(lines), encoding="utf-8")
+    print(f"{len(rows)} samples, {len(errors)} issues. See {out}")
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    sys.exit(main(*map(pathlib.Path, sys.argv[1:])))

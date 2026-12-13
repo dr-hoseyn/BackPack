@@ -1,0 +1,102 @@
+# Experimental WSSMux over Linux MPTCP
+
+The switch changes only the direct tunnel sockets. Production defaults, the
+legacy optional TCP fallback, and the separate `mptcpmux` engine are unchanged.
+Set the same keys in the existing server and client TOML tables.
+
+| Mode | transport | mptcp | mptcp_required |
+|---|---|---|---|
+| A. WSSMux | "wssmux" | false | false |
+| B. Independent native connections | "tcp" | true | true |
+| C. Shared WebSocket carriers | "wssmux" | true | true |
+
+Mode B uses the native reverse TCP protocol with no application multiplexing
+and no TLS. Use it only where that protection model is appropriate.
+Mode C keeps the existing WSS credentials and TLS settings. An example change
+to both sides of an existing working WSSMux pair follows.
+
+```toml
+transport = "wssmux"
+mux_version = 2
+mptcp = true
+mptcp_required = true
+```
+
+Set `connection_pool` and `wsmux_max_sessions` on the client and
+`wssmux_max_sessions` on the server to bound the number of physical carriers.
+Budget connection admission separately from stream windows. Use
+`max_connections` on the server to bound forwarded connections. Keep enough
+carrier capacity for the desired `mux_con` and allow space for growth.
+Strict mode requires native Linux, no proxy, managed helper or transport
+rotation. Provision direct peer addresses. A TLS-terminating intermediary
+breaks end-to-end socket continuity.
+
+Both peers request MPTCP and check the negotiated protocol, peer key, fallback
+flag and established subflows before accepting the socket for tunnel use.
+The listener stays open for MP_JOIN. One established path is sufficient to
+admit a socket. The path manager can add others later. The application adds
+no per-stream socket, polling goroutine, buffer or write queue in C.
+Checks are at admission. Use `ss -Mnti`, `ss -nti`, and path counters for
+ongoing observations. See [the existing deployment notes](../../docs/mptcp.md)
+for endpoint provisioning. The app does not set routes or kernel parameters.
+A lost subflow can be recovered inside Linux. A completely lost carrier
+terminates its streams. New streams can use a replacement carrier. No replay.
+
+To roll back C, drain traffic, clear both flags on both peers, and restart
+them with the original WSSMux settings. Do not mix strict and plain peers.
+Mode B also requires restoring the original WSSMux transport and TLS settings.
+
+## Reproduce
+
+Run on a disposable Linux host with CONFIG_MPTCP, iproute2 with MPTCP and
+netem support, veth, util-linux, GNU timeout, Python 3.10+, Go as pinned in
+go.mod and an FD hard limit of at least 131072. Allow several GiB for 25,000
+independent two-path connections and kernel queues. The runner compiles first
+and uses sudo only for a private network and mount namespace containing
+the two peers. Review the checkout before running privileged tests.
+
+```sh
+HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
+HY_CASES='failure loss unequal' HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-wan
+```
+
+Use a new directory each time. The runner records build information and
+writes raw.log, results.json and BENCHMARK_REPORT.md. It exits nonzero
+for invalid or incomplete samples. To regenerate from several disjoint logs
+use `python3 tools/hybrid/report.py OUT LOG1 LOG2 ...` with an existing
+output directory. Combine only runs from matching environments.
+
+Each case uses a fresh process, new network namespaces and two veth pairs.
+The server signals its second address. The client can add one subflow.
+Both mux modes use the repository's TLS WebSocket carrier fixture and
+production watched sessions. Mode B dials a separate strict tunnel socket
+per worker. Every initial native socket and the shared hybrid carrier must
+establish at least two subflows. During churn, replacements must negotiate
+MPTCP but may close before the second subflow joins. The test verifies
+worker identity, sequence and all payload bytes. Sample windows exclude
+setup and include draining outstanding echoes. Warm-up, all peers, driver
+and worker buffers are included in process memory. Throughput counts both
+directions. RSS excludes kernel socket memory. See the Go test for raw keys.
+
+The default matrix covers single and concurrent transfer, mixed sizes,
+fixed-rate CPU, 1K idle, churn, GOGC=25 pressure, variable delay with loss,
+unequal delay, primary outage, 20-second sustained, and 100/1K/10K/25K
+logical connections. HY_SECONDS is bounded to 1–480. The outage is fixed at
+8 seconds. Each process has a 575-second Go timeout and 590-second kill limit.
+The harness records TCP and MPTCP out-of-order queue events. Read and write system call rates come from /proc/self/io and include
+measurement I/O. Total syscall counts and physical packet ordering require
+separate instrumentation.
+
+## Correctness
+
+Run from the root of a disposable Linux checkout. Some existing management
+tests write configuration under /etc/backpack. Use an isolated guest with
+that empty directory for those tests.
+
+```sh
+BP_REQUIRE_MPTCP=1 go test -race -count=1 -timeout 8m ./cmd ./internal/e2e ./internal/utils/network \
+  -run 'Test(StrictTransport|MPTCPRequest|WSMuxReceivePressure|WSMuxHalfClose|WSSMuxReplacesOne)'
+go test -count=1 -timeout 8m ./internal/mptcpmux ./internal/client/transport ./internal/server/transport ./internal/utils/handlers \
+  -run 'Test(StrictTransport|WSS?Mux|MuxRelay|MuxQueueShutdown)'
+go test ./internal/manage/tunnelspec -run '^TestStrictTransportRender$'
+```
