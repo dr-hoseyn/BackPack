@@ -117,7 +117,7 @@ for testing. They leave the application defaults unchanged.
   In four balanced 12-second runs with 16 workers, this raised Hybrid
   throughput from 15.05 to 16.75 Gbps. Average CPU rose from 4.76 to
   5.17 cores and median p99 from 4.52 to 4.97 ms on the test VM.
-* hybrid-fanout.toml uses two for large populations of short messages.
+* hybrid-fanout.toml uses two carriers and a 16,384-byte frame limit for large populations of short messages.
 * A single stream stays on one carrier. More sessions allow more
   simultaneous streams and do not stripe one ordered stream over sockets.
 
