@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -204,5 +205,30 @@ func TestHybridCreditDeadline(t *testing.T) {
 	}
 	if n, err := st.Write([]byte("x")); n != 0 || !errors.Is(err, ErrTimeout) {
 		t.Fatal(n, err)
+	}
+}
+
+func TestHybridQueueTurnLimit(t *testing.T) {
+	original := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(original)
+	for _, procs := range []int{2, 4} {
+		runtime.GOMAXPROCS(procs)
+		a, b := net.Pipe()
+		wire := &heldPayloadWire{Conn: a}
+		cfg := DefaultConfig()
+		cfg.Version = 2
+		cfg.BatchWrites = true
+		cfg.KeepAliveDisabled = true
+		session, err := Client(wire, cfg)
+		if err != nil {
+			a.Close()
+			b.Close()
+			t.Fatal(err)
+		}
+		if session.wideBatches != (procs == 2) {
+			t.Errorf("unexpected turn limit for %d", procs)
+		}
+		session.Close()
+		b.Close()
 	}
 }

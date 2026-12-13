@@ -158,6 +158,7 @@ type Session struct {
 
 	requestID         atomic.Uint32     // Monotonic increasing write request ID
 	writeReqLock      sync.RWMutex      // fences write request admission during shutdown
+	wideBatches       bool              // permit longer queue drains on small runtimes
 	payloadSlots      chan struct{}     // bounded admission for vector batches
 	writePayloads     atomic.Int32      // owned data buffers, including writers awaiting admission
 	writePayloadReady chan struct{}     // signals that a full payload budget has room
@@ -182,6 +183,10 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	s.shaper = make(chan writeRequest, maxShaperSize)
 	if _, ok := conn.(frameBatchWriter); ok && config.BatchWrites {
 		s.payloadSlots = make(chan struct{}, maxWritePayloads)
+		// Waking many competing writers at once increases scheduler
+		// contention on wider runtimes. Keep the original short turns
+		// there. Take a single snapshot for both sides of this queue.
+		s.wideBatches = runtime.GOMAXPROCS(0) <= 2
 	} else {
 		s.writePayloadReady = make(chan struct{}, 1)
 	}
@@ -748,12 +753,12 @@ func (s *Session) shaperLoop() {
 			return
 		case r := <-chShaper:
 			var wakeSender bool
-			if s.payloadSlots != nil {
+			if s.wideBatches {
 				// There is a single consumer. Drain a bounded snapshot under
 				// one queue lock, without starving the sender.
 				s.sq.mu.Lock()
 				wakeSender = s.sq.pushLocked(r)
-				for range min(len(chShaper), 64, maxShaperSize-s.sq.Len()) {
+				for range min(len(chShaper), vectorLimit, maxShaperSize-s.sq.Len()) {
 					s.sq.pushLocked(<-chShaper)
 				}
 				s.sq.mu.Unlock()

@@ -60,8 +60,10 @@ active subflow RTT or the fastest known RTT while all paths are idle.
 This policy only affects new streams. Linux selects subflows for packets.
 
 On a strict framed v2 WSSMux session, the sender takes a variable number of
-ready frames in round-robin order. The frame limit rises from 16 to 64 as
-the queue fills. The 16 KiB budget still allows one larger frame to progress.
+ready frames in round-robin order. At session creation with GOMAXPROCS up to two, the frame limit rises
+from 16 to 64 as the queue fills and queue admission takes a bounded snapshot.
+With greater parallelism, it keeps 16-frame batches and short per-item lock
+holds to limit writer contention. The 16 KiB budget still allows one larger frame to progress.
 It never waits to fill a batch. A fixed array references existing payloads for
 one synchronous WebSocket write. A bounded semaphore hands released payload
 slots to waiting writers. The payload budget stays at 2,049 per session.

@@ -124,7 +124,7 @@ func (s *Session) sendBatches() {
 		buf = make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
 	}
 	limit := maxBatchFrames
-	if ok {
+	if s.wideBatches {
 		limit = vectorLimit
 	}
 	requests := make([]writeRequest, limit)
@@ -137,7 +137,7 @@ func (s *Session) sendBatches() {
 				// Grow only when there is already a backlog. Leave at least
 				// one more batch for the next turn under sustained load.
 				size := maxBatchFrames
-				if vectors != nil {
+				if s.wideBatches {
 					size = min(vectorLimit, max(maxBatchFrames, s.sq.Len()/2))
 				}
 				n, full := s.sq.takeBatch(requests[:size])
