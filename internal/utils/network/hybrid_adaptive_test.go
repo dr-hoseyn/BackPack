@@ -90,18 +90,45 @@ func TestHybridResponderPolicy(t *testing.T) {
 	}
 }
 
+func TestHybridMediumPolicy(t *testing.T) {
+	t.Setenv("BP_HYBRID_DIRECT", "0")
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	for _, policy := range []string{"responder", "1", "0", "invalid", ""} {
+		t.Setenv("BP_HYBRID_OWN_MEDIUM", policy)
+		for _, open := range []bool{false, true} {
+			EnableHybridBatching(cfg, &webSocketStream{announceOpen: open})
+			want := policy == "1" || (policy == "responder" && !open)
+			if cfg.OwnMediumWrites != want || cfg.DirectBatch {
+				t.Fatalf("policy=%q open=%t own=%t", policy, open, cfg.OwnMediumWrites)
+			}
+		}
+		EnableHybridBatching(cfg, nil)
+		if cfg.OwnMediumWrites {
+			t.Fatal("unframed")
+		}
+		cfg.Version = 1
+		EnableHybridBatching(cfg, &webSocketStream{})
+		if cfg.OwnMediumWrites {
+			t.Fatal("v1")
+		}
+		cfg.Version = 2
+	}
+}
+
 func TestHybridDirectNegotiation(t *testing.T) {
 	cfg := smux.DefaultConfig()
 	for _, enabled := range []string{"1", "0", "invalid", ""} {
 		t.Setenv("BP_HYBRID_DIRECT", enabled)
+		t.Setenv("BP_HYBRID_OWN_MEDIUM", enabled)
 		for _, version := range []int{2, 1} {
 			cfg.Version = version
 			EnableHybridBatching(cfg, &webSocketStream{})
-			if cfg.DirectBatch != (version == 2 && enabled == "1") {
+			if cfg.DirectBatch != (version == 2 && enabled == "1") || cfg.OwnMediumWrites != cfg.DirectBatch {
 				t.Fatal(enabled, version)
 			}
 			EnableHybridBatching(cfg, nil)
-			if cfg.DirectBatch {
+			if cfg.DirectBatch || cfg.OwnMediumWrites {
 				t.Fatal("unframed")
 			}
 		}

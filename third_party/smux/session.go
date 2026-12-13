@@ -1196,7 +1196,8 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 		// Once queued, a frame can outlive Write on timeout or shutdown.
 		// Keep the caller's slice out of every queue and carrier operation.
 		space := 0
-		if s.payloadSlots != nil && len(f.data) >= batchBytes/2 {
+		if s.payloadSlots != nil && (len(f.data) >= batchBytes/2 ||
+			(len(f.data) >= 4<<10 && s.config.OwnMediumWrites && s.config.Version == 2)) {
 			if _, ok := s.conn.(ownedFrameWriter); ok {
 				space = FrameHeadroom
 			}

@@ -86,6 +86,10 @@ type Config struct {
 	// distinct streams without building an intermediate round-robin queue.
 	DirectBatch bool
 
+	// OwnMediumWrites lets the framed v2 sender reserve header space in
+	// private payloads starting at 4 KiB, avoiding a second copy on solo writes.
+	OwnMediumWrites bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

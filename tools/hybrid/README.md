@@ -97,6 +97,26 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Medium frame ownership
+
+`BP_HYBRID_OWN_MEDIUM=1` extends the existing private-buffer WebSocket
+write path to 4,096–8,191 byte payloads on framed smux v2 carriers.
+`responder` applies it only on the reverse-stream responder, where
+WebSocket clients mask their writes. Unset, 0 and unrecognized values
+preserve the existing 8 KiB threshold. Set the option before creating
+sessions. Both settings work with either value of `BP_HYBRID_DIRECT`.
+
+An individual frame can use headroom in the private copy already needed
+for deadline and close handling. Multi-frame batches retain the vectored
+writer. The 32-byte prefix takes an exact 4 KiB payload into the allocator's
+8 KiB class. No application buffer is masked in place. TLS verification,
+stream order, flow control and strict MPTCP checks are unchanged.
+
+The [4 KiB lab report](BENCHMARK_REPORT.md#medium-writes-and-lossy-link-throughput)
+compares both thresholds at the same carrier count. The extra carrier
+counts in the loss screen are lab parameters. This option makes no change
+to the production carrier pool or to route timers.
+
 ## Ready frame batching
 
 `BP_HYBRID_DIRECT=1` is a local experiment on a negotiated, framed Hybrid

@@ -181,7 +181,7 @@ func TestHybridOwnedWebSocket(t *testing.T) {
 		if e := sender.WriteOwnedBinary(make([]byte, 1)); e != io.ErrShortBuffer {
 			t.Fatal(e)
 		}
-		for _, size := range []int{8192, 65520, 65535} {
+		for _, size := range []int{4096, 4097, 8191, 8192, 65520, 65535} {
 			open := announcementHeader(2, 0, 0, 7)
 			data := announcementHeader(2, 2, size, 7)
 			payload := bytes.Repeat([]byte{byte(size)}, size)

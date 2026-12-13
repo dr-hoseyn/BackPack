@@ -85,6 +85,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		EnableHybridBatching(&peerCfg, peerWire)
 		if os.Getenv("HY_ISOLATED") == "1" {
 			t.Logf("yield opener=%t responder=%t", cfg.YieldForBatch, peerCfg.YieldForBatch)
+			t.Logf("sender opener=%t/%t responder=%t/%t", cfg.DirectBatch, cfg.OwnMediumWrites, peerCfg.DirectBatch, peerCfg.OwnMediumWrites)
 		}
 	}
 	a, err := NewWatchedWSMuxSession(wire, server.NetConn(), cfg, smux.Client, nil)

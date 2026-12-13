@@ -6,6 +6,159 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Medium writes and lossy link throughput
+
+**Decision.** At ten carriers the optional sender increased median throughput by 3.9% over the previous direct path. It still trailed WSSMux at the same carrier count by 0.8%. Hybrid used less CPU and had fewer long stalls in that comparison. For paced messages, the existing scheduler had the best Hybrid medians in the final series. Keep the new threshold opt-in and retain the original defaults. PR 317 remains open. This work only used local source and disposable guests. No live tunnel or host networking setting changed.
+
+### Four-mode confirmation on eight virtual CPUs
+
+The test used verified 4 KiB echoes on 16 concurrent streams. WSSMux is the WSSMux-over-TCP engine from the same checkout, with the same WebSocket read buffer and TLS requirements as Hybrid. It provides the direct protocol baseline. The separate comparison against historical release f7c84a5f remains in the full report. Native MPTCP used 16 plaintext connections. All three muxes used TLS 1.3 and certificate verification. Every successful MPTCP socket had a single established subflow.
+
+**E. Severe loss.** Five fresh repetitions. Each encrypted mode used 12 carriers. A separate WSSMux ×8 arm preserves the earlier reference width. The two Hybrid arms used direct batching without yielding, CUBIC on the dialing side, and identical flow control. Previous direct retained the old 8 KiB threshold for writing from privately owned payload storage. Hybrid used 4 KiB on both ends. WSSMux retained its observed BBR client setting. This comparison therefore measures entire transport profiles. The Hybrid-to-Hybrid comparison isolates the code change.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous direct | 12 | cubic | 5/5 | 6.08 | 8.269 | 493.863 | 685.53 | 1054.61 | 29.5 | 68.03 | 37 | 1 | 19.0 | 7.0 | 225.0 | 0.0 |
+| Hybrid | 12 | cubic | 5/5 | 6.15 | 7.928 | 525.437 | 841.72 | 4773.35 | 29.4 | 179.64 | 52 | 4 | 24.0 | 8.0 | 212.0 | 0.0 |
+| WSSMux | 12 | bbr | 5/5 | 6.29 | 8.587 | 502.373 | 713.02 | 917.70 | 27.2 | 100.72 | 34 | 0 | 18.0 | 7.0 | 231.0 | 0.0 |
+| MPTCP TLS Mux | 12 | cubic | 5/5 | 6.21 | 8.015 | 501.192 | 800.75 | 1155.09 | 26.5 | 126.23 | 45 | 1 | 24.0 | 7.0 | 225.0 | 0.0 |
+| Native MPTCP | 16 | bbr | 5/5 | 5.06 | 5.752 | 495.761 | 761.48 | 1166.98 | 20.6 | 72.46 | 37 | 2 | 28.0 | 11.0 | 220.0 | 0.0 |
+| WSSMux ×8 | 8 | bbr | 5/5 | 6.04 | 8.108 | 505.357 | 766.99 | 812.47 | 26.8 | 103.40 | 31 | 0 | 26.0 | 15.0 | 226.0 | 0.0 |
+
+Against WSSMux at the same width, the new sender lost four of five throughput pairs. Its group median throughput was 2.2% lower and CPU/Gbps was 7.7% lower. Both p99 and the half-second stall rate were worse in every pair. Against the eight-carrier WSSMux reference it delivered 1.9% more throughput at the cost of four extra sockets and 73.7% more half-second stalls per 10,000 echoes. The 1.2% gain in median throughput over Previous direct did not hold in most individual pairs. The 12-carrier setting is unsuitable as a general speed fix.
+
+The worst Hybrid echo was 4.77 s in repetition 324. This trial had three echoes above one second, zero measured GC pause and 15.49 CPU/Gbps. The seventh and eighth carriers advanced by 76.7 and 48.8 KiB in acknowledged client bytes. All ten others advanced by at least 150 KiB. These outliers are consistent with individual subflow delays. The counters do not identify which carrier carried each delayed echo or establish the exact cause.
+
+**F. Paced 4 KiB traffic.** Six fresh repetitions on an unshaped link. Each encrypted mode used two carriers. Every successful trial delivered 8,000 round trips over five seconds, about 105 Mbps. Scheduler and Previous direct are the two preceding Hybrid configurations with the new option disabled. All Hybrid profiles in F allowed only the responder to yield. Hybrid used the lower threshold with scheduler batching to isolate the change against Scheduler. Owned direct paired the same change with the previous direct path. Compare it to Previous direct.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Scheduler | 2 | cubic | 6/6 | 105.05 | 1.420 | 1.068 | 7.26 | 34.74 | 24.0 | 2583 | 2346 | 0.081 | 164.3 | 1.05 |
+| Previous direct | 2 | cubic | 6/6 | 105.04 | 1.892 | 3.159 | 16.30 | 140.34 | 25.0 | 2403 | 2288 | 0.099 | 173.1 | 1.01 |
+| Hybrid | 2 | cubic | 6/6 | 105.04 | 1.795 | 2.265 | 9.11 | 32.26 | 27.0 | 2451 | 2314 | 0.089 | 164.7 | 1.02 |
+| WSSMux | 2 | bbr | 6/6 | 105.04 | 1.662 | 1.026 | 9.96 | 69.45 | 24.7 | 3592 | 3366 | 0.087 | 133.5 | 1.51 |
+| MPTCP TLS Mux | 2 | cubic | 6/6 | 105.04 | 1.529 | 0.639 | 2.78 | 24.86 | 23.9 | 2789 | 2706 | 0.085 | 98.2 | 1.10 |
+| Native MPTCP | 16 | bbr | 6/6 | 105.05 | 1.079 | 0.742 | 12.66 | 45.16 | 20.6 | 6448 | 3254 | 0.089 | 10.9 | 0.02 |
+| Owned direct | 2 | cubic | 6/6 | 105.04 | 1.942 | 2.871 | 17.69 | 65.50 | 27.0 | 2388 | 2253 | 0.097 | 170.0 | 1.01 |
+
+For paced 4 KiB traffic, prefer Scheduler with two carriers, BP_HYBRID_YIELD=responder, BP_HYBRID_DIRECT=0 and BP_HYBRID_OWN_MEDIUM=0. At approximately 105 Mbps, CPU/Gbps was 1.420 and p99 was 1.068 ms. Against Previous direct, this reduced the respective group medians by 25.0% and 66.2%. The individual paired counts were only 4/6 for CPU and 3/6 for p99. Previous direct's p99 varied from 0.594 to 9.420 ms. The two shorter screens B and D had favored Previous direct, so the current ranking is not a robust general rule.
+
+At equal offered rate, Scheduler used 14.6% less CPU/Gbps than WSSMux but had 4.1% higher p99. TLS Mux had the best encrypted p99. The new buffer option on its own raised CPU and p99 in five of six pairs relative to Scheduler. With direct batching it raised CPU in five of six comparisons against Previous direct despite slightly fewer I/O calls. The lower threshold is not recommended for this traffic. The improved group medians above came from selection among existing settings. They cannot be attributed to the new code.
+
+**Paired checks.** Each entry is the median of within-pair changes, followed by the number of pairs where Hybrid improved. Only paired successes enter this calculation. A positive change helps throughput. Negative changes help costs or delays. Dashes mark a fixed offered load, zero denominator or fewer than three pairs. This calculation differs from the ratio of the two group medians above.
+
+E, loss
+
+| Compare Hybrid to | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous direct | 5 | -0.2% (2) | +22.3% (2) | +11.0% (2) | +22.8% (1) | +22.2% (0) |
+| WSSMux | 5 | -2.2% (1) | -13.9% (3) | +8.3% (0) | +11.7% (2) | +65.5% (0) |
+| MPTCP TLS Mux | 5 | -1.3% (2) | +21.5% (2) | -0.2% (3) | +7.3% (2) | +16.1% (2) |
+| Native MPTCP | 5 | +24.1% (5) | +74.9% (0) | -7.9% (3) | -11.8% (3) | +0.8% (2) |
+| WSSMux ×8 | 5 | +1.4% (3) | -10.8% (4) | +11.7% (1) | +9.7% (2) | +112.7% (1) |
+
+F, paced
+
+| Compare Hybrid to | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---:|---:|---:|---:|---:|---:|
+| Scheduler | 6 | — | +17.3% (1) | +109.9% (1) | +3.5% (3) | — |
+| Previous direct | 6 | — | -4.1% (3) | +8.5% (3) | +31.9% (3) | — |
+| WSSMux | 6 | — | +8.0% (2) | +79.1% (3) | -3.2% (3) | — |
+| MPTCP TLS Mux | 6 | — | +7.7% (0) | +148.6% (0) | +143.3% (2) | — |
+| Native MPTCP | 6 | — | +56.5% (1) | +122.7% (2) | +102.3% (3) | — |
+| Owned direct | 6 | — | -11.5% (4) | -24.8% (4) | -32.6% (5) | — |
+
+**G. Independent follow-up at ten carriers.** The 12-carrier setting did not reproduce the speed advantage suggested by A and C. This follow-up compares the three matched profiles from C on six fresh seed pairs. Each arm appears in each position twice. The link settings, seven-second window and sender policies are identical to E. G is a separate sensitivity test. It does not replace E.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous direct | 10 | cubic | 6/6 | 5.88 | 7.849 | 521.428 | 916.00 | 4196.33 | 27.4 | 122.08 | 58 | 5 | 24.0 | 8.0 | 223.5 | 0.0 |
+| Hybrid | 10 | cubic | 6/6 | 6.11 | 7.300 | 500.359 | 773.42 | 971.93 | 27.5 | 102.36 | 43 | 0 | 20.0 | 10.0 | 210.5 | 0.0 |
+| WSSMux | 10 | bbr | 6/6 | 6.16 | 7.747 | 532.789 | 772.09 | 1031.50 | 27.3 | 147.92 | 69 | 1 | 23.5 | 7.5 | 215.5 | 0.0 |
+
+| Compare Hybrid to | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous direct | 6 | +1.5% (5) | -13.7% (4) | -6.4% (5) | -29.4% (5) | -22.8% (5) |
+| WSSMux | 6 | -0.6% (2) | -7.2% (5) | -7.5% (5) | +0.9% (3) | -32.5% (5) |
+
+At ten carriers, Hybrid improved throughput in five of six pairs against Previous direct. The group medians changed by +3.9% for speed, −7.0% for CPU/Gbps and −4.0% for p99. The previous direct arm recorded five echoes lasting at least a second, including one at 4.20 seconds. The candidate recorded none. Its worst was 972 ms. This result is limited to the six short trials.
+
+Against matched WSSMux, Hybrid had 0.8% lower median throughput, 5.8% lower CPU/Gbps, 6.1% lower p99 and 30.8% fewer half-second stalls per 10,000 echoes. The candidate won only two of six throughput pairs. The small speed advantage in C did not replicate. For further loss testing, prefer the ten-carrier direct path with BP_HYBRID_OWN_MEDIUM=1 and yielding disabled. Avoid interpreting G as a paired comparison against the 12-carrier series, which used different seeds. No automatic workload switching was added.
+
+### What changed
+
+At c2757a1c, 4 KiB writes were copied once to isolate the caller from timeout or close, and again into WebSocket staging even when sent individually. The experimental BP_HYBRID_OWN_MEDIUM policy extends existing owned-frame support to eligible 4,096 through 8,191 byte payloads on framed smux v2 carriers. It reserves 32 bytes before the private payload for the headers. The WebSocket client can mask that copy in place. Multi-request batches still use their shared vector path. No new timer, goroutine, admission slot, retransmission, TLS change or packet format was introduced.
+
+This costs buffer capacity. A 4,096 byte payload with the prefix crosses the allocator boundary into the 8 KiB pool. Bytes allocated per operation and RSS are therefore reported separately. No timed hot-path hit counter was added. These measurements compare effective configurations, without estimating the proportion of solo writes. The guest logged the actual sender policies on every Hybrid carrier after setup.
+
+### Selection experiments
+
+**A. Carrier count and frame size.** Three six-second trials each using the previous binary. All Hybrid arms enabled direct batching. The 2 KiB frame limit tried to shorten individual sends. It raised median process write calls from 214 to 417 per second and dropped speed from 5.95 to 5.22 Mbps against eight carriers. Twelve carriers reached 6.21 Mbps with a worse p99. This motivated a matched comparison at the wider setting.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| WSSMux | 8 | bbr | 3/3 | 6.03 | 7.704 | 514.743 | 765.72 | 795.20 | 25.3 | 139.62 | 23 | 0 | 24.0 | 11.0 | 192.0 | 0.0 |
+| Direct ×8 | 8 | cubic | 3/3 | 5.95 | 8.248 | 477.745 | 602.33 | 819.67 | 27.4 | 87.87 | 14 | 0 | 18.0 | 10.0 | 183.0 | 0.0 |
+| 2 KiB frames | 8 | cubic | 3/3 | 5.22 | 9.324 | 516.180 | 711.37 | 792.60 | 27.2 | 156.86 | 27 | 0 | 20.0 | 10.0 | 213.0 | 0.0 |
+| Direct ×10 | 10 | cubic | 3/3 | 5.94 | 7.253 | 545.563 | 734.16 | 1399.96 | 27.5 | 153.06 | 27 | 2 | 19.0 | 4.0 | 186.0 | 0.0 |
+| Direct ×12 | 12 | cubic | 3/3 | 6.21 | 7.779 | 606.515 | 864.50 | 907.17 | 29.5 | 187.71 | 30 | 0 | 18.0 | 6.0 | 194.0 | 0.0 |
+
+**B. Buffer ownership and batching.** Four four-second trials each. Owned used the lower threshold with scheduler batching. Owned direct combined the lower threshold with direct batching. Wide temporarily allowed a 32 KiB ready batch starting at 4 KiB. Owned wide combined both changes. Wide increased p99 and was removed before confirmation. In this noisy series Previous direct had the lowest p99. Owned reduced CPU and p99 against Scheduler in all four pairs, warranting another comparison.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Scheduler | 2 | cubic | 4/4 | 105.06 | 2.010 | 1.982 | 18.51 | 54.09 | 25.0 | 2291 | 2237 | 0.109 | 191.6 | 1.02 |
+| Previous direct | 2 | cubic | 4/4 | 105.09 | 1.664 | 0.911 | 1.83 | 10.74 | 25.0 | 2431 | 2280 | 0.089 | 212.6 | 1.04 |
+| Owned | 2 | cubic | 4/4 | 105.08 | 1.654 | 1.379 | 21.70 | 54.03 | 25.0 | 2474 | 2313 | 0.080 | 211.4 | 1.07 |
+| Wide | 2 | cubic | 4/4 | 105.09 | 1.850 | 2.159 | 13.92 | 23.40 | 25.0 | 2254 | 2219 | 0.092 | 243.2 | 0.96 |
+| Owned direct | 2 | cubic | 4/4 | 105.07 | 1.691 | 1.242 | 8.77 | 128.16 | 26.9 | 2437 | 2264 | 0.085 | 210.9 | 1.04 |
+| Owned wide | 2 | cubic | 4/4 | 105.05 | 2.104 | 9.127 | 17.65 | 52.43 | 26.0 | 1930 | 2274 | 0.105 | 247.9 | 0.88 |
+
+**C. Loss at ten carriers.** Three initial repetitions followed by two extra complete repetitions in X because setup failed in several arms. Every trial is included. Each trial had a six-second data window. The 12-carrier and BBR options vary only width or the client algorithm from Owned direct. Owned direct won three of four successful throughput pairs against WSSMux at ten carriers, with medians of 6.50 vs 6.43 Mbps. Hybrid setup failed once in five attempts. Its worst echo was longer than WSSMux. This is exploratory evidence, with different seeds from E.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous direct | 10 | cubic | 4/5 | 5.76 | 7.471 | 579.082 | 724.09 | 2595.21 | 27.4 | 161.89 | 34 | 2 | 23.5 | 10.0 | 181.5 | 0.0 |
+| WSSMux | 10 | bbr | 5/5 | 6.43 | 9.168 | 512.254 | 709.26 | 1004.93 | 27.2 | 130.08 | 35 | 1 | 20.0 | 11.0 | 196.0 | 0.0 |
+| Owned direct | 10 | cubic | 4/5 | 6.50 | 7.508 | 472.730 | 749.58 | 1977.54 | 27.4 | 82.89 | 22 | 2 | 17.5 | 8.5 | 166.5 | 0.0 |
+| Owned direct BBR | 10 | bbr | 3/5 | 5.20 | 8.776 | 503.269 | 673.93 | 1486.72 | 27.5 | 113.21 | 17 | 2 | 15.0 | 7.0 | 153.0 | 0.0 |
+| Owned direct ×12 | 12 | cubic | 3/5 | 6.53 | 7.353 | 524.017 | 633.53 | 845.07 | 27.5 | 137.46 | 25 | 0 | 19.0 | 10.0 | 177.0 | 0.0 |
+
+**D. Direction of the copy saving.** The same pace and carrier count as B. Responder owned and Responder direct lowered the threshold only at the masking client, without and with direct batching. Responder ×1 used direct batching and one carrier without yielding. The remaining arms used responder-only yielding.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Scheduler | 2 | cubic | 4/4 | 105.08 | 1.654 | 0.688 | 1.35 | 2.03 | 24.9 | 2490 | 2300 | 0.087 | 212.5 | 1.06 |
+| Previous direct | 2 | cubic | 4/4 | 105.09 | 1.550 | 0.650 | 0.89 | 3.02 | 26.0 | 2486 | 2294 | 0.082 | 200.5 | 1.04 |
+| Owned | 2 | cubic | 4/4 | 105.09 | 1.746 | 0.672 | 1.63 | 8.39 | 24.1 | 2573 | 2332 | 0.095 | 226.3 | 1.09 |
+| Owned direct | 2 | cubic | 4/4 | 105.08 | 1.688 | 0.708 | 1.28 | 5.56 | 25.0 | 2511 | 2322 | 0.087 | 212.6 | 1.06 |
+| Responder owned | 2 | cubic | 4/4 | 105.08 | 1.711 | 0.790 | 1.72 | 2.69 | 25.0 | 2431 | 2277 | 0.088 | 214.1 | 1.04 |
+| Responder direct | 2 | cubic | 4/4 | 105.10 | 1.649 | 0.719 | 1.38 | 2.45 | 26.1 | 2475 | 2305 | 0.087 | 184.9 | 1.05 |
+| Responder ×1 | 1 | cubic | 4/4 | 105.08 | 1.347 | 0.829 | 1.80 | 19.94 | 24.8 | 1601 | 1613 | 0.066 | 200.9 | 0.86 |
+
+Previous direct retained the lowest two-carrier CPU/Gbps and p99. Moving to a single carrier reduced CPU/Gbps in all four paired comparisons against Previous direct, but increased p99 in all four. Keep two for the confirmation. The direction-specific variant did not beat the existing direct profile.
+
+### Reliability and method
+
+All 182 attempts were preserved. 176 succeeded. The longest TestHybridSample including setup was 23.42 seconds. The Go test timeout was 110 seconds and the process limit 120 seconds per attempt. Each median requires at least three successful measurements. Failed trials have no invented throughput value. They are counted in denominators and recorded below.
+
+- lab9c bbr long, repetition 302, exit 1. hybrid_sample_linux_test.go:60: EOF
+- lab9c dozen long, repetition 302, exit 1. hybrid_sample_linux_test.go:60: EOF
+- lab9c fast long, repetition 302, exit 1. hybrid_sample_linux_test.go:60: EOF
+- lab9c old long, repetition 302, exit 1. hybrid_sample_linux_test.go:60: EOF
+- lab9c dozen long, repetition 303, exit 1. hybrid_sample_linux_test.go:60: read tcp 10.221.0.1:34694->10.221.0.2:3313: read: connection reset by peer
+- lab9c bbr long, repetition 303, exit 1. hybrid_sample_linux_test.go:60: SOL_MPTCP option 1: operation not supported
+
+In C repetition 302, each of the four Hybrid profiles established six carriers before the next handshake failed. The client namespace recorded one MPCapableDataFallback and the server one MPCapableFallbackACK per trial. The strict transport did not admit the fallback as MPTCP. The previous sender also failed on that seed. In repetition 303, the 12-carrier profile showed the same counter pair. The BBR profile recorded a SYN drop and Blackhole event. These are setup failures before the measured data workload. No fallback or automatic retry was introduced to mask them. Every E trial completed. The separate F preflight initially failed three loopback WebSocket checks because the enclosing network namespace had its loopback interface down. This occurred before any timed attempt. Enabling only that namespace's loopback interface fixed the checks. The original guest log, stderr and script remain in the archive.
+
+Linux 6.18.60 in QEMU WHPX with eight vCPUs and no external NIC, Go 1.26.12 with GOMAXPROCS=8. One guest ran at a time. Each process included both endpoints and the driver. Fresh namespaces and one veth pair per attempt. Loss tests used independent netem seeds per direction and the same pair across arms in each repetition. Both directions used 46.5 ms delay, 2 ms jitter, 5% loss and 60 Mbit/s from initial setup onward. Both guest namespaces used a 10 ms minimum route retransmit timeout and tcp_recovery=3, as in the previous round. Packetization affects which bytes are lost. Paced workers started on aligned 10 ms periods, with latency measured after the pacing wait. Each worker held one outstanding request. Both workloads counted verified payload in both directions and included final drain. These are echo rates under load, not bulk download rates. Stream assignment was static.
+
+Tables give medians across successful trials, except explicit totals and Worst. Max is the median of individual trial maxima. Worst is the largest measured operation. RTO, spurious RTO, retransmits and OFO are namespace counter deltas. CPU/Gbps is process CPU seconds per delivered gigabit. Kernel cores use process system time, excluding softirq CPU not charged to this process. Read/s and write/s are process I/O accounting rates. RSS is a midpoint snapshot. The WHPX logs contain interrupt injection warnings. VM scheduling noise and short runs limit the precision of small differences.
+
+**Verification.** Linux go vet passed for github.com/xtaci/smux and ./internal/utils/network. The separate Linux race guest recorded 301 smux and 165 network PASS lines plus 170 focused repeat passes. No data race was reported. Medium-frame ownership and owned-frame isolation each passed 11 times. Tests exercise the threshold boundaries, private storage, short writes, WebSocket readback on both peers, policy selection, fallback and shutdown. Nine tests skipped under short mode or missing fixture conditions, including live namespace peer, health-cost, full carrier failure, rejoin and large transfers. These checks do not certify long-term stability.
+
+See [results by trial](hybrid9-summary.json) and [sender settings](README.md#medium-frame-ownership). The local evidence bundle contains all serial and hypervisor logs, guest scripts, build hashes, parsed measurements and validation code.
+
 ## Same-interface recovery and ready batches
 
 **Decision.** The optional sender lowered the frequency of long echoes in the eight-carrier comparison. WSSMux still delivered more throughput at that width. Ten Hybrid carriers matched WSSMux speed with a CPU cost. For paced messages the benefit depended on payload size. Keep direct batching disabled by default. Keep PR 317 open. This round used only disposable guests without an external NIC. No running tunnel, host route or kernel setting changed.

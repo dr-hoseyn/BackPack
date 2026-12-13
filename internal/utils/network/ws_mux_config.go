@@ -56,10 +56,14 @@ func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
 	cfg.PreferShortWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_SHORT_WRITES") == "1"
 	cfg.GrowReceiveWindow = cfg.BatchWrites && os.Getenv("BP_HYBRID_GROW_WINDOW") == "1"
 	cfg.CompactWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_COMPACT") == "1"
+	cfg.DirectBatch = cfg.BatchWrites && os.Getenv("BP_HYBRID_DIRECT") == "1"
+	// The responding WebSocket client must mask its outgoing frames.
+	// It can do so in private smux storage without a second payload copy.
+	own := os.Getenv("BP_HYBRID_OWN_MEDIUM")
+	cfg.OwnMediumWrites = cfg.BatchWrites && (own == "1" || (own == "responder" && !stream.announceOpen))
 	// Both the announcement and admission streams open reverse streams.
 	// With "responder", send the request immediately and allow only the
 	// accepting peer to yield once to other ready response writers.
-	cfg.DirectBatch = cfg.BatchWrites && os.Getenv("BP_HYBRID_DIRECT") == "1"
 	policy := os.Getenv("BP_HYBRID_YIELD")
 	cfg.YieldForBatch = cfg.BatchWrites && (policy == "1" || (policy == "responder" && !stream.announceOpen))
 }

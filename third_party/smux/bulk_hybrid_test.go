@@ -141,12 +141,40 @@ func (w *ownedTestWire) WriteOwnedFrame(header, storage []byte) (int, error) {
 	return n, err
 }
 
+func TestHybridMediumOwnership(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, size := range []int{4095, 4096, 4097, 8191, 8192} {
+			s := stripedTestSession()
+			s.config.Version = 2
+			s.config.OwnMediumWrites = enabled
+			s.conn = &ownedTestWire{}
+			input := bytes.Repeat([]byte{123}, size)
+			_, err := queueWriteFrame[struct{}](s, Frame{2, cmdPSH, 3, input}, nil, CLSDATA, writeCancellation{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			clear(input)
+			r := <-s.shaper
+			want := size >= 8192 || (enabled && size >= 4096)
+			if r.owned() != want || len(r.frame.data) != size || r.frame.data[0] != 123 {
+				t.Fatal(enabled, size, r.owned())
+			}
+			s.releaseWritePayload(r.payload, 3)
+			if len(s.stripe(3).slots) != 0 {
+				t.Fatal("payload slot leaked")
+			}
+		}
+	}
+}
+
 func TestHybridOwnedFrameIsolation(t *testing.T) {
 	for _, limit := range []int{8192, 16368, 65520} {
-		for _, length := range []int{8192, 16384, 65504, 65520, 65536} {
+		for _, length := range []int{4096, 4097, 8191, 8192, 16384, 65504, 65520, 65536} {
 			for _, short := range []bool{false, true} {
 				s := stripedTestSession()
 				s.config.MaxFrameSize = limit
+				s.config.Version = 2
+				s.config.OwnMediumWrites = true
 				w := &ownedTestWire{bulkTestWire: bulkTestWire{max: limit, cut: -1}}
 				if short {
 					w.cut = min(length, limit) + headerSize - 1
