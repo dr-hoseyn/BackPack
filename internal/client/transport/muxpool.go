@@ -66,7 +66,7 @@ func (p *muxPoolSessions) snapshot() (active, total int, retirement, localIdle b
 
 // Sample a bounded set of active carriers on sizing ticks. Copy the sockets
 // before calling TCP_INFO so sessions can register and exit independently.
-func (p *muxPoolSessions) tcpPressure() (sampled, pressured bool) {
+func (p *muxPoolSessions) tcpPressure(hybrid bool) (sampled, pressured bool) {
 	var sockets [16]net.Conn
 	n := 0
 	p.mu.Lock()
@@ -84,12 +84,16 @@ func (p *muxPoolSessions) tcpPressure() (sampled, pressured bool) {
 	var measured, busy int
 	for _, socket := range sockets[:n] {
 		sample := network.SampleMuxTCP(socket)
-		if !sample.Available {
+		var seen, stalled bool
+		if hybrid {
+			seen, stalled = network.HybridPoolPressure(socket)
+		}
+		if !sample.Available && !seen {
 			continue
 		}
 		measured++
 		threshold := min(50*time.Millisecond, max(10*time.Millisecond, time.Duration(sample.MinRTTUS)*time.Microsecond/2))
-		if sample.QueueDelay >= threshold {
+		if stalled || sample.QueueDelay >= threshold {
 			busy++
 		}
 	}

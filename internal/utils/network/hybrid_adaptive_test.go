@@ -1,0 +1,73 @@
+package network
+
+import (
+	"github.com/backpack/backpack/internal/mptcpmux"
+	"github.com/xtaci/smux"
+	"testing"
+	"time"
+)
+
+func TestHybridTrend(t *testing.T) {
+	var h hybridTrend
+	now := time.Unix(1, 0)
+	path := mptcpmux.Path{Unacked: 1, RTTUS: 90000}
+	check := func(ms uint32, want int) {
+		t.Helper()
+		now = now.Add(50 * time.Millisecond)
+		path.RTTUS = ms * 1000
+		if got := h.observe([]mptcpmux.Path{path}, now); got != want {
+			t.Fatalf("%d ms penalty %d want %d", ms, got, want)
+		}
+	}
+	check(90, 0)
+	check(175, 0)
+	check(90, 0)
+	check(150, 0)
+	check(150, 5)
+	check(90, 0)
+	check(160, 0)
+	now = now.Add(wsMuxRTTMaxAge)
+	check(160, 0)
+	path.Unacked = 0
+	check(1000, 0)
+	path.Unacked = 1
+	check(80, 0)
+	check(160, 0)
+	if h.observe([]mptcpmux.Path{path, path}, now) != 0 {
+		t.Fatal("multi-path trend")
+	}
+	check(160, 0)
+}
+func TestHybridPoolLoss(t *testing.T) {
+	idle := mptcpmux.Path{Lost: 8}
+	live := mptcpmux.Path{Unacked: 1, Retrans: 500}
+	lost := mptcpmux.Path{Unacked: 4, Lost: 1}
+	retry := mptcpmux.Path{Unacked: 4, Retransmits: 1}
+	for _, tc := range []struct {
+		p    []mptcpmux.Path
+		want bool
+	}{
+		{nil, false}, {[]mptcpmux.Path{idle, live}, false}, {[]mptcpmux.Path{idle, lost}, true}, {[]mptcpmux.Path{retry, lost}, true}, {[]mptcpmux.Path{retry, live}, false},
+	} {
+		if hybridStalled(tc.p) != tc.want {
+			t.Fatal(tc.p)
+		}
+	}
+}
+func TestHybridAdaptiveNegotiation(t *testing.T) {
+	t.Setenv("BP_HYBRID_SHORT_WRITES", "1")
+	t.Setenv("BP_HYBRID_GROW_WINDOW", "1")
+	cfg := smux.DefaultConfig()
+	for _, version := range []int{2, 1} {
+		cfg.Version = version
+		EnableHybridBatching(cfg, &webSocketStream{})
+		if cfg.PreferShortWrites != (version == 2) || cfg.GrowReceiveWindow != (version == 2) {
+			t.Fatal(version)
+		}
+	}
+	cfg.Version = 2
+	EnableHybridBatching(cfg, nil)
+	if cfg.PreferShortWrites || cfg.GrowReceiveWindow {
+		t.Fatal("unframed")
+	}
+}

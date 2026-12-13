@@ -257,6 +257,7 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		p.hybridHealth = c.config.Outbound != nil && c.config.Outbound.MPTCPRequired && os.Getenv("BP_HYBRID_HEALTH") == "1"
 		p.startReservedDial = c.startPoolDial
 		p.dialSlotReleased = c.poolDialReleased
 		p.dialFailed = c.poolDialFailed

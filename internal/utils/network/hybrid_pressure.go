@@ -2,6 +2,7 @@ package network
 
 import (
 	"net"
+	"os"
 	"time"
 
 	"github.com/backpack/backpack/internal/mptcpmux"
@@ -20,6 +21,8 @@ func HybridPressure(conn net.Conn, rankRTT bool) (func() int, func(time.Time) ti
 	}
 	tcp := newTCPMuxPressureReader(raw, nil)
 	var health hybridHealth
+	adaptive := os.Getenv("BP_HYBRID_HEALTH") == "1"
+	var trend hybridTrend
 	var estimate muxRTTEstimate
 	scratch := make([]mptcpmux.Path, 0, 2)
 	// muxPressureSampler serializes the sample and scratch reuse. No
@@ -31,13 +34,18 @@ func HybridPressure(conn net.Conn, rankRTT bool) (func() int, func(time.Time) ti
 		}
 		paths, err := mptcpmux.InspectInto(raw, scratch)
 		if err != nil {
+			trend = hybridTrend{}
 			if rankRTT {
 				estimate.observe(0)
 			}
 			return backlog, queued
 		}
 		scratch = paths[:0]
-		penalty, rtt := health.observe(paths, time.Now())
+		now := time.Now()
+		penalty, rtt := health.observe(paths, now)
+		if adaptive {
+			penalty = max(penalty, trend.observe(paths, now))
+		}
 		if rankRTT {
 			estimate.observe(rtt)
 		}
@@ -47,6 +55,69 @@ func HybridPressure(conn net.Conn, rankRTT bool) (func() int, func(time.Time) ti
 		return pressure, estimate.rtt
 	}
 	return pressure, nil
+}
+
+// Follow one active path only. Never infer loss by subtracting lifetime
+// counters across subflows. Two consecutive elevated samples distinguish
+// persistent delay from a single burst. Reset after an observation gap.
+type hybridTrend struct {
+	at       time.Time
+	baseline time.Duration
+	elevated bool
+}
+
+func (h *hybridTrend) observe(paths []mptcpmux.Path, now time.Time) int {
+	if len(paths) != 1 || paths[0].Unacked == 0 || paths[0].RTTUS == 0 {
+		*h = hybridTrend{}
+		return 0
+	}
+	rtt := time.Duration(paths[0].RTTUS) * time.Microsecond
+	if h.at.IsZero() || now.Sub(h.at) >= wsMuxRTTMaxAge {
+		*h = hybridTrend{at: now, baseline: rtt}
+		return 0
+	}
+	h.at = now
+	delta := rtt - h.baseline
+	high := delta >= max(25*time.Millisecond, h.baseline/4)
+	penalty := 0
+	if high && h.elevated {
+		penalty = min(6, int(delta/(10*time.Millisecond)))
+	}
+	h.elevated = high
+	// Slowly relearn a sustained route change. Recover quickly after a spike.
+	if delta > 0 {
+		h.baseline += delta / 16
+	} else {
+		h.baseline = rtt
+	}
+	return penalty
+}
+
+// HybridPoolPressure supplements a sizing sample when the generic TCP
+// queue alone cannot see a subflow in loss recovery. No background polling.
+func HybridPoolPressure(conn net.Conn) (available, pressured bool) {
+	raw, ok := tcpMuxPressureConn(conn).(*net.TCPConn)
+	if !ok {
+		return false, false
+	}
+	var scratch [2]mptcpmux.Path
+	paths, err := mptcpmux.InspectInto(raw, scratch[:0])
+	return err == nil, err == nil && hybridStalled(paths)
+}
+
+func hybridStalled(paths []mptcpmux.Path) bool {
+	// A healthy active sibling can still carry traffic.
+	stalled := false
+	for _, p := range paths {
+		if p.Unacked == 0 {
+			continue
+		}
+		if p.Retransmits == 0 && p.Lost == 0 {
+			return false
+		}
+		stalled = true
+	}
+	return stalled
 }
 
 type hybridHealth struct{ lastMulti time.Time }

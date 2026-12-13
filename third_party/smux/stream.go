@@ -86,7 +86,9 @@ type stream struct {
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
 	peerWindow            uint32        // peer window, initialized to 256KB, updated by peer
-	windowUpdateThreshold uint32        // cached threshold for window update (MaxStreamBuffer/2)
+	windowUpdateThreshold uint32        // protected by bufferLock
+	receiveLimit          atomic.Uint32 // zero selects the configured constant
+	creditAt              time.Time     // protected by bufferLock
 }
 
 type bufferRing struct {
@@ -260,6 +262,10 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.chWriteClosed = make(chan struct{})                             // Signals local write-side closure.
 	s.peerWindow = initialPeerWindow                                  // Initial peer receive window.
 	s.windowUpdateThreshold = uint32(sess.config.MaxStreamBuffer / 2) // Cached update threshold.
+	if sess.config.GrowReceiveWindow && sess.payloadSlots != nil && sess.config.Version == 2 && sess.config.MaxStreamBuffer > initialPeerWindow {
+		s.receiveLimit.Store(initialPeerWindow)
+		s.windowUpdateThreshold = initialPeerWindow / 2
+	}
 	s.readDeadline = deadline.New()
 	s.writeDeadline = deadline.New()
 
@@ -399,7 +405,7 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	// Zero is a valid acknowledgement when the wire counter wraps.
 	notify := n > 0 && (s.incr >= s.windowUpdateThreshold || consumed == uint32(n))
 	if notify {
-		s.incr = 0 // Start counting toward the next update.
+		s.advanceCredit()
 	}
 	s.bufferLock.Unlock()
 
@@ -526,7 +532,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		consumed := s.numRead
 		notify := bufLen > 0 && (s.incr >= s.windowUpdateThreshold || consumed == bufLen)
 		if notify {
-			s.incr = 0
+			s.advanceCredit()
 		}
 		s.bufferLock.Unlock()
 
@@ -609,7 +615,7 @@ func (s *stream) sendWindowUpdate(consumed uint32) error {
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
-	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
+	binary.LittleEndian.PutUint32(hdr[4:], s.receiveCredit())
 	frame.data = hdr[:]
 	stop := writeCancellation{local: s.die, peer: s.chFinEvent}
 	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop)

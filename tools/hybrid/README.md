@@ -65,6 +65,18 @@ The existing optional BP_WSSMUX_RTT_PREFERENCE=1 setting uses the slowest
 active subflow RTT or the fastest known RTT while all paths are idle.
 This policy only affects new streams. Linux selects subflows for packets.
 
+## Lab-only adaptive experiments
+
+All three switches default to off. The [confirmation results](BENCHMARK_REPORT.md#adaptive-hybrid-experiments-in-the-isolated-lab) show regressions at high concurrency and under loss. Keep experiments isolated. The systemd units and production settings are unchanged.
+
+- `BP_HYBRID_SHORT_WRITES=1` lets the framed v2 sender move one queued stream head of up to 4096 payload bytes before a bulk turn larger than 16 KiB on the wire. The search stops after 16 successors. The displaced stream gets the next turn. Frame size is a scheduling hint and does not identify application type.
+- `BP_HYBRID_GROW_WINDOW=1` starts with up to 256 KiB of advertised receive credit. After the first read, an update that consumes half a window within 100 ms doubles the credit if at least half the shared receive budget is free. Growth stops at the configured maximum. The receiver never shrinks outstanding credit. The opposite endpoint controls its own receive direction.
+- `BP_HYBRID_HEALTH=1` penalizes a persistent RTT rise on a single busy subflow. At eligible client pool sizing ticks with demand or high throughput, the sampler checks at most 16 active carrier sockets for loss affecting every in-flight subflow. Existing CPU headroom, sustained pressure, floor and ceiling checks still apply. Admission affects new streams only.
+
+The isolated test harness accepts `HY_STREAM_WINDOW` in bytes (65536 through 33554432) for WSSMux and Hybrid, up to 64 mux carriers and up to 50000 workers. `HY_SINGLE_PATH=1` allows one verified path only with `HY_ISOLATED=1`. The usual dual-path requirement remains the default. Mixed samples include per-size rates and p99. Raw lab scripts and reference build instructions accompany the evidence archive.
+
+For a read-only view inside a Linux test namespace, run `python3 tools/hybrid/monitor.py 8443 --interval 5 --count 3`. Use `--json` for line-delimited samples. It needs iproute2 with MPTCP support. Parent sockets include control. RTT and cumulative retransmitted bytes come from the matching initial TCP tuple where available. Rate fields prefer MPTCP counters and fall back to the matching TCP tuple. Missing measurements remain blank or null. Row numbers are snapshot-local. No endpoint addresses or MPTCP tokens are printed.
+
 ## Hybrid bulk transfer
 
 The strict framed v2 sender owns the scheduler and the socket write path.

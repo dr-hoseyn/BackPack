@@ -69,6 +69,10 @@ type Config struct {
 	// A WriteFrameBatch carrier can consume the frames without staging payloads.
 	BatchWrites bool
 
+	// Opt-in features for framed v2 sessions. Neither changes the wire format.
+	PreferShortWrites bool
+	GrowReceiveWindow bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

@@ -6,6 +6,47 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Adaptive Hybrid experiments in the isolated lab
+
+**Keep the experimental flags off by default.** The confirmation run found lower p99 at 25k with 64 carriers, but higher latency at 50k, higher CPU per Gbps under loss, and worse download write latency. These results do not qualify the changes for a production rollout or merge. This section uses lab data exclusively.
+
+All 138 transport runs completed with verified payloads. Each workload used three repetitions. Tables show medians, including medians of the per-run p99 values. Four series used 36, 36, 54 and 12 runs. Each test process had a 110-second Go timeout and a 120-second external limit. The earlier series disabled flags in the candidate binary for the control. Series 3 and 4 compiled the 803ef3f5 transport sources with exactly the same instrumented workload file as the candidate. Treat series 3 as the main comparison.
+
+The lab ran Linux 6.18.60 in QEMU WHPX with eight virtual CPUs, Go 1.26.12, GOMAXPROCS 8, smux v2, TLS, a 65,535-byte frame ceiling and a 32 MiB stream and session limit. Each carrier had one established subflow on a veth pair. Both endpoints and the driver shared a process. CPU/Gbps is total process cores divided by delivered Gbps. RSS is a mid-run sample in MiB. The host emitted WHPX interrupt warnings, and some compilation overlapped VM work. Results show substantial scheduling variability. These are short stress samples and do not estimate 24-hour stability.
+
+### Confirmation against 803ef3f5
+
+The candidate in this table enabled short-write preference and window growth together. CPU cost varies with delivered throughput. The echo cases measure full round trips and count both directions. Upload and download measure write time, and only count verified payload once. The mixed case uses 64 streams of 64, 512, 4096 or 65536 bytes. Mixed and transfer cases had 46.5 ms delay and 500 Mbps per direction. Loss used 16 streams, 4 KiB echoes, 4 ms delay with 2 ms jitter, 5% loss and 60 Mbps per direction. Fan-out used 64-byte echoes on an unshaped link. Timed windows were 3 seconds for fan-out and 4 seconds otherwise.
+
+| Case | Carriers | Ref Mbps | New Mbps | Speed Δ | Ref CPU/Gbps | New CPU/Gbps | Cost Δ | Ref p99 ms | New p99 ms | p99 Δ | Ref RSS | New RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mixed | 3 | 185.21 | 184.28 | -0.5% | 1.164 | 1.175 | +1.0% | 109.54 | 106.65 | -2.6% | 40.7 | 41.3 |
+| download | 3 | 441.95 | 436.72 | -1.2% | 0.492 | 0.516 | +4.9% | 104.12 | 136.93 | +31.5% | 35.2 | 37.2 |
+| upload | 3 | 443.33 | 440.52 | -0.6% | 0.517 | 0.564 | +9.0% | 126.36 | 135.78 | +7.5% | 35.2 | 35.4 |
+| loss | 3 | 20.35 | 17.65 | -13.3% | 5.558 | 5.756 | +3.6% | 316.91 | 340.38 | +7.4% | 31.0 | 31.1 |
+| c25k | 32 | 152.70 | 128.32 | -16.0% | 40.483 | 45.966 | +13.5% | 442.04 | 644.13 | +45.7% | 468.6 | 468.8 |
+| c25k | 64 | 171.44 | 176.16 | +2.8% | 39.049 | 36.728 | -5.9% | 454.42 | 352.18 | -22.5% | 554.9 | 557.7 |
+| c50k | 64 | 172.54 | 144.55 | -16.2% | 36.794 | 44.239 | +20.2% | 893.09 | 1278.69 | +43.2% | 907.7 | 911.9 |
+
+At 25k with 64 carriers the median of the maximum delays increased from 753 to 860 ms despite the lower p99. The 50k result reversed the earlier same-binary comparison. Short uniform echoes rarely exercise either new mechanism. Do not attribute differences there to scheduling priority. The isolated window-only screen on an unshaped link reduced download p99 from 3.32 to 1.64 ms. Under the capped 93 ms model the 256 KiB start raised it from 104.12 to 127.16 ms. A growth rule requiring a half-window to drain in 100 ms can be sensitive to the RTT and offered load.
+
+### Separate starting-window experiment
+
+Series 4 used a test overlay with an initial advertised window of 1 MiB after the first read, the same 32 MiB ceiling and no short-write preference. Its interleaved reference is local to this series. The overlay is retained with the evidence.
+
+| Case | Build | Mbps | CPU/Gbps | p99 write ms | Median maximum ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| download | Reference | 441.62 | 0.527 | 101.10 | 181.30 |
+| download | 1 MiB start | 442.06 | 0.500 | 101.68 | 235.96 |
+| upload | Reference | 443.14 | 0.553 | 127.50 | 195.30 |
+| upload | 1 MiB start | 442.70 | 0.581 | 132.86 | 237.75 |
+
+### Reliability and remaining limits
+
+All three two-path withdrawal/rejoin attempts and all three carrier-failure tests passed with all features enabled. A dead carrier still terminates its own streams. The sibling carrier and replacement accepted traffic. One million two-candidate cached health decisions took median 154.32 ms wall and 364.20 ms CPU versus 150.45 ms and 389.73 ms with TCP pressure. A separate Linux race run passed 328 top-level tests, skipped 9 and failed none across smux and selected networking and client tests. A guest boot failed in the virtual timer setup before any test and was retained alongside the successful rerun.
+
+The high-concurrency driver uses static stream placement. It does not measure live carrier selection, pool growth or the cost of the new pool probe under load. A single port cannot identify application type. The short-write experiment schedules by queued frame size within a carrier. The lab has no evidence of an overall advantage for enabling all three flags. The [series summaries](adaptive-summary.json) retain each workload. The local evidence bundle contains raw logs, individual observations, scripts and hashes.
+
 ## Two real Linux hosts, one external interface each
 
 The endpoints have six and eight logical processors. The median of three three-packet mean RTTs was 92.998 ms. There was no loss in those nine probes. Both hosts have just one external interface. All benchmark traffic used their direct IPv4 route. The management proxy was outside the measured path. Redundant physical paths were unavailable. Failover results below use an isolated virtual network.

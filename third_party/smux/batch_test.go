@@ -32,7 +32,7 @@ func TestBatchReportsPartialPayloadAndReleasesEveryRequest(t *testing.T) {
 		s.writePayloads.Add(1)
 		req := []writeRequest{
 			{frame: Frame{2, cmdPSH, 1, *data}, result: a, payload: data},
-			s.windowUpdateRequest(3, 123),
+			s.windowUpdateRequest(3, 123, uint32(s.config.MaxStreamBuffer)),
 			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: b},
 		}
 		err := s.writeBatch(make([]byte, batchBytes), req)
@@ -125,7 +125,7 @@ func TestHybridVectorPayloads(t *testing.T) {
 		copy(*data, "one")
 		req := []writeRequest{
 			{frame: Frame{2, cmdPSH, 1, *data}, result: a, payload: data},
-			s.windowUpdateRequest(3, 123),
+			s.windowUpdateRequest(3, 123, uint32(s.config.MaxStreamBuffer)),
 			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: b},
 		}
 		var v frameVectors

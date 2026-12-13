@@ -57,7 +57,7 @@ var resultChanPool = sync.Pool{
 }
 
 // CLASSID identifies a frame's scheduling class.
-type CLASSID int
+type CLASSID uint32
 
 const (
 	CLSCTRL CLASSID = iota // prioritized control signal
@@ -92,6 +92,7 @@ var (
 // writeRequest represents a frame waiting to be written by sendLoop.
 type writeRequest struct {
 	class    CLASSID
+	window   uint32 // size advertised by this queued UPD
 	frame    Frame
 	seq      uint32
 	consumed uint32 // cumulative credit for a queued UPD with no result waiter
@@ -940,7 +941,7 @@ EVENT_LOOP:
 					// Encode it in the writer's existing scratch buffer.
 					data = buf[headerSize : headerSize+szCmdUPD]
 					binary.LittleEndian.PutUint32(data, request.consumed)
-					binary.LittleEndian.PutUint32(data[4:], uint32(s.config.MaxStreamBuffer))
+					binary.LittleEndian.PutUint32(data[4:], request.window)
 				}
 				buf[0] = request.frame.ver
 				buf[1] = request.frame.cmd
@@ -1003,17 +1004,17 @@ func (s *Session) tryQueueWindowUpdate(st *stream, consumed uint32) bool {
 	default:
 	}
 	select {
-	case s.shaper <- s.windowUpdateRequest(st.id, consumed):
+	case s.shaper <- s.windowUpdateRequest(st.id, consumed, st.receiveCredit()):
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *Session) windowUpdateRequest(streamID, consumed uint32) writeRequest {
+func (s *Session) windowUpdateRequest(streamID, consumed, window uint32) writeRequest {
 	return writeRequest{
 		class: CLSCTRL, frame: newFrame(2, cmdUPD, streamID),
-		seq: s.requestID.Add(1), consumed: consumed,
+		seq: s.requestID.Add(1), consumed: consumed, window: window,
 	}
 }
 
@@ -1028,7 +1029,7 @@ func (s *Session) retryWindowUpdateAdmission(st *stream, consumed uint32) error 
 		return nil
 	}
 	select {
-	case s.shaper <- s.windowUpdateRequest(st.id, consumed):
+	case s.shaper <- s.windowUpdateRequest(st.id, consumed, st.receiveCredit()):
 		return nil
 	case <-st.chReaderWakeup:
 		st.windowUpdatePending.Store(true)

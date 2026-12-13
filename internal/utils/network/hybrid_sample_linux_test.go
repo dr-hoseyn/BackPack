@@ -67,7 +67,15 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		}
 		return c, e
 	})
-	cfg := WSMuxSessionConfig(2, MuxSettings{MaxFrameSize: hybridFrameSize(t), MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}, true)
+	window := 1 << 20
+	if value := os.Getenv("HY_STREAM_WINDOW"); value != "" {
+		var err error
+		window, err = strconv.Atoi(value)
+		if err != nil || window < 65536 || window > 32<<20 {
+			t.Fatal("invalid stream window")
+		}
+	}
+	cfg := WSMuxSessionConfig(2, MuxSettings{MaxFrameSize: hybridFrameSize(t), MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: window}, true)
 	wire := WSMuxAnnouncementStream(server)
 	if mode == "hybrid" {
 		EnableHybridBatching(cfg, wire)
@@ -87,7 +95,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 func hybridPaths(c *net.TCPConn) ([]mptcpmux.Path, error) {
 	for end := time.Now().Add(5 * time.Second); ; {
 		paths, err := mptcpmux.Inspect(c)
-		if err != nil || len(paths) >= 2 {
+		if err != nil || len(paths) >= 2 || (len(paths) == 1 && os.Getenv("HY_SINGLE_PATH") == "1" && os.Getenv("HY_ISOLATED") == "1") {
 			return paths, err
 		}
 		if time.Now().After(end) {
@@ -319,7 +327,7 @@ func TestHybridSample(t *testing.T) {
 	n, _ := strconv.Atoi(os.Getenv("HY_N"))
 	size, _ := strconv.Atoi(os.Getenv("HY_SIZE"))
 	duration, err := time.ParseDuration(os.Getenv("HY_TIME"))
-	if err != nil || duration < time.Second || duration > 8*time.Minute || n < 1 || n > 25000 || size < 8 || size > 65536 || !slices.Contains([]string{"wssmux", "mptcp", "hybrid", "mptcpmux", "hybrid-old"}, mode) {
+	if err != nil || duration < time.Second || duration > 8*time.Minute || n < 1 || n > 50000 || size < 8 || size > 65536 || !slices.Contains([]string{"wssmux", "mptcp", "hybrid", "mptcpmux", "hybrid-old"}, mode) {
 		t.Fatal("invalid workload")
 	}
 	if scenario == "failure" && os.Getenv("HY_ISOLATED") != "1" {
@@ -332,7 +340,7 @@ func TestHybridSample(t *testing.T) {
 	count := 1
 	if value := os.Getenv("HY_CARRIERS"); value != "" && mode != "mptcp" {
 		count, err = strconv.Atoi(value)
-		if err != nil || count < 1 || count > 16 {
+		if err != nil || count < 1 || count > 64 {
 			t.Fatal("invalid carrier count")
 		}
 		count = min(n, count)
@@ -720,6 +728,22 @@ func TestHybridSample(t *testing.T) {
 		ops += r.ops
 		bytes += r.bytes
 		lat = append(lat, r.lat[:min(int(r.ops), len(r.lat))]...)
+	}
+	if scenario == "mixed" {
+		for group, z := range []int{64, 512, 4096, 65536} {
+			var samples []time.Duration
+			var delivered int64
+			for i := group; i < len(rows); i += 4 {
+				r := &rows[i]
+				samples = append(samples, r.lat[:min(int(r.ops), len(r.lat))]...)
+				delivered += r.bytes
+			}
+			if len(samples) > 0 {
+				slices.Sort(samples)
+				result[fmt.Sprintf("p99_%d_ms", z)] = float64(samples[(len(samples)*99-1)/100]) / 1e6
+				result[fmt.Sprintf("Mbps_%d", z)] = float64(delivered) * 8e-6 / seconds
+			}
+		}
 	}
 	result["errors"] = errors
 	result["ops"] = ops

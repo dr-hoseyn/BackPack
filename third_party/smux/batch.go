@@ -18,13 +18,15 @@ func (r *writeRequest) wireSize() int {
 	return headerSize + len(r.frame.data)
 }
 
-// Take the same round-robin sequence as Pop. Never wait for more data or
-// skip the next scheduled stream to fit a smaller request. A single large
-// frame can always make progress.
+// Take the round-robin sequence after any bounded short-write promotion.
+// Never wait for more data or skip a frame just to fill the batch.
 func (q *shaperQueue) takeBatch(dst []writeRequest) (int, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	full := q.count.Load() >= maxShaperSize
+	if q.preferShort && q.beforeNext != nil && len(dst) > 0 {
+		q.promoteShort()
+	}
 	n, space := 0, batchBytes
 	for n < len(dst) && q.beforeNext != nil {
 		size := q.beforeNext.next.requests[0].wireSize()
@@ -51,7 +53,7 @@ func (s *Session) writeBatch(buf []byte, requests []writeRequest) error {
 		binary.LittleEndian.PutUint32(b[4:], r.frame.sid)
 		if r.result == nil && r.frame.cmd == cmdUPD {
 			binary.LittleEndian.PutUint32(b[headerSize:], r.consumed)
-			binary.LittleEndian.PutUint32(b[headerSize+4:], uint32(s.config.MaxStreamBuffer))
+			binary.LittleEndian.PutUint32(b[headerSize+4:], r.window)
 		} else {
 			copy(b[headerSize:], r.frame.data)
 		}
@@ -199,7 +201,7 @@ func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []w
 		if r.result == nil && r.frame.cmd == cmdUPD {
 			body = h[headerSize:]
 			binary.LittleEndian.PutUint32(body, r.consumed)
-			binary.LittleEndian.PutUint32(body[4:], uint32(s.config.MaxStreamBuffer))
+			binary.LittleEndian.PutUint32(body[4:], r.window)
 		}
 		v.parts[2*i], v.parts[2*i+1] = h[:headerSize:headerSize], body
 		used += size
@@ -218,6 +220,7 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 	// This goroutine owns the queue up to finishShaper. Close waits
 	// for chShaperDone before draining any remaining admissions.
 	q := s.sq
+	q.preferShort = s.config.PreferShortWrites && s.config.Version == 2
 	for {
 		select {
 		case <-s.die:

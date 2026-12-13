@@ -3,6 +3,7 @@ package network
 import (
 	"fmt"
 	"net"
+	"os"
 	"slices"
 
 	"github.com/backpack/backpack/config"
@@ -40,6 +41,8 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
 	_, framed := wire.(*webSocketStream)
 	cfg.BatchWrites = cfg.Version == 2 && framed
+	cfg.PreferShortWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_SHORT_WRITES") == "1"
+	cfg.GrowReceiveWindow = cfg.BatchWrites && os.Getenv("BP_HYBRID_GROW_WINDOW") == "1"
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux

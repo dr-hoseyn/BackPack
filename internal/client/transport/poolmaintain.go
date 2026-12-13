@@ -88,6 +88,7 @@ type poolSizer struct {
 	sessions     *muxPoolSessions
 	dataStats    func(idle int) *metrics.WSMuxDataStats
 	adaptiveWS   bool
+	hybridHealth bool
 	canDial      func() bool
 	routeRetryAt func(time.Time) time.Time
 }
@@ -347,7 +348,7 @@ func (p poolSizer) maintain() {
 					openAvg >= newPoolSize && openAvg > 0 && mbps > 0 && headroom
 				var sampled, pressured bool
 				if eligible {
-					sampled, pressured = p.sessions.tcpPressure()
+					sampled, pressured = p.sessions.tcpPressure(p.hybridHealth && (demand || throughput))
 				}
 				grow = wsGrowth.sustained(eligible, sampled, pressured, throughput, demand)
 				if grow {
