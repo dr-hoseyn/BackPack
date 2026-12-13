@@ -229,7 +229,9 @@ func (p poolSizer) maintain() {
 			warming = warming && open < p.size
 			if warming {
 				p.repair(p.size)
-			} else if lastRefillLive >= 0 && open > lastRefillLive && open < p.size {
+			} else if open >= p.size {
+				lastRefillLive = -1
+			} else if lastRefillLive >= 0 && open > lastRefillLive {
 				// Successful repairs free pending slots to refill the warm
 				// floor. Failed dials and repeated ready notices do not.
 				lastRefillLive = open
@@ -240,13 +242,16 @@ func (p poolSizer) maintain() {
 
 		case <-p.sessionLost:
 			warming = false
-			// Physical closes from one outage can arrive separately. While
-			// replacement dials are pending, cover only a new net loss below
-			// the warm floor. Promotions and duplicate notices cannot renew
-			// this budget, even if a replacement immediately fails.
-			lastRefillLive = -1
+			// Several closes can decrement open before the first notice is
+			// processed. A late notice for an already counted loss must not
+			// disarm the next refill. A drop after a promotion still does.
+			live := int(atomic.LoadInt32(p.open))
+			if live < lastRefillLive {
+				lastRefillLive = -1
+			}
+			// Cover only a new net loss below the warm floor. Promotions
+			// and duplicate notices cannot renew this budget.
 			if repairedEarly && earlyFloor > 0 {
-				live := int(atomic.LoadInt32(p.open))
 				if live < earlyFloor {
 					if atomic.LoadInt32(p.pending) > 0 {
 						// Successful promotions can free slots if the batch
