@@ -326,6 +326,7 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 				return nil
 			}
 			native.MPTCP = true
+			native.StrictMPTCP = true
 			tcpMuxConfig.Outbound = &native
 			tcpMuxConfig.Secure = secure
 			tcpMuxConfig.HalfClose = time.Duration(c.config.HalfCloseTimeout) * time.Second
