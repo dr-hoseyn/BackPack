@@ -90,6 +90,24 @@ func TestHybridResponderPolicy(t *testing.T) {
 	}
 }
 
+func TestHybridDirectNegotiation(t *testing.T) {
+	cfg := smux.DefaultConfig()
+	for _, enabled := range []string{"1", "0", "invalid", ""} {
+		t.Setenv("BP_HYBRID_DIRECT", enabled)
+		for _, version := range []int{2, 1} {
+			cfg.Version = version
+			EnableHybridBatching(cfg, &webSocketStream{})
+			if cfg.DirectBatch != (version == 2 && enabled == "1") {
+				t.Fatal(enabled, version)
+			}
+			EnableHybridBatching(cfg, nil)
+			if cfg.DirectBatch {
+				t.Fatal("unframed")
+			}
+		}
+	}
+}
+
 func TestHybridAdaptiveNegotiation(t *testing.T) {
 	t.Setenv("BP_HYBRID_YIELD", "1")
 	t.Setenv("BP_HYBRID_COMPACT", "1")

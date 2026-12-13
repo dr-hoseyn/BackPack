@@ -97,6 +97,25 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Ready frame batching
+
+`BP_HYBRID_DIRECT=1` is a local experiment on a negotiated, framed Hybrid
+smux v2 sender. It is off by default. Set it on both lab peers to reproduce
+the comparison. Clear it and establish new sessions to return to the
+reference sender. There is no wire negotiation for this local setting.
+
+When the scheduler is empty and at least two writes are ready, the sender
+can combine a bounded prefix of data frames from distinct streams without
+building the scheduler queue. Stream collisions, control traffic or a
+size overflow return that prefix to the normal scheduler. This option is
+independent of `BP_HYBRID_YIELD`. It adds no wait for future writes.
+
+The [eight-vCPU comparison](BENCHMARK_REPORT.md#same-interface-recovery-and-ready-batches)
+used two carriers and responder-only yielding for paced traffic. The loss
+comparison used eight carriers and disabled yielding. Same-address backup
+subflows increased the half-second stall rate in the confirmation run.
+The application does not configure kernel endpoints or change route timers.
+
 ## Light traffic tail latency
 
 Set `BP_HYBRID_YIELD=responder` before constructing a strict framed v2

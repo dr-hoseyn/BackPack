@@ -59,6 +59,7 @@ func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
 	// Both the announcement and admission streams open reverse streams.
 	// With "responder", send the request immediately and allow only the
 	// accepting peer to yield once to other ready response writers.
+	cfg.DirectBatch = cfg.BatchWrites && os.Getenv("BP_HYBRID_DIRECT") == "1"
 	policy := os.Getenv("BP_HYBRID_YIELD")
 	cfg.YieldForBatch = cfg.BatchWrites && (policy == "1" || (policy == "responder" && !stream.announceOpen))
 }

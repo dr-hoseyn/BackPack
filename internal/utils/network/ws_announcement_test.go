@@ -30,7 +30,13 @@ func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listene
 func announcementPairWithDial(tb testing.TB, secure, framed bool, listener net.Listener, addr string, dialContext func(context.Context, string, string) (net.Conn, error)) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
 	tb.Helper()
 	accepted := make(chan *websocket.Conn, 1)
-	up := websocket.Upgrader{WriteBufferSize: wsWriteBufferSize, WriteBufferPool: wsWriteBuffers}
+	// Match both production WSSMux peers for the isolated transport
+	// comparison. Ordinary protocol tests still use library defaults.
+	readSize := 0
+	if listener != nil && dialContext != nil {
+		readSize = wsReadBufferSize
+	}
+	up := websocket.Upgrader{ReadBufferSize: readSize, WriteBufferSize: wsWriteBufferSize, WriteBufferPool: wsWriteBuffers}
 	if framed {
 		up.Subprotocols = []string{WSMuxBinaryProtocol}
 	}
@@ -54,7 +60,7 @@ func announcementPairWithDial(tb testing.TB, secure, framed bool, listener net.L
 		srv.Start()
 	}
 	tb.Cleanup(srv.Close)
-	dial := websocket.Dialer{NetDialContext: dialContext, WriteBufferSize: wsWriteBufferSize}
+	dial := websocket.Dialer{NetDialContext: dialContext, ReadBufferSize: readSize, WriteBufferSize: wsWriteBufferSize}
 	if framed {
 		dial.Subprotocols = []string{WSMuxBinaryProtocol}
 	}

@@ -6,6 +6,200 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Same-interface recovery and ready batches
+
+**Decision.** The optional sender lowered the frequency of long echoes in the eight-carrier comparison. WSSMux still delivered more throughput at that width. Ten Hybrid carriers matched WSSMux speed with a CPU cost. For paced messages the benefit depended on payload size. Keep direct batching disabled by default. Keep PR 317 open. This round used only disposable guests without an external NIC. No running tunnel, host route or kernel setting changed.
+
+### Single-interface comparison on eight virtual CPUs
+
+Tested against d73a2963. The Hybrid baseline uses the same binary as the candidate with the new option disabled. WSSMux is the existing WSSMux-over-TCP path in this checkout, using the same fixture as Hybrid. It is the protocol baseline for this comparison. The separately measured historical release f7c84a5f is not a new run here.
+
+All four modes used 16 concurrent streams. Each encrypted mode used verified TLS 1.3 and the same number of carriers in the matched comparisons. Native MPTCP used 16 plaintext connections. Each MPTCP socket had one established subflow in F and G. Client congestion control was observed on the sockets and differs by mode. The comparison covers whole transport profiles. Only comparisons against Hybrid baseline isolate the new sender.
+
+**High delay and loss (G).** Nominal RTT 93 ms, independent 5% loss and 2 ms jitter in each direction, 60 Mbit/s per direction from connection setup onward. Workers exchanged verified 4 KiB echoes for seven seconds plus drain. All modes used a 10 ms minimum route RTO and tcp_recovery=3 in both namespaces. Eight carriers form the controlled comparison. Six and ten show how fewer or more sockets change the result with uneven stream placement. Yield was off in all G arms. Hybrid, Direct ×6 and Direct ×10 enabled BP_HYBRID_DIRECT.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 8 | cubic | 4/4 | 5.67 | 8.060 | 563.966 | 815.94 | 1834.84 | 27.5 | 159.30 | 45 | 2 | 22.0 | 8.5 | 211.5 | 0.0 |
+| Hybrid | 8 | cubic | 4/4 | 5.60 | 8.481 | 505.681 | 829.74 | 1361.85 | 27.5 | 119.90 | 28 | 2 | 22.0 | 15.0 | 217.0 | 0.0 |
+| WSSMux | 8 | bbr | 4/4 | 5.83 | 9.625 | 559.164 | 939.07 | 1673.54 | 26.0 | 160.24 | 42 | 2 | 34.0 | 16.5 | 239.5 | 0.0 |
+| MPTCP TLS Mux | 8 | cubic | 4/4 | 5.51 | 8.323 | 536.400 | 769.03 | 876.45 | 26.2 | 135.20 | 37 | 0 | 25.5 | 13.0 | 216.5 | 0.0 |
+| Native MPTCP | 16 | bbr | 4/4 | 4.87 | 7.828 | 592.181 | 2492.03 | 5873.98 | 19.6 | 175.28 | 40 | 10 | 32.0 | 7.5 | 221.5 | 0.0 |
+| Direct ×6 | 6 | cubic | 4/4 | 4.76 | 8.627 | 602.945 | 908.97 | 7953.29 | 25.4 | 219.34 | 52 | 3 | 14.5 | 7.5 | 182.0 | 0.0 |
+| Direct ×10 | 10 | cubic | 4/4 | 5.83 | 10.045 | 550.541 | 860.92 | 1047.90 | 27.5 | 139.01 | 33 | 1 | 24.5 | 11.0 | 222.0 | 0.0 |
+
+Eight carriers gave the lowest median p99 and half-second stall rate. With direct batching, the stall rate fell in all four pairings against each of Hybrid baseline, WSSMux and TLS Mux. Versus WSSMux it fell 25.2% and CPU/Gbps fell 11.9%, at 4.0% lower throughput. Two Hybrid echoes still crossed one second. TLS Mux had none. Against Hybrid baseline, p99 fell 10.3% but CPU/Gbps rose 5.2% and median throughput fell 1.3%. The median of run maxima increased slightly despite a shorter worst observed echo.
+
+With ten carriers, Hybrid delivered 5.831 Mbps vs 5.830 for eight-carrier WSSMux, winning two of four throughput pairs. Treat this as a tie. Relative to eight-carrier Hybrid, the extra sockets raised CPU/Gbps in every pair (+18.4% in the medians) and raised p99 by 8.9%. Against Hybrid baseline this wider option improved throughput in all four trials (+2.8% in the medians), at 24.6% higher CPU/Gbps. For these 16 streams, favor eight when stalls and CPU matter. No automatic width or path policy was added.
+
+**A localized stall.** In G repetition 262 with six carriers, three operations crossed one second and the worst reached 7.95 s. The fourth carrier, shared by three streams, advanced by only 23 KiB in the client-side acknowledged byte counters. Its peers advanced by 254–501 KiB. Its final smoothed RTT was 236 ms compared with roughly 95–102 ms elsewhere. The process recorded zero GC pause during that run. This is consistent with head-of-line blocking behind a single stalled TCP subflow. No per-echo carrier trace was collected, so the exact retransmission sequence and affected stream IDs remain unproven.
+
+**Paced 512 B (F).** At a fixed rate of 1,600 exchanges per second, each trial completed 6,400 echoes on an unshaped link. Each encrypted mode used two carriers. Both Hybrid arms used responder-only yielding. Only Hybrid enabled direct batching.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 4/4 | 13.14 | 10.335 | 0.695 | 1.76 | 13.01 | 24.9 | 2230 | 2017 | 0.073 | 150.9 | 0.91 |
+| Hybrid | 2 | cubic | 4/4 | 13.14 | 10.904 | 0.563 | 1.16 | 1.85 | 23.9 | 2268 | 2077 | 0.076 | 159.1 | 0.92 |
+| WSSMux | 2 | bbr | 4/4 | 13.14 | 11.920 | 0.859 | 7.93 | 35.04 | 23.7 | 3033 | 3347 | 0.076 | 124.5 | 1.24 |
+| MPTCP TLS Mux | 2 | cubic | 4/4 | 13.14 | 11.389 | 0.523 | 1.06 | 14.94 | 23.6 | 2593 | 2619 | 0.084 | 65.1 | 1.04 |
+| Native MPTCP | 16 | bbr | 4/4 | 13.13 | 8.149 | 0.427 | 0.87 | 1.22 | 20.6 | 6469 | 3259 | 0.084 | 13.6 | 0.03 |
+
+**Paced 4 KiB (F).** Same timing, sockets and TLS settings. Both CPU comparisons use identical offered payload rates within their respective workload.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 4/4 | 105.08 | 1.535 | 0.605 | 1.01 | 6.97 | 26.0 | 2499 | 2303 | 0.086 | 222.3 | 1.06 |
+| Hybrid | 2 | cubic | 4/4 | 105.09 | 1.576 | 0.686 | 1.09 | 3.27 | 25.0 | 2506 | 2288 | 0.086 | 185.2 | 1.05 |
+| WSSMux | 2 | bbr | 4/4 | 105.08 | 1.716 | 0.652 | 0.97 | 1.25 | 22.9 | 3599 | 3381 | 0.099 | 146.9 | 1.54 |
+| MPTCP TLS Mux | 2 | cubic | 4/4 | 105.09 | 1.589 | 0.616 | 1.30 | 2.01 | 24.0 | 2792 | 2703 | 0.090 | 114.8 | 1.12 |
+| Native MPTCP | 16 | bbr | 4/4 | 105.08 | 1.123 | 0.445 | 0.82 | 1.07 | 20.7 | 6451 | 3255 | 0.095 | 14.0 | 0.03 |
+
+At 512 B the 19.0% lower p99 came with a 5.5% CPU/Gbps increase against Hybrid baseline. Only two of four paired p99 values improved. The worst echo fell from 13.01 to 1.85 ms. Against WSSMux, CPU/Gbps and p99 were 8.5% and 34.5% lower. Against TLS Mux, CPU/Gbps was 4.3% lower and p99 was 7.5% higher. At 4 KiB, p99 rose in all four pairs against Hybrid baseline despite lower median allocated bytes per operation. The screen's CPU advantage did not repeat. The two-carrier reference remains preferable to the direct option for this 4 KiB workload.
+
+**Paired checks.** Entries give the percentage change in the separate medians and, in parentheses, the number of matched repetitions where the candidate improved. A positive change helps throughput. Negative changes help costs and delays. A dash indicates a zero reference rate or insufficient observations. Profile E tests the backup subflow separately.
+
+| Series | Hybrid candidate | Reference | Pairs | Mbps | CPU/Gbps | p99 | Max | ≥500 ms per 10k |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| F 512 B | Hybrid | Hybrid baseline | 4 | fixed load | +5.5% (1) | -19.0% (2) | -33.8% (3) | — |
+| F 512 B | Hybrid | WSSMux | 4 | fixed load | -8.5% (3) | -34.5% (3) | -85.3% (2) | — |
+| F 512 B | Hybrid | MPTCP TLS Mux | 4 | fixed load | -4.3% (4) | +7.5% (1) | +10.1% (2) | — |
+| F 4 KiB | Hybrid | Hybrid baseline | 4 | fixed load | +2.6% (2) | +13.5% (0) | +7.7% (2) | — |
+| F 4 KiB | Hybrid | WSSMux | 4 | fixed load | -8.2% (4) | +5.3% (2) | +12.0% (1) | — |
+| F 4 KiB | Hybrid | MPTCP TLS Mux | 4 | fixed load | -0.8% (2) | +11.5% (1) | -16.0% (3) | — |
+| G loss | Hybrid | Hybrid baseline | 4 | -1.3% (3) | +5.2% (2) | -10.3% (3) | +1.7% (1) | -24.7% (4) |
+| G loss | Hybrid | WSSMux | 4 | -4.0% (1) | -11.9% (3) | -9.6% (2) | -11.6% (3) | -25.2% (4) |
+| G loss | Hybrid | MPTCP TLS Mux | 4 | +1.5% (3) | +1.9% (1) | -5.7% (2) | +7.9% (1) | -11.3% (4) |
+| G loss | Direct ×6 | Hybrid | 4 | -14.9% (0) | +1.7% (2) | +19.2% (0) | +9.5% (1) | +82.9% (0) |
+| G loss | Direct ×10 | Hybrid | 4 | +4.2% (3) | +18.4% (0) | +8.9% (1) | +3.8% (2) | +15.9% (1) |
+| E loss | Backup | Hybrid baseline | 4 | -5.7% (0) | -3.9% (3) | +10.1% (0) | +28.0% (2) | +117.0% (1) |
+| E loss | Backup | WSSMux | 4 | -12.8% (0) | -9.2% (4) | +6.0% (1) | +17.4% (1) | +28.0% (1) |
+| E loss | Backup | MPTCP TLS Mux backup | 4 | -3.8% (2) | -4.5% (3) | -9.1% (2) | +18.9% (1) | -5.5% (2) |
+
+### Why a second subflow did not resolve stalls
+
+There was only one veth pair and one address per side. For the two-subflow runs the guest advertised an additional endpoint on the same address at port 24000. This adds a TCP sequence space without adding an independent route. The driver checked MPTCP negotiation, initial and final subflows on mux carriers and final counts across native sockets. Path counters are sampled outside the timed interval.
+
+**A, active pair.** Three six-second trials per arm with the original fixture. With eight carriers, two active subflows drove up out-of-order queuing. The worst echo took 5.04 s. The single-subflow control peaked at 804 ms.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 8 | cubic | 3/3 | 5.85 | 7.598 | 500.747 | 626.09 | 804.21 | 25.4 | 106.38 | 18 | 0 | 17.0 | 9.0 | 176.0 | 0.0 |
+| Dual active | 8 | cubic | 3/3 | 5.73 | 6.852 | 543.279 | 638.51 | 5043.90 | 27.3 | 181.16 | 39 | 2 | 17.0 | 3.0 | 192.0 | 234.0 |
+
+**C, earlier stale detection.** With two subflows, both namespaces used stale_loss_cnt=1. The four-carrier arm and the eight-carrier Dual stale=1 arm used two active subflows. Backup kept the extra subflow in reserve. The screen suggested fewer half-second stalls for Backup. It also showed higher p99.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Four carriers | 4 | cubic | 3/3 | 4.23 | 6.576 | 630.339 | 716.98 | 747.56 | 25.1 | 675.00 | 86 | 0 | 18.0 | 7.0 | 154.0 | 360.0 |
+| Hybrid baseline | 8 | cubic | 3/3 | 5.52 | 7.288 | 562.691 | 754.26 | 770.44 | 27.3 | 192.31 | 29 | 0 | 23.0 | 14.0 | 180.0 | 0.0 |
+| Dual stale=1 | 8 | cubic | 3/3 | 5.21 | 6.830 | 594.127 | 786.16 | 2169.25 | 27.3 | 370.37 | 48 | 2 | 21.0 | 5.0 | 201.0 | 239.0 |
+| Backup | 8 | cubic | 3/3 | 5.53 | 7.461 | 577.579 | 810.16 | 983.50 | 27.5 | 153.58 | 24 | 0 | 17.0 | 10.0 | 179.0 | 0.0 |
+
+**E, independent confirmation with the corrected fixture.** Hybrid, Native MPTCP and MPTCP TLS Mux each had the extra backup subflow. Hybrid baseline, Native single and TLS Mux single had one subflow. WSSMux used ordinary TCP. All Hybrid sender experiments for direct batching and yielding were off here.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits | OFO |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 8 | cubic | 4/4 | 5.68 | 7.219 | 498.259 | 734.14 | 1037.74 | 27.4 | 77.74 | 25 | 2 | 22.5 | 11.5 | 218.0 | 0.0 |
+| Hybrid | 8 | cubic | 4/4 | 5.35 | 6.939 | 548.566 | 939.38 | 998.35 | 26.4 | 168.70 | 38 | 0 | 25.0 | 14.0 | 223.0 | 0.0 |
+| WSSMux | 8 | bbr | 4/4 | 6.14 | 7.640 | 517.513 | 800.30 | 1065.39 | 25.3 | 131.77 | 34 | 2 | 32.0 | 17.0 | 226.0 | 0.0 |
+| MPTCP TLS Mux | 8 | cubic | 4/4 | 5.56 | 7.265 | 603.705 | 790.33 | 2070.54 | 26.2 | 178.57 | 45 | 3 | 23.5 | 10.0 | 220.5 | 0.0 |
+| Native MPTCP | 16 | bbr | 4/4 | 4.99 | 5.109 | 545.099 | 839.30 | 1269.54 | 19.6 | 144.99 | 32 | 1 | 29.5 | 9.5 | 217.0 | 0.0 |
+| Native single | 16 | bbr | 4/4 | 5.01 | 5.128 | 533.936 | 1031.19 | 1201.02 | 20.6 | 145.15 | 29 | 2 | 30.0 | 7.0 | 213.5 | 0.0 |
+| TLS Mux single | 8 | cubic | 3/4 | 5.83 | 7.166 | 492.541 | 735.05 | 816.07 | 24.3 | 87.46 | 15 | 0 | 22.0 | 8.0 | 208.0 | 0.0 |
+
+The backup lost all four pairs on throughput and p99. Its median rate of half-second stalls rose 117% even though none crossed a full second. The second returned path accounted for approximately 1–2.4% of the growth in acknowledged bytes across Hybrid carriers, assuming stable path order. The counters show why a successful join alone is a poor performance signal. Reject this profile on this link. Loss and correlated delays persist even with one subflow. These measurements do not identify a unique cause of each stall or evaluate independent-path failover.
+
+### Light traffic experiments and fixture checks
+
+The sole framed v2 sender can skip the round-robin queue when it is empty and ready frames belong to distinct streams. The opt-in inspects up to 16 already available requests within 16 KiB, starting with a payload above 256 B and at most 8,184 B. It returns the consumed prefix to the scheduler on a repeated stream, ID hash collision, control frame or byte overflow. Existing completion and buffer-release code remains responsible for write results. The option adds no waiting period, wire message or goroutine. It does not retransmit application data. The driver logged the requested direct setting and the effective yield policy. No hot-path hit counter was added, so attribution is limited to enabled versus disabled trials.
+
+**B, original fixture.** Hybrid baseline and Direct both used responder-only yielding. No yield used direct batching without yielding.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 3/3 | 13.14 | 10.669 | 0.691 | 3.76 | 16.42 | 24.7 | 2150 | 1985 | 0.079 | 149.9 | 0.88 |
+| Direct | 2 | cubic | 3/3 | 13.14 | 12.217 | 0.829 | 2.19 | 40.07 | 22.7 | 2094 | 1995 | 0.075 | 135.8 | 0.86 |
+| No yield | 2 | cubic | 3/3 | 13.14 | 10.824 | 0.620 | 0.92 | 1.45 | 24.5 | 2458 | 2504 | 0.078 | 150.0 | 1.01 |
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 3/3 | 105.10 | 1.586 | 0.646 | 1.12 | 4.63 | 24.9 | 2429 | 2307 | 0.086 | 192.9 | 1.04 |
+| Direct | 2 | cubic | 3/3 | 105.10 | 1.572 | 0.663 | 1.36 | 1.52 | 25.0 | 2400 | 2286 | 0.083 | 193.0 | 1.02 |
+| No yield | 2 | cubic | 3/3 | 105.09 | 1.555 | 0.687 | 1.09 | 2.38 | 24.9 | 2632 | 2607 | 0.086 | 185.4 | 1.12 |
+
+**D, buffer and carrier controls.** The previous WebSocket fixture left read-buffer sizing to the library. Both isolated WSSMux and Hybrid now request the production 16 KiB read buffer on both peers. Old buffers is the uncorrected fixture with direct batching off. Compare that arm only to Hybrid baseline. No yield and One carrier both enabled direct batching with yielding off. B and D use distinct repetitions.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 3/3 | 13.14 | 10.379 | 0.595 | 1.83 | 3.32 | 24.9 | 2262 | 2034 | 0.075 | 151.8 | 0.93 |
+| Direct | 2 | cubic | 3/3 | 13.14 | 10.406 | 0.610 | 0.93 | 2.48 | 24.6 | 2232 | 2048 | 0.074 | 145.4 | 0.90 |
+| No yield | 2 | cubic | 3/3 | 13.14 | 11.529 | 0.758 | 1.74 | 1.94 | 24.8 | 2332 | 2420 | 0.083 | 147.1 | 0.97 |
+| One carrier | 1 | cubic | 3/3 | 13.14 | 7.759 | 1.110 | 1.72 | 6.72 | 22.8 | 1173 | 1108 | 0.049 | 152.4 | 0.58 |
+| Old buffers | 2 | cubic | 3/3 | 13.14 | 10.965 | 0.813 | 2.03 | 15.24 | 24.9 | 2155 | 2003 | 0.079 | 159.6 | 0.89 |
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 3/3 | 105.09 | 1.636 | 0.692 | 1.47 | 3.36 | 25.1 | 2425 | 2249 | 0.087 | 194.6 | 1.05 |
+| Direct | 2 | cubic | 3/3 | 105.09 | 1.503 | 0.587 | 1.17 | 1.28 | 25.1 | 2457 | 2277 | 0.082 | 199.0 | 1.05 |
+| No yield | 2 | cubic | 3/3 | 105.09 | 1.545 | 0.624 | 1.72 | 2.72 | 24.9 | 2652 | 2641 | 0.086 | 238.2 | 1.14 |
+| One carrier | 1 | cubic | 3/3 | 105.08 | 1.236 | 0.928 | 2.38 | 5.00 | 24.6 | 1571 | 1594 | 0.059 | 167.7 | 0.86 |
+| Old buffers | 2 | cubic | 3/3 | 105.09 | 1.535 | 0.651 | 1.09 | 3.79 | 25.0 | 2445 | 2287 | 0.084 | 181.0 | 1.05 |
+
+The 4 KiB D screen favored Direct in all three pairs on CPU and p99. Its median differences were −8.1% and −15.3%. At 512 B both medians were slightly higher. Compared with No yield, one carrier lowered CPU but raised median p99 for both sizes. Keep two for the paced comparison. Short exploratory results alone do not justify enabling a new sender by default.
+
+### Follow-up on CPU and handoff policy (H)
+
+The independent H run paired each candidate with a control at identical carrier count and handoff policy. Hybrid baseline and Hybrid used two carriers with responder-only yielding, as in F. Both reference and Both direct allowed both ends to yield on two carriers. One reference and One direct used only one carrier with responder-only yielding. The reference in each pair disabled direct batching. This separates the change in sender code from a change in socket count or scheduling.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 4/4 | 13.14 | 11.321 | 0.623 | 1.20 | 1.89 | 22.9 | 2260 | 2062 | 0.077 | 150.3 | 0.92 |
+| Hybrid | 2 | cubic | 4/4 | 13.14 | 10.847 | 0.602 | 1.29 | 2.47 | 24.9 | 2222 | 2037 | 0.075 | 155.6 | 0.91 |
+| One reference | 1 | cubic | 4/4 | 13.14 | 7.738 | 0.712 | 1.22 | 4.14 | 24.8 | 1113 | 930 | 0.047 | 185.7 | 0.58 |
+| One direct | 1 | cubic | 4/4 | 13.14 | 8.063 | 0.731 | 1.11 | 22.13 | 23.8 | 1067 | 929 | 0.048 | 171.5 | 0.55 |
+| Both reference | 2 | cubic | 4/4 | 13.14 | 11.294 | 1.006 | 1.88 | 20.41 | 24.8 | 1799 | 1323 | 0.077 | 139.9 | 0.74 |
+| Both direct | 2 | cubic | 4/4 | 13.14 | 11.642 | 0.905 | 2.00 | 2.93 | 24.6 | 1833 | 1347 | 0.070 | 145.1 | 0.76 |
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid baseline | 2 | cubic | 4/4 | 105.08 | 1.686 | 0.659 | 1.09 | 2.12 | 25.0 | 2537 | 2306 | 0.089 | 190.9 | 1.06 |
+| Hybrid | 2 | cubic | 4/4 | 105.09 | 1.746 | 0.675 | 2.47 | 3.88 | 25.0 | 2559 | 2327 | 0.094 | 206.0 | 1.07 |
+| One reference | 1 | cubic | 4/4 | 105.08 | 1.316 | 0.860 | 1.15 | 3.30 | 23.7 | 1548 | 1518 | 0.063 | 162.2 | 0.82 |
+| One direct | 1 | cubic | 4/4 | 105.09 | 1.391 | 0.860 | 1.37 | 3.38 | 23.7 | 1525 | 1507 | 0.069 | 172.2 | 0.80 |
+| Both reference | 2 | cubic | 4/4 | 105.09 | 1.543 | 0.760 | 1.05 | 1.31 | 26.0 | 2170 | 1782 | 0.079 | 185.0 | 0.93 |
+| Both direct | 2 | cubic | 4/4 | 105.09 | 1.613 | 0.807 | 1.74 | 2.99 | 25.1 | 2126 | 1761 | 0.085 | 176.5 | 0.92 |
+
+**Replication across F and H.** Only matched two-carrier responder-only pairs from the same binary and corrected fixture are pooled below. Percentage changes are computed within each pair before taking the median. Lower is better for all rows.
+
+| Payload | Metric | Baseline | Direct | Median paired change | Improvements |
+|---|---|---:|---:|---:|---:|
+| 512 B | CPU/Gbps | 10.842 | 10.847 | -1.6% | 4/8 |
+| 512 B | p99 ms | 0.659 | 0.581 | -2.8% | 6/8 |
+| 512 B | Max ms | 1.388 | 1.165 | -14.0% | 5/8 |
+| 512 B | Writes/s | 2032.502 | 2037.265 | -0.8% | 5/8 |
+| 512 B | B/op | 150.337 | 159.143 | +7.5% | 4/8 |
+| 4 KiB | CPU/Gbps | 1.586 | 1.590 | +2.4% | 3/8 |
+| 4 KiB | p99 ms | 0.644 | 0.685 | +10.9% | 2/8 |
+| 4 KiB | Max ms | 1.057 | 1.157 | +12.0% | 2/8 |
+| 4 KiB | Writes/s | 2304.206 | 2312.452 | +0.5% | 3/8 |
+| 4 KiB | B/op | 205.725 | 202.441 | -3.9% | 5/8 |
+
+In H alone, the two-carrier candidate lowered CPU/Gbps by 4.2% and p99 by 3.4% for 512 B. Across F and H, the median CPU costs were virtually equal. The p99 improvement occurred in six of eight paired trials. The 4 KiB p99 increased in six of eight. Reducing the reference from two carriers to one saved 31.7% CPU/Gbps at 512 B and 22.0% at 4 KiB in H, while increasing p99 by 14.3% and 30.5% respectively. Yielding on both peers also raised p99. Keep two carriers and responder-only yielding when comparing short bursts. For 4 KiB, leave direct batching off. No single setting reliably reduced both metrics across payload sizes.
+
+### Measurement and verification
+
+QEMU WHPX, Linux 6.18.60, eight vCPUs, Go 1.26.12, GOMAXPROCS=8. One guest ran at a time. Each process included both endpoints and the driver. Fresh namespaces and links per trial. Each worker held one outstanding echo, and paced workers targeted aligned 10 ms periods. The latency clock started after the pacing wait. The driver counted verified payload in both directions and included final drain in elapsed time. Setup was separate. Stream assignment was static. The requested mux frame limit was 65,535 B before per-transport alignment. Hybrid also enabled the pre-existing compact, short-write and window-growth options. Loss repetitions used identical per-direction netem seed pairs across arms within the same repetition. Different packetization can change which payloads suffer loss.
+
+Columns are medians of successful per-trial measurements unless marked total or worst. Max is the median of run maxima and Worst is the largest individual echo. Stall rates count completed operations. RTO, spurious RTO, retransmits and OFO are namespace counter deltas for TCPTimeouts, TCPSpuriousRTOs, RetransSegs and MPTcpExt OFOQueue. CPU/Gbps is process CPU seconds per delivered gigabit. Kernel cores use process system time. Read/s and write/s come from process I/O accounting. RSS is a midpoint snapshot. Background softirq work outside this process is excluded. Four short repeats cannot establish a production stability bound. The WHPX stderr logs include interrupt injection warnings. Small changes can reverse with scheduling noise.
+
+210 attempts, 209 successful, longest recorded TestHybridSample including setup 16.08 s. Each measurement had a 110 s test timeout and a separate 120 s process cap. No retries replaced failures. All failed observations follow.
+
+- lab8e tls1 long, repetition 243, exit 1. hybrid_sample_linux_test.go:37: mptcpmux TLS 1.3: context deadline exceeded
+
+**Code checks.** Linux go vet passed for github.com/xtaci/smux and ./internal/utils/network. In a separate eight-vCPU Linux race guest, the smux short suite and selected network tests completed with 300 and 164 PASS lines. Ten focused repetitions added 150 PASS lines. Each of the five new smux tests passed 11 times. They check byte limits and order, collision/control fallback, partial writes and buffer ownership, mixed-size delivery, and shutdown with three in-flight writes and another queued. No race was reported. The new negotiation test passed in the network suite. Nine tests skipped under short mode or missing fixture conditions, including full carrier failure, path rejoin, health cost, live namespace peer, large transfers and the long concurrent queue stress test. These runs do not establish leak freedom under prolonged load or revalidate those fault scenarios.
+
+See [run summaries](hybrid8-summary.json) and [sender configuration](README.md#ready-frame-batching). The local evidence archive contains the full logs, stderr, guest scripts, parsed samples, validation, hashes and dashboard builder.
+
 ## Tail latency and high-delay recovery
 
 **Decision.** The optional responder-only policy improved the median 512-byte p99 in the screen and confirmation. The 4 KiB effect was inconsistent. On the high-delay link Hybrid showed lower median p99 than WSSMux but did not reliably exceed its throughput. Keep the option off by default. The PR stays open. No external interface was attached to the guest. The experiment made no changes to any deployed tunnel, physical route or host TCP default.

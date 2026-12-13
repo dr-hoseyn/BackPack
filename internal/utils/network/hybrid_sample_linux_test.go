@@ -624,8 +624,12 @@ func TestHybridSample(t *testing.T) {
 		result["latency_kind"] = "write"
 	}
 	result["frame_limit"] = hybridFrameSize(t)
+	if mode == "wssmux" || mode == "hybrid" {
+		result["ws_read_buffer"] = wsReadBufferSize
+	}
 	if mode == "hybrid" && os.Getenv("HY_ISOLATED") == "1" {
 		result["yield_policy"] = os.Getenv("BP_HYBRID_YIELD")
+		result["direct_batch"] = os.Getenv("BP_HYBRID_DIRECT") == "1"
 	}
 	if pair.carrier != nil {
 		for _, p := range pool {

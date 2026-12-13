@@ -82,6 +82,10 @@ type Config struct {
 	// sending a partially filled batch on a lightly shared v2 carrier.
 	YieldForBatch bool
 
+	// DirectBatch lets the framed v2 sender combine ready writes from
+	// distinct streams without building an intermediate round-robin queue.
+	DirectBatch bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

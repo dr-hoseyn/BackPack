@@ -240,6 +240,34 @@ func (s *Session) tinyBatch(first writeRequest, dst []writeRequest) int {
 	return n
 }
 
+// directBatch is called only by the sole sender with an empty scheduler.
+// A prefix with one data frame per stream is already in round-robin order.
+// Bound the lookahead by the first size, but validate every actual length.
+// Any ambiguity hands the entire consumed prefix back to the scheduler.
+func (s *Session) directBatch(first writeRequest, dst []writeRequest) int {
+	n := min(16, len(dst), 1+len(s.shaper), batchBytes/first.wireSize())
+	var seen uint64
+	left := batchBytes
+	r := first
+	for i := 0; i < n; i++ {
+		if i != 0 {
+			r = <-s.shaper
+		}
+		dst[i] = r
+		bit := uint64(1) << ((r.frame.sid >> 1) & 63)
+		left -= r.wireSize()
+		if r.frame.cmd != cmdPSH || left < 0 || seen&bit != 0 {
+			for j := 0; j <= i; j++ {
+				s.sq.pushLocked(dst[j])
+			}
+			clear(dst[:i+1])
+			return 0
+		}
+		seen |= bit
+	}
+	return n
+}
+
 // growFrameQueue runs only on the sole framed sender. Admissions hold the
 // read side of writeReqLock until their send completes. A blocking Lock
 // could deadlock against a writer waiting for this goroutine to drain a
@@ -284,6 +312,7 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 	// for chShaperDone before draining any remaining admissions.
 	q := s.sq
 	q.preferShort = s.config.PreferShortWrites && s.config.Version == 2
+	direct := s.config.DirectBatch && s.config.Version == 2
 	compact := s.config.CompactWrites && s.config.Version == 2 && len(s.stripes) != 0
 	for {
 		select {
@@ -324,6 +353,14 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 						return
 					}
 					continue
+				} else if direct && r.frame.cmd == cmdPSH && len(r.frame.data) > smallFrameLimit && r.wireSize() <= batchBytes/2 {
+					if n := s.directBatch(r, reqs[:]); n > 0 {
+						if err := s.writeVectors(w, &v, reqs[:n]); err != nil {
+							s.notifyWriteError(err)
+							return
+						}
+						continue
+					}
 				} else {
 					q.pushLocked(r)
 				}
