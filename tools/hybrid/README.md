@@ -97,6 +97,30 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Hybrid queue and congestion experiments
+
+Two optional environment settings were evaluated in the single-link lab.
+Both leave defaults unchanged when absent.
+
+* `BP_HYBRID_COMPACT=1` starts the framed v2 sender with 1,024 admission
+  entries on striped sessions. At 1,024 registered streams, the sole sender
+  tries to restore the normal 18,433-entry queue. If an admission holds the
+  lock, the sender keeps draining and retries on a later turn. Capacity never
+  shrinks on churn. Slot budgets and buffer ownership are unchanged.
+* `BP_HYBRID_CC=cubic` or `BP_HYBRID_CC=bbr` selects a best-effort client
+  socket hint for new strict WSSMux data dials. Other values use the existing
+  TCP setting. Control channels, listeners and unrelated transports retain
+  their previous settings. The switch is read at dial time. It does not
+  retune an established socket. The generic congestion panel reports the
+  system-wide preference. The lab records the actual client socket choice
+  separately in `client_cc`.
+
+The experiment used CUBIC on the clean low-delay link and BBR with 5% loss.
+These choices were made before each run. There is no automatic classifier
+or live algorithm switch. Compare the same-width controls in the report
+before drawing conclusions. Client settings cannot directly set the
+server-side sender's congestion algorithm.
+
 ## Lab-only adaptive experiments
 
 All three switches default to off. The [confirmation results](BENCHMARK_REPORT.md#adaptive-hybrid-experiments-in-the-isolated-lab) show regressions at high concurrency and under loss. Keep experiments isolated. The systemd units and production settings are unchanged.

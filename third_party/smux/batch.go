@@ -240,6 +240,28 @@ func (s *Session) tinyBatch(first writeRequest, dst []writeRequest) int {
 	return n
 }
 
+// growFrameQueue runs only on the sole framed sender. Admissions hold the
+// read side of writeReqLock until their send completes. A blocking Lock
+// could deadlock against a writer waiting for this goroutine to drain a
+// full channel. On contention, continue sending and retry next turn.
+func (s *Session) growFrameQueue() bool {
+	if !s.writeReqLock.TryLock() {
+		return false
+	}
+	defer s.writeReqLock.Unlock()
+	if s.IsClosed() {
+		return false
+	}
+	// The sender is the only reader, all producers are excluded and
+	// finishShaper has not yet run. Transfer ownership in FIFO order.
+	next := make(chan writeRequest, smallFrameSlots+maxWritePayloads)
+	for len(s.shaper) != 0 {
+		next <- <-s.shaper
+	}
+	s.shaper = next
+	return true
+}
+
 // A single owner can schedule and send without waking another goroutine.
 func (s *Session) sendFramed(w frameBatchWriter) {
 	defer s.finishShaper()
@@ -249,11 +271,17 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 	// for chShaperDone before draining any remaining admissions.
 	q := s.sq
 	q.preferShort = s.config.PreferShortWrites && s.config.Version == 2
+	compact := s.config.CompactWrites && s.config.Version == 2 && len(s.stripes) != 0
 	for {
 		select {
 		case <-s.die:
 			return
 		default:
+		}
+		// A high-fan-out carrier can have one data producer per stream.
+		// Restore its original queue once, without shrinking on churn.
+		if compact && s.fanout.Load() >= maxShaperSize && s.growFrameQueue() {
+			compact = false
 		}
 		if q.Len() == 0 {
 			select {
@@ -262,7 +290,7 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 			case r := <-s.shaper:
 				// Give ready producers one scheduling turn on a busy carrier.
 				// Never sleep, spin or wait for a second request.
-				if q.preferShort && r.frame.cmd == cmdPSH && len(r.frame.data) <= smallFrameLimit && s.fanout.Load() {
+				if q.preferShort && r.frame.cmd == cmdPSH && len(r.frame.data) <= smallFrameLimit && s.fanout.Load() >= 256 {
 					if len(s.shaper) < 4 {
 						runtime.Gosched()
 					}

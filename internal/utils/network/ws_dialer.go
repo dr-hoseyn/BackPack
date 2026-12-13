@@ -244,12 +244,13 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 		// handed the finished connection and only writes the HTTP upgrade over
 		// it — it does no TLS of its own, and TLSClientConfig is not consulted.
 		tlsAttempt := func(http11Only bool) (*utls.UConn, error) {
-			rawConn, err := TcpDialerVia(ctx, out, edgeIP, 0, keepalive, nodelay, 1, SO_RCVBUF, SO_SNDBUF, mss)
+			hybrid := mode == config.WSSMUX && dataPath && out != nil && out.MPTCPRequired
+			rawConn, err := tcpDialerVia(ctx, out, edgeIP, 0, keepalive, nodelay, 1, SO_RCVBUF, SO_SNDBUF, mss, false, hybridCongestion(hybrid))
 			if err != nil {
 				return nil, err
 			}
 			own(rawConn)
-			if mode == config.WSSMUX && dataPath && out != nil && out.MPTCPRequired {
+			if hybrid {
 				rawConn = &hybridRecordConn{Conn: rawConn}
 			}
 			return uTLSClientConn(ctx, rawConn, sni, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})

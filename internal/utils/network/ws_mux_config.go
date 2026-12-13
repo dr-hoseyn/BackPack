@@ -36,6 +36,18 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 	return session
 }
 
+// hybridCongestion chooses the hint before connect, per data socket.
+// Control channels, non-Hybrid dials and listeners retain the global hint.
+func hybridCongestion(hybrid bool) string {
+	if hybrid {
+		switch cc := os.Getenv("BP_HYBRID_CC"); cc {
+		case "cubic", "bbr":
+			return cc
+		}
+	}
+	return TCPCongestion
+}
+
 // EnableHybridBatching only changes a negotiated per-carrier config.
 // Raw legacy peers and v1 retain the original sender.
 func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
@@ -43,6 +55,7 @@ func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
 	cfg.BatchWrites = cfg.Version == 2 && framed
 	cfg.PreferShortWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_SHORT_WRITES") == "1"
 	cfg.GrowReceiveWindow = cfg.BatchWrites && os.Getenv("BP_HYBRID_GROW_WINDOW") == "1"
+	cfg.CompactWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_COMPACT") == "1"
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux

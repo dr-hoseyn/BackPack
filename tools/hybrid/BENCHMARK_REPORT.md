@@ -6,6 +6,229 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Adaptive sender queue and per-dial congestion choice
+
+**Decision.** Keep both controls optional. The memory reduction is repeatable. No single configuration leads every transport on throughput, tail latency, memory and CPU. No live machines, kernel defaults or deployment settings were changed. The evidence applies to one isolated virtual link. Leave the PR open.
+
+### Final comparison
+
+Prior Hybrid uses the 90832098 binary with the short-write and growth flags. Candidate Hybrid uses those same flags plus the compact queue. The client requests CUBIC for clean echo, paced echo and download, and BBR for the 5% loss experiment. This is explicit profile selection. There is no automatic classification. The clean and loss cases use eight carriers for every mux. The download uses three. Plain native MPTCP uses one connection per worker. The requested algorithm is a hint. Client CC is read back from every mux client socket before the measurement, or just the first native socket. The previous binary did not record this value. Server congestion algorithms were not instrumented.
+
+* **Clean echo.** Candidate rate changed by +23.7% versus the previous build. Its p99 changed by -22.9% and CPU per delivered Gbps by -16.2%. The candidate and MPTCP TLS Mux were separated by just 0.17 Mbps. WSSMux used less CPU per Gbps. The congestion screen below suggests the choice of client algorithm accounts for much of the clean-link gain.
+* **5% loss.** Median RSS changed by -37.2% and throughput by -1.4%. The median maximum fell from 242 to 218 ms, but the worst observed Hybrid echo increased from 295 to 441 ms. Neither Hybrid group recorded a half-second stall. WSSMux had slightly more throughput and a lower p99 than Hybrid. TLS Mux recorded two half-second stalls but had the lowest CPU/Gbps among encrypted transports. Neither the 40 ms route floor nor the chosen client hint guarantees short recovery.
+* **Download.** Delivered Mbps changed by -0.3% and CPU/Gbps by -3.2%. WSSMux still had the best rate and p99. Hybrid used 21.5% fewer CPU cores per Gbps than TLS Mux at a 0.6% lower delivered rate. The absolute CPU measurement includes both ends. This comparison alone cannot establish equal-rate savings.
+* **Matched offered rate.** The paced workload issued exactly 6,400 verified 4 KiB echoes in every run. Throughput includes the final drain. At about 105.1 Mbps the candidate used 12.4% more CPU/Gbps than MPTCP TLS Mux and 8.1% more than WSSMux. Neither request pacing nor client algorithm selection closed that gap.
+* **High concurrency.** At 50k, throughput rose 9.5% and CPU/Gbps fell 8.6% with about 6.26 cores in use on both builds. RSS fell 15.3% and the median half-second stall rate dropped from 1,942 to 1,420 per 10,000 echoes. However, p99 rose 1.1% and the single longest echo rose from 1.93 to 2.11 s. At 10k on two carriers the expanded queue was within 0.9% of prior throughput, with a 6.1% lower p99 but a 14.3% higher median maximum. This test compares the two Hybrid builds only.
+
+The main matrices report medians across three repetitions. The long-link holdout below used four attempts per arm. Max is the median of each run's longest measured operation. The final column is a total across the successful repetitions. CPU/Gbps includes both peers and the driver. B/op is cumulative Go allocation per completed operation. RSS is a mid-run sample, not the peak. The smaller queue can reduce resident storage while allocation per operation increases.
+
+#### Clean 4 KiB echo
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 8 | unrecorded | 3/3 | 68.53 | 5.043 | 17.38 | 21.96 | 45.3 | 273.0 | 0 |
+| Hybrid | 8 | cubic | 3/3 | 84.77 | 4.226 | 13.40 | 21.39 | 27.4 | 185.9 | 0 |
+| Native MPTCP | 16 | bbr | 3/3 | 57.99 | 2.284 | 20.46 | 24.79 | 20.6 | 18.7 | 0 |
+| MPTCP TLS Mux | 8 | cubic | 3/3 | 84.61 | 4.131 | 13.56 | 21.13 | 24.2 | 111.5 | 0 |
+| WSSMux | 8 | bbr | 3/3 | 83.17 | 3.902 | 14.07 | 20.77 | 25.2 | 195.8 | 0 |
+
+#### 4 KiB echo under 5% loss
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 8 | unrecorded | 3/3 | 41.86 | 5.497 | 93.58 | 242.29 | 43.3 | 500.5 | 0 |
+| Hybrid | 8 | bbr | 3/3 | 41.29 | 5.724 | 94.94 | 217.88 | 27.2 | 602.0 | 0 |
+| Native MPTCP | 16 | bbr | 3/3 | 39.80 | 2.995 | 120.57 | 417.95 | 20.7 | 25.0 | 0 |
+| MPTCP TLS Mux | 8 | cubic | 3/3 | 39.18 | 5.406 | 101.33 | 225.96 | 24.3 | 196.8 | 2 |
+| WSSMux | 8 | bbr | 3/3 | 41.73 | 5.696 | 93.24 | 409.01 | 25.1 | 306.8 | 0 |
+
+#### Continuous verified download at 93 ms RTT
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 3 | unrecorded | 3/3 | 444.93 | 0.634 | 156.50 | 292.49 | 37.3 | 584.1 | 0 |
+| Hybrid | 3 | cubic | 3/3 | 443.69 | 0.613 | 156.57 | 261.33 | 29.3 | 640.3 | 0 |
+| Native MPTCP | 16 | bbr | 3/3 | 301.96 | 0.624 | 467.47 | 1616.44 | 20.8 | 307.4 | 109 |
+| MPTCP TLS Mux | 3 | cubic | 3/3 | 446.45 | 0.781 | 159.93 | 281.16 | 26.1 | 449.2 | 0 |
+| WSSMux | 3 | bbr | 3/3 | 455.03 | 0.817 | 146.42 | 238.40 | 29.0 | 605.2 | 0 |
+
+#### Paced echo at a common offered rate
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 8 | unrecorded | 3/3 | 105.08 | 2.152 | 0.83 | 4.08 | 45.3 | 331.6 | 0 |
+| Hybrid | 8 | cubic | 3/3 | 105.08 | 2.181 | 0.85 | 2.54 | 29.4 | 307.8 | 0 |
+| Native MPTCP | 16 | bbr | 3/3 | 105.09 | 1.268 | 0.51 | 0.87 | 20.5 | 13.9 | 0 |
+| MPTCP TLS Mux | 8 | cubic | 3/3 | 105.09 | 1.941 | 0.75 | 4.53 | 26.2 | 108.7 | 0 |
+| WSSMux | 8 | bbr | 3/3 | 105.10 | 2.017 | 0.78 | 1.73 | 27.1 | 155.5 | 0 |
+
+### Cold start with a 93 ms RTT and 5% loss (I)
+
+Both directions had 46.5 ms delay with 2 ms jitter, a 60 Mbps ceiling, a 40 ms route floor and loss from the first packet. Each arm ran with seeds derived from 14 through 17 and a six-second measurement window after connection setup. Both Hybrid widths used BBR on the dialing side. Each worker used one logical stream. The wide arm dedicates a carrier per stream. Setup failures count against reliability even when they produce no throughput result. A median needs at least three successful measurements.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid wide | 16 | bbr | 4/4 | 4.94 | 10.669 | 562.09 | 747.97 | 30.5 | 3308.3 | 41 |
+| Hybrid | 8 | bbr | 4/4 | 5.24 | 10.149 | 571.96 | 869.68 | 25.4 | 2656.2 | 30 |
+| Native MPTCP | 16 | bbr | 4/4 | 5.05 | 6.819 | 571.42 | 1230.43 | 20.5 | 138.5 | 41 |
+| MPTCP TLS Mux | 8 | cubic | 4/4 | 5.55 | 8.569 | 564.33 | 744.32 | 24.2 | 601.0 | 39 |
+| WSSMux | 8 | bbr | 4/4 | 5.65 | 9.096 | 573.90 | 974.53 | 27.0 | 1336.4 | 45 |
+
+Eight Hybrid carriers had the lowest median rate of half-second echoes (150 per 10,000, against 200 for WSSMux and 206 for TLS Mux). The longest Hybrid echo still took 1.25 seconds. TLS Mux had a lower p99, a lower median maximum and higher throughput than the eight-carrier Hybrid. Increasing Hybrid to 16 carriers cut the median maximum by 14.0% but reduced throughput by 5.6% and raised the half-second rate to 216 per 10,000. Favor eight for this traffic mix. Neither width eliminated prolonged stalls.
+
+### Fan-out and overload
+
+Fifty thousand logical streams shared 64 carriers. Ten thousand shared only two to expose a saturated admission queue. Both use unshaped 64-byte echoes. A carrier starts with a 1,024-entry channel and upgrades once it reaches 1,024 registered streams and the sender can acquire the admission lock without blocking. This threshold matches the starting capacity. The sole consumer transfers outstanding items in order. The sender drains the old queue and retries if producers hold the lock. The old queue stays in service until the transition. Per-stripe capacity, deadlines, cancellation, ownership and result delivery are unchanged. No shrinking or background worker was added. This policy restores the previous size under concentrated load. It does not impose a new limit on registered streams.
+
+**Final adaptive queue (H)**
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid 50k | 64 | unrecorded | 3/3 | 137.40 | 45.706 | 986.16 | 1891.71 | 916.2 | 93.7 | 323070 |
+| Hybrid 50k | 64 | bbr | 3/3 | 150.50 | 41.784 | 996.65 | 1657.35 | 776.0 | 87.0 | 290729 |
+| Prior Hybrid 10k | 2 | unrecorded | 3/3 | 149.70 | 39.658 | 103.63 | 170.11 | 175.6 | 27.7 | 0 |
+| Hybrid 10k | 2 | bbr | 3/3 | 148.45 | 40.738 | 97.27 | 194.42 | 175.9 | 26.7 | 0 |
+
+**Discarded fixed queue (C)**
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid 50k | 64 | unrecorded | 3/3 | 159.35 | 38.847 | 1000.58 | 1388.75 | 914.2 | 81.3 | 289284 |
+| Fixed compact 50k | 64 | unrecorded | 3/3 | 155.06 | 40.152 | 702.38 | 1722.05 | 774.0 | 85.8 | 242301 |
+| Prior Hybrid 10k | 2 | unrecorded | 3/3 | 136.23 | 37.891 | 117.27 | 231.64 | 175.6 | 29.8 | 0 |
+| Fixed compact 10k | 2 | unrecorded | 3/3 | 73.59 | 43.388 | 202.52 | 352.45 | 169.7 | 53.2 | 0 |
+
+The small fixed queue reduced RSS but cut throughput from 136.23 to 73.59 Mbps with 5,000 streams per carrier. That regression prompted the one-time expansion. Compare variants within each run. VM scheduling varied across runs.
+
+### CPU, allocation and stall diagnostics
+
+Read and write call rates use process-wide syscr and syscw in /proc/self/io. Kernel cores are process system time from getrusage divided by wall time. These counters include the driver and exclude unattributed interrupt work. GC cycles cover the measurement interval only. The last column is the worst operation in any successful run, in contrast to the median maxima above. The timeout counter combines the two namespaces. In the download, Hybrid made about 1,303 write calls/s versus 4,546 for TLS Mux at similar payload rates. Hybrid also used fewer kernel cores (0.137 versus 0.171). At a common paced rate, writes were much closer (3,301 versus 3,253) and Hybrid allocated about 308 versus 109 bytes per operation. These counters identify where the savings occur without attributing all CPU differences to any one call. Median measured GC cycles were zero for both in those short tests. This pass did not remeasure mutex wait profiles.
+
+| Profile | Arm | Cores | Kernel cores | Read calls/s | Write calls/s | Allocs/op | GC cycles | TCP timeouts | ≥500 ms per 10k | Worst ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| clean | Prior Hybrid | 0.346 | 0.203 | 8391.4 | 2419.4 | 4.029 | 0.0 | 0.0 | 0.00 | 68.24 |
+| clean | Hybrid | 0.358 | 0.209 | 10302.2 | 2992.1 | 3.991 | 0.0 | 0.0 | 0.00 | 21.43 |
+| clean | Native MPTCP | 0.132 | 0.102 | 7094.5 | 2666.1 | 0.037 | 0.0 | 0.0 | 0.00 | 51.48 |
+| clean | MPTCP TLS Mux | 0.348 | 0.209 | 8726.3 | 3011.3 | 3.368 | 0.0 | 0.0 | 0.00 | 25.48 |
+| clean | WSSMux | 0.325 | 0.193 | 8924.2 | 2944.9 | 3.529 | 0.0 | 0.0 | 0.00 | 22.27 |
+| drop | Prior Hybrid | 0.235 | 0.130 | 5030.3 | 1476.3 | 3.977 | 0.0 | 36.0 | 0.00 | 295.47 |
+| drop | Hybrid | 0.236 | 0.123 | 4920.8 | 1458.3 | 3.975 | 0.0 | 32.0 | 0.00 | 441.20 |
+| drop | Native MPTCP | 0.120 | 0.088 | 5190.3 | 1829.6 | 0.050 | 0.0 | 85.0 | 0.00 | 465.83 |
+| drop | MPTCP TLS Mux | 0.210 | 0.125 | 4798.3 | 1428.0 | 3.841 | 0.0 | 37.0 | 0.00 | 859.07 |
+| drop | WSSMux | 0.235 | 0.125 | 4674.2 | 1519.4 | 3.480 | 0.0 | 29.0 | 0.00 | 431.54 |
+| pace | Prior Hybrid | 0.226 | 0.112 | 4875.4 | 3310.8 | 1.796 | 0.0 | 0.0 | 0.00 | 8.71 |
+| pace | Hybrid | 0.229 | 0.113 | 4850.7 | 3300.8 | 1.801 | 0.0 | 0.0 | 0.00 | 5.55 |
+| pace | Native MPTCP | 0.133 | 0.109 | 6453.0 | 3255.8 | 0.031 | 0.0 | 0.0 | 0.00 | 5.72 |
+| pace | MPTCP TLS Mux | 0.204 | 0.104 | 4959.4 | 3252.9 | 1.762 | 0.0 | 0.0 | 0.00 | 15.37 |
+| pace | WSSMux | 0.212 | 0.101 | 5041.6 | 3351.0 | 1.827 | 0.0 | 0.0 | 0.00 | 8.53 |
+| wan | Prior Hybrid | 0.282 | 0.133 | 4675.0 | 1323.1 | 3.180 | 0.0 | 0.0 | 0.00 | 295.08 |
+| wan | Hybrid | 0.274 | 0.137 | 4525.0 | 1303.2 | 3.006 | 0.0 | 0.0 | 0.00 | 295.61 |
+| wan | Native MPTCP | 0.173 | 0.134 | 10808.4 | 695.3 | 0.062 | 0.0 | 0.0 | 73.39 | 2842.76 |
+| wan | MPTCP TLS Mux | 0.348 | 0.171 | 6834.0 | 4545.9 | 4.009 | 0.0 | 0.0 | 0.00 | 325.87 |
+| wan | WSSMux | 0.368 | 0.184 | 7049.8 | 4764.8 | 4.160 | 0.0 | 0.0 | 0.00 | 239.18 |
+| fan | Prior Hybrid | 6.259 | 0.257 | 1032.9 | 4813.7 | 0.686 | 0.0 | 0.0 | 1941.67 | 1930.65 |
+| fan | Hybrid | 6.259 | 0.250 | 1131.9 | 5259.9 | 0.641 | 0.0 | 0.0 | 1419.96 | 2111.71 |
+| pressure | Prior Hybrid | 5.782 | 0.257 | 451.8 | 5029.3 | 0.217 | 0.0 | 0.0 | 0.00 | 174.73 |
+| pressure | Hybrid | 6.048 | 0.243 | 435.6 | 5011.8 | 0.217 | 0.0 | 0.0 | 0.00 | 233.15 |
+| long | Hybrid wide | 0.052 | 0.025 | 741.0 | 174.9 | 6.575 | 0.0 | 12.0 | 215.91 | 1105.66 |
+| long | Hybrid | 0.052 | 0.027 | 711.8 | 181.3 | 5.143 | 0.0 | 11.0 | 150.19 | 1252.56 |
+| long | Native MPTCP | 0.034 | 0.023 | 849.7 | 293.1 | 0.300 | 0.0 | 10.0 | 213.55 | 3274.85 |
+| long | MPTCP TLS Mux | 0.047 | 0.024 | 625.6 | 194.3 | 4.790 | 0.0 | 10.0 | 205.64 | 955.72 |
+| long | WSSMux | 0.052 | 0.025 | 646.9 | 195.0 | 4.907 | 0.0 | 12.5 | 200.14 | 3674.37 |
+
+### Controlled screens
+
+**Client congestion algorithm (E)**
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| BBR 0% | 8 | bbr | 3/3 | 67.93 | 5.016 | 20.12 | 28.60 | 29.4 | 365.4 | 0 |
+| CUBIC 0% | 8 | cubic | 3/3 | 84.28 | 4.718 | 14.40 | 22.30 | 27.5 | 256.8 | 0 |
+| BBR 5% | 8 | bbr | 3/3 | 42.44 | 5.060 | 90.01 | 169.67 | 29.4 | 448.2 | 0 |
+| CUBIC 5% | 8 | cubic | 3/3 | 39.71 | 5.375 | 100.18 | 222.94 | 27.4 | 560.1 | 0 |
+| BBR download | 3 | bbr | 3/3 | 444.25 | 0.542 | 153.82 | 263.17 | 29.2 | 613.2 | 0 |
+| CUBIC download | 3 | cubic | 3/3 | 447.13 | 0.530 | 155.71 | 241.79 | 30.8 | 562.7 | 0 |
+
+A diagnostic build requested one algorithm for the trial, with the expandable queue and the same carrier count in each pair. The two clean medians differed by 24.1%. BBR handled 5% loss better than CUBIC in this screen. The final implementation confines the new hint to strict WSSMux data dials. It leaves the global TCP setting, control connections, other transports and listeners alone. The hint is evaluated once per new connection, never on a frame write.
+
+**Window size and width in downloads (A)**
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1024 KiB | 3 | unrecorded | 3/3 | 447.46 | 0.655 | 156.07 | 290.64 | 37.2 | 561.3 | 0 |
+| 1024 KiB | 4 | unrecorded | 3/3 | 447.95 | 0.654 | 233.79 | 436.43 | 39.4 | 533.3 | 7 |
+| 1024 KiB | 8 | unrecorded | 3/3 | 395.76 | 0.736 | 337.02 | 1049.06 | 55.4 | 539.8 | 54 |
+| 640 KiB | 8 | unrecorded | 3/3 | 433.92 | 0.671 | 253.36 | 1036.69 | 53.4 | 600.8 | 30 |
+| 512 KiB | 8 | unrecorded | 3/3 | 433.80 | 0.697 | 158.62 | 782.12 | 55.3 | 586.6 | 20 |
+
+Smaller stream credit reduced p99 at width eight but lagged three carriers in maximum latency and throughput. At 1 MiB, four carriers added only 0.49 Mbps versus three, while p99 increased from 156 to 234 ms. Keep three for this download workload. There is no measured reason to impose the 512 KiB window on all streams.
+
+**Queue and buffer ownership screen (B)**
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid 0% | 8 | unrecorded | 3/3 | 68.99 | 3.834 | 17.32 | 22.90 | 45.3 | 198.3 | 0 |
+| Fixed compact 0% | 8 | unrecorded | 3/3 | 68.39 | 5.005 | 17.47 | 22.89 | 29.1 | 269.2 | 0 |
+| Compact + owned 0% | 8 | unrecorded | 3/3 | 68.79 | 4.917 | 17.20 | 21.63 | 27.3 | 295.6 | 0 |
+| Prior Hybrid 1% | 8 | unrecorded | 3/3 | 61.04 | 5.227 | 40.19 | 89.98 | 45.3 | 425.8 | 0 |
+| Fixed compact 1% | 8 | unrecorded | 3/3 | 62.25 | 4.757 | 38.47 | 97.21 | 27.3 | 438.2 | 0 |
+| Compact + owned 1% | 8 | unrecorded | 3/3 | 61.50 | 5.035 | 39.52 | 103.46 | 29.3 | 528.9 | 0 |
+| Prior Hybrid 5% | 8 | unrecorded | 3/3 | 42.31 | 4.823 | 90.59 | 212.87 | 45.3 | 525.7 | 0 |
+| Fixed compact 5% | 8 | unrecorded | 3/3 | 41.70 | 5.362 | 93.94 | 207.91 | 27.3 | 678.6 | 0 |
+| Compact + owned 5% | 8 | unrecorded | 3/3 | 42.81 | 4.740 | 92.22 | 213.08 | 27.2 | 692.0 | 0 |
+
+The additional owned-buffer path for medium frames did not give consistent gains. It was removed. The fixed queue screen below isolates the smaller initial queue without changing the congestion hint. It is an intermediate build. Its CPU results varied by workload.
+
+### Intermediate fixed queue versus peers (D)
+
+#### Clean 4 KiB echo
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 8 | unrecorded | 3/3 | 68.84 | 4.068 | 17.22 | 22.89 | 43.4 | 160.8 | 0 |
+| Fixed compact | 8 | unrecorded | 3/3 | 68.65 | 4.755 | 17.38 | 21.72 | 27.2 | 265.2 | 0 |
+| Native MPTCP | 16 | unrecorded | 3/3 | 57.91 | 2.336 | 19.61 | 22.49 | 20.9 | 16.5 | 0 |
+| MPTCP TLS Mux | 8 | unrecorded | 3/3 | 84.41 | 3.865 | 13.68 | 21.63 | 24.3 | 106.0 | 0 |
+| WSSMux | 8 | unrecorded | 3/3 | 83.51 | 3.816 | 13.97 | 21.54 | 25.2 | 161.8 | 0 |
+
+#### 4 KiB echo under 5% loss
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 8 | unrecorded | 3/3 | 41.96 | 4.536 | 91.24 | 248.89 | 45.3 | 433.3 | 0 |
+| Fixed compact | 8 | unrecorded | 3/3 | 41.92 | 4.447 | 93.60 | 221.55 | 27.3 | 534.5 | 2 |
+| Native MPTCP | 16 | unrecorded | 3/3 | 41.54 | 2.629 | 110.85 | 236.99 | 20.9 | 22.5 | 0 |
+| MPTCP TLS Mux | 8 | unrecorded | 3/3 | 40.59 | 4.959 | 102.22 | 224.13 | 24.4 | 192.8 | 0 |
+| WSSMux | 8 | unrecorded | 3/3 | 43.02 | 4.201 | 96.04 | 203.72 | 27.1 | 333.7 | 0 |
+
+#### Continuous verified download at 93 ms RTT
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 3 | unrecorded | 3/3 | 446.21 | 0.564 | 154.94 | 263.34 | 35.3 | 575.2 | 0 |
+| Fixed compact | 3 | unrecorded | 3/3 | 445.06 | 0.550 | 152.98 | 240.99 | 31.0 | 758.8 | 0 |
+| Native MPTCP | 16 | unrecorded | 3/3 | 273.39 | 0.559 | 417.81 | 1881.15 | 20.7 | 303.1 | 103 |
+| MPTCP TLS Mux | 3 | unrecorded | 3/3 | 446.91 | 0.645 | 156.42 | 268.04 | 26.2 | 464.7 | 0 |
+| WSSMux | 3 | unrecorded | 3/3 | 451.24 | 0.707 | 143.68 | 270.97 | 26.9 | 672.2 | 13 |
+
+#### Paced echo at a common offered rate
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | RSS MiB | B/op | ≥500 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior Hybrid | 8 | unrecorded | 3/3 | 105.08 | 2.129 | 0.80 | 2.30 | 45.4 | 342.3 | 0 |
+| Fixed compact | 8 | unrecorded | 3/3 | 105.08 | 1.748 | 0.58 | 1.74 | 29.3 | 344.3 | 0 |
+| Native MPTCP | 16 | unrecorded | 3/3 | 105.10 | 1.147 | 0.78 | 2.10 | 20.7 | 14.1 | 0 |
+| MPTCP TLS Mux | 8 | unrecorded | 3/3 | 105.09 | 1.830 | 0.72 | 1.40 | 26.2 | 106.8 | 0 |
+| WSSMux | 8 | unrecorded | 3/3 | 105.08 | 1.812 | 0.61 | 1.35 | 27.1 | 185.2 | 0 |
+
+### Validation and limitations
+
+224 benchmark attempts, 224 successful. All raw samples and both intermediate patches are preserved in the evidence archive. The longest TestHybridSample duration was 17.58 seconds. The Go and external limits were 110 and 120 seconds per case. One high-concurrency script (F) failed to parse before any benchmark started. A subsequent H VM failed during IO-APIC initialization before userspace. A fresh boot reran the corrected H script in full. Both failures are archived separately from measured samples. Linux go vet passed for smux and the network package. The race-enabled guest completed the short smux and selected network suites without a reported race. Nine tests skipped under short mode or missing scenario prerequisites, including the dedicated carrier failure, health-cost and rejoin tests. Those scenarios were not revalidated by this pass. The compact queue, tiny-write and bulk-start selection also passed ten consecutive race-enabled repetitions. New tests exercise FIFO transfer, a full queue with a blocked writer and a deadline, shutdown completion, payload release and growth under concurrent stream opens. The three compact tests also ran in the first smux pass.
+
+The lab used QEMU WHPX with no external NIC, Linux 6.18.60, eight vCPUs on an i7-11370H and Go 1.26.12 with GOMAXPROCS 8. One client and one server namespace used a single veth pair. Each MPTCP socket required exactly one established path in this topology. No physical multipath claims are made. Both directions used the same route configuration within each workload. The short-link loss and clean echo runs used 4 ms delay with 2 ms jitter and 60 Mbps per direction with a 40 ms route RTO floor. They counted both directions of verified 4 KiB payload. In these short-link cases loss was enabled after warmup. Seeds were shared across modes within each repetition. Packetization affects which bytes are lost. The download used 46.5 ms each way, 500 Mbps and a 200 ms floor. It counted verified 64 KiB blocks once, including drain, and timed Write calls. Paced echo used unshaped veth and 100 requests per worker per second. There were 16 workers except for high fan-out. The mux transports used TLS with verified test certificates. Native MPTCP used plaintext. Streams were assigned statically. Each final matrix sample lasted 5 s except paced at 4 s. The fan-out cases used 4 s at 50k and 3 s at 10k. Short samples and host WHPX interrupt warnings limit precision. Small differences between competitors may reverse.
+
+[Compact metrics and per-run rates](hybrid5-summary.json) include all series. See [the configuration notes](README.md) for the opt-in settings. The evidence archive includes the raw logs, failures, guest scripts, analyzer and hashes.
+
 ## Packet loss and long stalls on eight virtual CPUs
 
 **Lab decision.** Use eight carriers for this 16-stream echo workload. The strongest reduction in long stalls came from lowering the minimum TCP retransmission timeout on the two isolated routes. No application timer, retry policy, live host or production default changed. This experiment provides a route and pool configuration for a particular short-RTT link. It does not establish a universal transport fix. Keep the PR open.

@@ -48,7 +48,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 	}
 	t.Cleanup(func() { l.Close() })
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return TcpDialerVia(ctx, &Outbound{MPTCP: multi, MPTCPRequired: multi}, addr, 10*time.Second, 30*time.Second, true, 1, 0, 0, 0)
+		return tcpDialerVia(ctx, &Outbound{MPTCP: multi, MPTCPRequired: multi}, addr, 10*time.Second, 30*time.Second, true, 1, 0, 0, 0, false, hybridCongestion(mode == "hybrid"))
 	}
 	if mode == "mptcp" {
 		return hybridPair{open: func() (net.Conn, error) { return dial(t.Context(), "", "") }, accept: l.Accept, close: func() { l.Close() }}
@@ -385,6 +385,25 @@ func TestHybridRejectInvalidLabLoss(t *testing.T) {
 	}
 }
 
+// Sample the client's actual kernel choice before the timed interval.
+// The requested algorithm can differ from what a socket accepted.
+func labCongestion(c *net.TCPConn) string {
+	if c == nil {
+		return ""
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return "unknown"
+	}
+	var active string
+	if err := raw.Control(func(fd uintptr) {
+		active, _ = unix.GetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION)
+	}); err != nil || active == "" {
+		return "unknown"
+	}
+	return active
+}
+
 func TestHybridSample(t *testing.T) {
 	mode, scenario := os.Getenv("HY_MODE"), os.Getenv("HY_CASE")
 	if mode == "" {
@@ -598,6 +617,18 @@ func TestHybridSample(t *testing.T) {
 		result["latency_kind"] = "write"
 	}
 	result["frame_limit"] = hybridFrameSize(t)
+	if pair.carrier != nil {
+		for _, p := range pool {
+			cc := labCongestion(p.carrier)
+			if prev, ok := result["client_cc"]; ok && prev != cc {
+				result["client_cc"] = "mixed"
+				break
+			}
+			result["client_cc"] = cc
+		}
+	} else if raw != nil {
+		result["client_cc"] = labCongestion(raw)
+	}
 	result["carriers"] = count
 	if mode == "mptcp" {
 		result["carriers"] = n

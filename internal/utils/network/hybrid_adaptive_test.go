@@ -54,20 +54,35 @@ func TestHybridPoolLoss(t *testing.T) {
 		}
 	}
 }
+func TestHybridCongestionScope(t *testing.T) {
+	original := TCPCongestion
+	for _, cc := range []string{"cubic", "bbr", "", "unknown"} {
+		t.Setenv("BP_HYBRID_CC", cc)
+		want := original
+		if cc == "cubic" || cc == "bbr" {
+			want = cc
+		}
+		if hybridCongestion(true) != want || hybridCongestion(false) != original || TCPCongestion != original {
+			t.Fatal(cc)
+		}
+	}
+}
+
 func TestHybridAdaptiveNegotiation(t *testing.T) {
+	t.Setenv("BP_HYBRID_COMPACT", "1")
 	t.Setenv("BP_HYBRID_SHORT_WRITES", "1")
 	t.Setenv("BP_HYBRID_GROW_WINDOW", "1")
 	cfg := smux.DefaultConfig()
 	for _, version := range []int{2, 1} {
 		cfg.Version = version
 		EnableHybridBatching(cfg, &webSocketStream{})
-		if cfg.PreferShortWrites != (version == 2) || cfg.GrowReceiveWindow != (version == 2) {
+		if cfg.CompactWrites != (version == 2) || cfg.PreferShortWrites != (version == 2) || cfg.GrowReceiveWindow != (version == 2) {
 			t.Fatal(version)
 		}
 	}
 	cfg.Version = 2
 	EnableHybridBatching(cfg, nil)
-	if cfg.PreferShortWrites || cfg.GrowReceiveWindow {
+	if cfg.CompactWrites || cfg.PreferShortWrites || cfg.GrowReceiveWindow {
 		t.Fatal("unframed")
 	}
 }

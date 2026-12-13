@@ -73,6 +73,11 @@ type Config struct {
 	PreferShortWrites bool
 	GrowReceiveWindow bool
 
+	// CompactWrites starts the framed v2 queue at 1024 requests and restores
+	// the full capacity when the carrier reaches 1024 registered streams.
+	// Per-stripe payload budgets still bound copies held by blocked writers.
+	CompactWrites bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

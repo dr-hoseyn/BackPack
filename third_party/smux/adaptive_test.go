@@ -231,7 +231,7 @@ func TestHybridTinyShutdown(t *testing.T) {
 	if e := <-opened; e != nil {
 		t.Fatal(e)
 	}
-	if !s.fanout.Load() {
+	if s.fanout.Load() != 256 {
 		t.Fatal("fanout disabled")
 	}
 	done := make(chan error, len(streams))
@@ -260,7 +260,7 @@ func TestHybridTinyShutdown(t *testing.T) {
 			t.Fatal("blocked writer")
 		}
 	}
-	if len(s.shaper) != 0 || !s.sq.IsEmpty() || s.fanout.Load() {
+	if len(s.shaper) != 0 || !s.sq.IsEmpty() || s.fanout.Load() != 0 {
 		t.Fatal("pending after shutdown")
 	}
 	for _, sh := range s.stripes {
