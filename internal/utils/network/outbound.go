@@ -51,8 +51,9 @@ type Outbound struct {
 		Active(*net.TCPConn)
 	}
 	// MPTCP affects tunnel sockets only. Backend dials have no Outbound.
-	MPTCP         bool
-	MPTCPRequired bool
+	MPTCP            bool
+	MPTCPRequired    bool
+	MPTCPMinSubflows int
 	// Proxy routes the connection through a SOCKS5 or HTTP proxy.
 	Proxy *ProxyConfig
 	// LocalAddr is the source address to bind, as host or host:port. A bare

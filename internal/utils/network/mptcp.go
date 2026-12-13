@@ -1,8 +1,10 @@
 package network
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/backpack/backpack/internal/mptcpmux"
 )
@@ -34,13 +36,45 @@ func (l verifiedListener) Accept() (net.Conn, error) {
 }
 
 func verifyMPTCP(c net.Conn) error {
-	tcp, ok := c.(*net.TCPConn)
+	return WaitMPTCPSubflows(context.Background(), c, 1)
+}
+
+// WaitMPTCPSubflows checks admission only. An established carrier can
+// continue on a surviving path. Never wait for MP_JOIN in an Accept loop.
+func WaitMPTCPSubflows(ctx context.Context, c net.Conn, minimum int) error {
+	if minimum < 0 || minimum > 32 {
+		return fmt.Errorf("invalid MPTCP subflow minimum %d", minimum)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tcp, ok := tcpMuxPressureConn(c).(*net.TCPConn)
 	if !ok {
 		return fmt.Errorf("expected native MPTCP socket, got %T", c)
 	}
 	var paths [2]mptcpmux.Path
-	_, err := mptcpmux.InspectInto(tcp, paths[:0])
-	return err
+	current, err := mptcpmux.InspectInto(tcp, paths[:0])
+	if err != nil || len(current) >= minimum {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("MPTCP admission has %d established subflows, need %d: %w", len(current), minimum, ctx.Err())
+		case <-ticker.C:
+			current, err = mptcpmux.InspectInto(tcp, current[:0])
+			if err != nil {
+				return err
+			}
+			if ctx.Err() == nil && len(current) >= minimum {
+				return nil
+			}
+		}
+	}
 }
 
 // MPTCPStatus reports negotiation, not the number of available subflows. Extra

@@ -1,6 +1,8 @@
 package network
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"testing"
@@ -57,6 +59,24 @@ func TestStrictTransportRefusesDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
+	if err := WaitMPTCPSubflows(t.Context(), peer, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Millisecond)
+	defer cancel()
+	if err := WaitMPTCPSubflows(ctx, peer, 2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("missing second subflow: %v", err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if err := WaitMPTCPSubflows(ctx, good, 2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	out.MPTCPMinSubflows = 2
+	if c, err := TcpDialerVia(t.Context(), out, listener.Addr().String(), 100*time.Millisecond, time.Second, true, 1, 0, 0, 0); err == nil {
+		c.Close()
+		t.Fatal("strict dial admitted a single path")
+	}
 	if peer.RemoteAddr().String() != good.LocalAddr().String() {
 		t.Fatal("first TCP peer was admitted")
 	}

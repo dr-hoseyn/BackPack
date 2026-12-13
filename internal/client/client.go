@@ -201,12 +201,13 @@ func buildOutbound(cfg *config.ClientConfig) (*network.Outbound, error) {
 		return nil, err
 	}
 	out := &network.Outbound{
-		MPTCPRequired: cfg.MPTCPRequired,
-		MPTCP:         cfg.MPTCP && cfg.Transport != config.MPTCPMUX,
-		Proxy:         proxy,
-		LocalAddr:     cfg.LocalAddr,
-		Interface:     cfg.Interface,
-		Mark:          cfg.SOMark,
+		MPTCPRequired:    cfg.MPTCPRequired,
+		MPTCPMinSubflows: cfg.MPTCPMinSubflows,
+		MPTCP:            cfg.MPTCP && cfg.Transport != config.MPTCPMUX,
+		Proxy:            proxy,
+		LocalAddr:        cfg.LocalAddr,
+		Interface:        cfg.Interface,
+		Mark:             cfg.SOMark,
 	}
 	if !out.IsSet() {
 		return nil, nil

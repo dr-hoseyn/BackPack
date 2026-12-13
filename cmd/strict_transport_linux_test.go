@@ -12,11 +12,15 @@ func TestStrictTransportPolicy(t *testing.T) {
 		c.Client.Transport, c.Server.Transport = tr, tr
 		c.Client.MPTCP, c.Server.MPTCP = true, true
 		c.Client.MPTCPRequired, c.Server.MPTCPRequired = true, true
+		c.Client.MPTCPMinSubflows, c.Server.MPTCPMinSubflows = 1, 2
 		if err := checkMPTCP(&c); err != nil {
 			t.Fatal(err)
 		}
 		for i, mutate := range []func(*config.Config){
 			func(x *config.Config) { x.Server.MPTCP = false },
+			func(x *config.Config) { x.Client.MPTCPMinSubflows = -1 },
+			func(x *config.Config) { x.Server.MPTCPMinSubflows = 33 },
+			func(x *config.Config) { x.Server.MPTCPRequired = false },
 			func(x *config.Config) { x.Client.Proxy = "socks5://127.0.0.1:8080" },
 			func(x *config.Config) { x.Client.FallbackTransports = []config.TransportType{config.WS} },
 			func(x *config.Config) { x.Server.Transport = config.WSMUX },

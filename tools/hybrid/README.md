@@ -39,8 +39,14 @@ breaks end-to-end socket continuity.
 
 Both peers request MPTCP and check the negotiated protocol, peer key, fallback
 flag and established subflows before accepting the socket for tunnel use.
-The listener stays open for MP_JOIN. One established path is sufficient to
-admit a socket. The path manager can add others later. The application adds
+The listener stays open for MP_JOIN. Set `mptcp_min_subflows = 2` on both sides
+to require two established paths before admitting a tunnel. Values 2–32
+wait up to five seconds, bounded by the connection or request context.
+One explicitly permits delayed additional paths. Omission or zero
+preserves the original single-path admission policy. This counts the
+initial subflow and checks admission only. A surviving path can carry
+traffic after withdrawal. The setting requires `mptcp_required` and
+applies to direct TCP and WSSMux. It cannot verify physical diversity. The application adds
 no per-stream socket, polling goroutine, buffer or write queue in C.
 Checks are at admission. Use `ss -Mnti`, `ss -nti`, and path counters for
 ongoing observations. See [the existing deployment notes](../../docs/mptcp.md)

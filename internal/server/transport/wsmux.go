@@ -72,6 +72,7 @@ type WsMuxTransport struct {
 
 type WsMuxConfig struct {
 	MPTCPRequired    bool
+	MPTCPMinSubflows int
 	BindAddr         string
 	Token            string
 	SimpleAuth       bool
@@ -401,8 +402,18 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 	// would be work an attacker could ask for.
 	decoy := newDecoyProfile(s.config.Token)
 
+	// Inspect authenticated upgrades before hijacking. The wait belongs to
+	// this request and never stalls the listener or another peer.
+	type admissionSocket struct{}
+	var remember func(context.Context, net.Conn) context.Context
+	if s.config.MPTCPRequired && s.config.MPTCPMinSubflows > 1 {
+		remember = func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, admissionSocket{}, c)
+		}
+	}
 	return &http.Server{
-		Addr: s.config.BindAddr,
+		ConnContext: remember,
+		Addr:        s.config.BindAddr,
 		// Bound idle public HTTP keepalives. Hijacked WebSocket tunnels are
 		// no longer managed by http.Server, so their lifetime is unchanged.
 		IdleTimeout:       75 * time.Second,
@@ -420,6 +431,19 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				return
 			}
 
+			if remember != nil {
+				c, _ := r.Context().Value(admissionSocket{}).(net.Conn)
+				ctx, cancel := context.WithCancel(r.Context())
+				stop := context.AfterFunc(g.ctx, cancel)
+				err := network.WaitMPTCPSubflows(ctx, c, s.config.MPTCPMinSubflows)
+				stop()
+				cancel()
+				if err != nil {
+					s.logger.Debugf("MPTCP admission failed: %v", err)
+					http.Error(w, "carrier unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			}
 			response := serverProof(r, s.config.Token, s.config.SimpleAuth)
 			if r.URL.Path == network.WSProbePath {
 				if s.config.Mode == config.WSSMUX {

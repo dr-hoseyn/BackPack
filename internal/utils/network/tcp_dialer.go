@@ -83,7 +83,7 @@ func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 		}
 		tcpConn, err = attemptTcpDialer(attemptCtx, dialAddress, out, timeout, keepAlive, nodelay, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange)
 		if err == nil && out != nil && out.MPTCPRequired {
-			err = verifyMPTCP(tcpConn)
+			err = WaitMPTCPSubflows(attemptCtx, tcpConn, out.MPTCPMinSubflows)
 		}
 		var result net.Conn = tcpConn
 		if err == nil && proxy != nil {

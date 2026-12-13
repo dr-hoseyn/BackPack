@@ -18,17 +18,18 @@ import (
 
 // Spec is the full description of a tunnel used to render a TOML config.
 type Spec struct {
-	CarrierOptions config.CarrierOptions `json:"-"`
-	PathProfile    string
-	PathResume     bool
-	ServerPaths    []config.ManagedServerPath `json:"-"`
-	ClientPaths    []config.ManagedClientPath `json:"-"`
-	PathPolicy     config.PathPolicy
-	MPTCP          bool
-	MPTCPRequired  bool
-	Name           string
-	Role           string // "server" (Iran/edge that exposes ports) or "client" (kharej/origin)
-	Transport      string // tcp, tcpmux, udp, kcp, ws, wss, wsmux, wssmux
+	CarrierOptions   config.CarrierOptions `json:"-"`
+	PathProfile      string
+	PathResume       bool
+	ServerPaths      []config.ManagedServerPath `json:"-"`
+	ClientPaths      []config.ManagedClientPath `json:"-"`
+	PathPolicy       config.PathPolicy
+	MPTCP            bool
+	MPTCPRequired    bool
+	MPTCPMinSubflows int
+	Name             string
+	Role             string // "server" (Iran/edge that exposes ports) or "client" (kharej/origin)
+	Transport        string // tcp, tcpmux, udp, kcp, ws, wss, wsmux, wssmux
 
 	// Preserve experimental helper settings across ordinary tunnel edits.
 	// They include credentials and must not enter generic JSON responses.
@@ -187,6 +188,9 @@ func (s Spec) writeTuning(p func(string, ...any)) {
 	}
 	if s.MPTCPRequired {
 		p("mptcp_required = true\n")
+		if s.MPTCPMinSubflows != 0 {
+			p("mptcp_min_subflows = %d\n", s.MPTCPMinSubflows)
+		}
 	}
 	if s.SkipOptz {
 		p("skip_optz = true\n")

@@ -15,14 +15,18 @@ import (
 func checkMPTCP(c *config.Config) error {
 	for _, side := range []struct {
 		required, enabled bool
+		minimum           int
 		transport         config.TransportType
 		fallbacks         []config.TransportType
 		managed           bool
 		proxy             string
 	}{
-		{c.Server.MPTCPRequired, c.Server.MPTCP, c.Server.Transport, c.Server.FallbackTransports, c.Server.Managed(), ""},
-		{c.Client.MPTCPRequired, c.Client.MPTCP, c.Client.Transport, c.Client.FallbackTransports, c.Client.Managed(), c.Client.Proxy},
+		{c.Server.MPTCPRequired, c.Server.MPTCP, c.Server.MPTCPMinSubflows, c.Server.Transport, c.Server.FallbackTransports, c.Server.Managed(), ""},
+		{c.Client.MPTCPRequired, c.Client.MPTCP, c.Client.MPTCPMinSubflows, c.Client.Transport, c.Client.FallbackTransports, c.Client.Managed(), c.Client.Proxy},
 	} {
+		if side.minimum < 0 || side.minimum > 32 || (side.minimum != 0 && !side.required) {
+			return fmt.Errorf("mptcp_min_subflows requires mptcp_required and a value from 1 to 32, or zero to use the default")
+		}
 		if side.required && (!side.enabled || len(side.fallbacks) > 0 || (side.transport != config.TCP && side.transport != config.WSSMUX)) {
 			return fmt.Errorf("mptcp_required needs mptcp = true on tcp or wssmux without fallback_transports")
 		}

@@ -99,7 +99,20 @@ func TestHybridRejoin(t *testing.T) {
 	check(2)
 	endpoint("flush")
 	check(1)
+	if err := WaitMPTCPSubflows(t.Context(), p.carrier, 1); err != nil {
+		t.Fatal(err)
+	}
+	joined := make(chan error, 1)
+	go func() { joined <- WaitMPTCPSubflows(t.Context(), p.carrier, 2) }()
+	select {
+	case err := <-joined:
+		t.Fatalf("admitted before rejoin: %v", err)
+	case <-time.After(75 * time.Millisecond):
+	}
 	endpoint("add", "10.222.0.2", "dev", "s2", "id", "2", "signal")
+	if err := <-joined; err != nil {
+		t.Fatal(err)
+	}
 	check(2)
 	check(2)
 }

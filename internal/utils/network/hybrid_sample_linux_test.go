@@ -574,6 +574,8 @@ func TestHybridSample(t *testing.T) {
 	// all syscalls. Probe outside the Go allocation and CPU interval.
 	reads, writes := procValue("/proc/self/io", "syscr"), procValue("/proc/self/io", "syscw")
 	runtime.ReadMemStats(&before)
+	var usageStart, usageEnd unix.Rusage
+	haveUsage := unix.Getrusage(unix.RUSAGE_SELF, &usageStart) == nil
 	cpu := mptcpmux.Snapshot().CPUSeconds
 	start = time.Now()
 	end = start.Add(duration)
@@ -634,7 +636,17 @@ func TestHybridSample(t *testing.T) {
 	finished.Wait()
 	seconds := time.Since(start).Seconds()
 	cpu = mptcpmux.Snapshot().CPUSeconds - cpu
+	if haveUsage && unix.Getrusage(unix.RUSAGE_SELF, &usageEnd) == nil {
+		result["kernel_cores"] = float64(usageEnd.Stime.Nano()-usageStart.Stime.Nano()) / 1e9 / seconds
+		result["user_cores"] = float64(usageEnd.Utime.Nano()-usageStart.Utime.Nano()) / 1e9 / seconds
+		result["voluntary_switches"] = usageEnd.Nvcsw - usageStart.Nvcsw
+		result["involuntary_switches"] = usageEnd.Nivcsw - usageStart.Nivcsw
+	}
 	runtime.ReadMemStats(&after)
+	result["heap_inuse_MiB"] = float64(after.HeapInuse) / (1 << 20)
+	result["stack_MiB"] = float64(after.StackInuse) / (1 << 20)
+	result["heap_idle_MiB"] = float64(after.HeapIdle-after.HeapReleased) / (1 << 20)
+	result["ready_heap_MiB"] = float64(readyMem.HeapAlloc) / (1 << 20)
 	for k, base := range map[string]int64{"syscr": reads, "syscw": writes} {
 		if count := procValue("/proc/self/io", k); base >= 0 && count >= base {
 			result[k+"_s"] = float64(count-base) / seconds

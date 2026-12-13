@@ -3,6 +3,7 @@ package network
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -63,6 +64,12 @@ func announcementPairWithDial(tb testing.TB, secure, framed bool, listener net.L
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
 	if listener != nil {
 		dial.TLSClientConfig.ServerName = "127.0.0.1"
+		// The isolated carrier comparisons use the same verified TLS version
+		// as the strict TLS mux. Keep ordinary protocol tests unchanged.
+		if dialContext != nil {
+			dial.TLSClientConfig.MinVersion = tls.VersionTLS13
+			dial.TLSClientConfig.MaxVersion = tls.VersionTLS13
+		}
 		url = "wss://" + addr
 	}
 	client, _, err := dial.Dial(url, nil)
