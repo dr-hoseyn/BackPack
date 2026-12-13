@@ -113,11 +113,15 @@ addresses, credentials and port forwarding. These are starting points
 for testing. They leave the application defaults unchanged.
 
 * hybrid-bulk.toml uses three warm carriers and a 65,535-byte frame limit.
+* hybrid-throughput.toml uses four carriers and the same frame limit.
+  In four balanced 12-second runs with 16 workers, this raised Hybrid
+  throughput from 15.05 to 16.75 Gbps. Average CPU rose from 4.76 to
+  5.17 cores and median p99 from 4.52 to 4.97 ms on the test VM.
 * hybrid-fanout.toml uses two for large populations of short messages.
 * A single stream stays on one carrier. More sessions allow more
   simultaneous streams and do not stripe one ordered stream over sockets.
 
-Both examples allow at least 25,000 streams across the pool. Check the
+All three examples allow at least 25,000 streams across the pool. Check the
 server's max_connections, listener limits and file descriptor budget too.
 The runner distributes workers statically. Production placement uses live
 load and path health. Retest on the intended hosts before applying a cap.
