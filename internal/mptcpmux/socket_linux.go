@@ -15,8 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Linux UAPI linux/mptcp.h and linux/tcp.h. Request only the stable
-// tcp_info prefix ending with tcpi_bytes_received. The header's num_subflows
+// Legacy Linux MPTCP_TCPINFO uses the stable prefix ending with
+// tcpi_bytes_received. The header's num_subflows
 // includes the initial subflow, unlike mptcpi_subflows.
 const (
 	mptcpInfo    = 1

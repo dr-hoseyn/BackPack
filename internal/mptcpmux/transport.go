@@ -136,13 +136,15 @@ func (e *endpoint) Wrap(ctx context.Context, raw net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("mptcpmux TLS 1.3: %w", err)
 	}
 	// The first data exchange can itself expose a fallback.
-	if _, err = Inspect(tcp); err != nil {
+	paths, err := Inspect(tcp)
+	if err != nil {
 		observeFallback(err)
 		rejected.Add(1)
 		raw.Close()
 		return nil, fmt.Errorf("mptcpmux: after handshake: %w", err)
 	}
 	c := &connection{Conn: secure, congestion: cc, tcp: tcp, done: make(chan struct{})}
+	c.latest.Store(measure(nil, paths, time.Now()))
 	live.Store(c, struct{}{})
 	go c.watch(ctx)
 	return c, nil
@@ -155,12 +157,14 @@ type connection struct {
 	done       chan struct{}
 	once       sync.Once
 	session    atomic.Pointer[smux.Session]
+	latest     atomic.Pointer[sample]
+	admission  atomic.Pointer[Admission]
 }
 
 // Monitor sockets, never streams. Keep an individual path outage inside
 // the kernel while any established subflow remains.
 func (c *connection) watch(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(samplePeriod)
 	defer ticker.Stop()
 	for {
 		select {
@@ -170,7 +174,8 @@ func (c *connection) watch(ctx context.Context) {
 			c.Close()
 			return
 		case <-ticker.C:
-			if _, err := Inspect(c.tcp); err != nil {
+			paths, err := Inspect(c.tcp)
+			if err != nil {
 				select {
 				case <-c.done:
 					return
@@ -181,6 +186,7 @@ func (c *connection) watch(ctx context.Context) {
 				c.Close()
 				return
 			}
+			c.latest.Store(measure(c.latest.Load(), paths, time.Now()))
 		}
 	}
 }

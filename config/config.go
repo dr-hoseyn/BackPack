@@ -309,6 +309,10 @@ type ServerConfig struct {
 	MPTCP bool `toml:"mptcp"`
 	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
 	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux.
+	MPTCPScheduler string `toml:"mptcp_scheduler"`
+	// MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification.
+	MPTCPInteractivePort int `toml:"mptcp_interactive_port"`
 	// Naive optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty.
 	Naive NaiveServerConfig `toml:"naive"`
 	// Xray optionally wraps the loopback reverse TCP listener in XHTTP/TLS or RAW/REALITY using a tunnel-owned official helper.

@@ -33,6 +33,12 @@ func checkMPTCP(c *config.Config) error {
 		}
 	}
 	s, cl := c.Server, c.Client
+	if s.Transport != config.MPTCPMUX && (s.MPTCPScheduler != "" || s.MPTCPInteractivePort != 0) {
+		return fmt.Errorf("MPTCP scheduling requires mptcpmux")
+	}
+	if err := mptcpmux.ValidateScheduler(s.MPTCPScheduler, s.MPTCPInteractivePort); err != nil {
+		return err
+	}
 	if s.Transport != config.MPTCPMUX && s.MPTCPCongestion != "" || cl.Transport != config.MPTCPMUX && cl.MPTCPCongestion != "" {
 		return fmt.Errorf("mptcp_congestion requires mptcpmux")
 	}

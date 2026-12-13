@@ -3,11 +3,13 @@ package mptcpmux
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Path counters cover only the lifetime of a live kernel subflow. Its index
 // in the kernel list can change when another subflow exits.
 type Path struct {
+	Estimate
 	ID         uint32 `json:"id"`
 	Identified bool   `json:"identified"`
 	RTT        uint32 `json:"rtt_us"`
@@ -27,6 +29,15 @@ type Path struct {
 }
 
 type Socket struct {
+	Scheduler     string `json:"scheduler,omitempty"`
+	Decisions     uint64 `json:"admissions"`
+	Created       uint64 `json:"observed_creations"`
+	Retired       uint64 `json:"observed_retirements"`
+	Stalls        uint64 `json:"stall_events"`
+	Resumed       uint64 `json:"progress_after_event"`
+	ResumeMS      int64  `json:"last_progress_delay_ms"`
+	ActivePaths   int    `json:"usable_paths"`
+	SampleAgeMS   int64  `json:"sample_age_ms"`
 	Local         string `json:"local"`
 	Remote        string `json:"remote"`
 	Subflows      []Path `json:"subflows"`
@@ -72,6 +83,23 @@ func Snapshot() *Stats {
 			return true
 		}
 		socket := Socket{Congestion: c.congestion, Local: c.LocalAddr().String(), Remote: c.RemoteAddr().String(), Subflows: paths}
+		if a := c.admission.Load(); a != nil {
+			socket.Scheduler = a.mode
+			socket.Decisions = a.selected.Load()
+		}
+		if v := c.latest.Load(); v != nil {
+			socket.SampleAgeMS = time.Since(v.at).Milliseconds()
+			socket.Created, socket.Retired, socket.Stalls, socket.Resumed, socket.ResumeMS = v.created, v.retired, v.stalls, v.resumed, v.resumeMS
+			socket.ActivePaths = v.surviving
+			for i := range paths {
+				path := &paths[i]
+				if old := v.find(path.ID); path.Identified && old != nil && path.Acked >= old.Acked && path.Received >= old.Received && time.Since(v.at) <= 3*samplePeriod {
+					path.Estimate = old.Estimate
+				} else {
+					estimate(path, nil, 0)
+				}
+			}
+		}
 		if session := c.session.Load(); session != nil {
 			socket.Streams = session.NumStreams()
 			socket.ReceiveUsed, socket.ReceiveLimit = session.ReceiveBufferUsage()

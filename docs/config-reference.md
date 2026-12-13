@@ -525,6 +525,8 @@ them both ends have to agree on. This says what exists.
 | `max_connections` | `int` | MaxConnections caps simultaneous forwarded connections (0 = unlimited). |
 | `mptcp` | `bool` | MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets. Unsupported kernels and peers fall back to TCP; host routing is unchanged. |
 | `mptcp_congestion` | `string` | MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice. |
+| `mptcp_interactive_port` | `int` | MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification. |
+| `mptcp_scheduler` | `string` | MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux. |
 | `mss` | `int` | MSS clamps the TCP maximum segment size on the tunnel's connections. Set it when the path cannot carry full-sized packets: that failure looks like a tunnel that connects and then stalls on the first real transfer. See docs/mss-clamp.md. |
 | `mux_con` | `int` | MuxCon is how many concurrent streams one multiplexed session may carry before the next connection waits. |
 | `mux_framesize` | `int` | MaxFrameSize caps one smux frame, in bytes. Filled from a preset. |
