@@ -548,8 +548,17 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		if recent != 0 || bulkStreams > 0 {
 			score += recentBulkPenalty
 		}
-		if best.waiter == nil || (best.receiveBlocked && !receiveBlocked) || score < bestScore || (score == bestScore && (pressure < best.pressure ||
-			(pressure == best.pressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
+		betterBulk := recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams)
+		if best.waiter != nil && score == bestScore && pressure == best.pressure &&
+			recent == bestRecent && bulkStreams == bestBulkStreams && bulkStreams > 0 &&
+			waiter.bulk != nil && best.waiter.bulk != nil {
+			// The outbound TCP queue cannot see replies stuck behind a
+			// download. Only break ties between equally busy WSSMux
+			// carriers. Both workers hold one reserved opener slot.
+			betterBulk = len(waiter.slots) < len(best.waiter.slots)
+		}
+		if best.waiter == nil || (best.receiveBlocked && !receiveBlocked) || score < bestScore ||
+			(score == bestScore && (pressure < best.pressure || (pressure == best.pressure && betterBulk))) {
 			best = muxCarrierChoice{waiter: waiter, pressure: pressure, receiveBlocked: receiveBlocked}
 			bestScore, bestRecent, bestBulkStreams = score, recent, bulkStreams
 		}

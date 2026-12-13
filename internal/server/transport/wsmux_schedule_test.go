@@ -192,6 +192,33 @@ func TestWSSMuxSpreadsNewUsersAcrossCarriersWithFewerBulkStreams(t *testing.T) {
 	takeScheduledWSMux(t, q, sibling, 4)
 }
 
+func TestWSSMuxBusyCarrierReturnBacklog(t *testing.T) {
+	// Each carrier is downloading. One also has a user waiting for
+	// the return path, invisible to the server's outbound TCP queue.
+	older, peer := wsMuxWaiter(2, nil), wsMuxWaiter(1, nil)
+	carriers := []*muxQueueWaiter{older, peer}
+	older.bulk, peer.bulk = func() bool { return true }, func() bool { return true }
+	older.bulkStreams.Store(1)
+	peer.bulkStreams.Store(1)
+	if chooseReadyCarrier(carriers, nil).waiter != peer {
+		t.Error("stacked a second user behind a pending reply")
+	}
+	peer.pressure = func() int { return 1 }
+	if chooseReadyCarrier(carriers, nil).waiter != older {
+		t.Error("load overrode carrier pressure")
+	}
+	peer.pressure = nil
+	<-older.slots
+	if chooseReadyCarrier(carriers, nil).waiter != older {
+		t.Error("release did not restore readiness order")
+	}
+	older.slots <- struct{}{}
+	older.bulk, peer.bulk = nil, nil
+	if chooseReadyCarrier(carriers, nil).waiter != older {
+		t.Error("changed admission without WSSMux wire activity tracking")
+	}
+}
+
 func TestWSSMuxCountsEachBulkStreamOnceAcrossBothDirections(t *testing.T) {
 	var active atomic.Int32
 	stream := wssMuxBulkStream{active: &active}
