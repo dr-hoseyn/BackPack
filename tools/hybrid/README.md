@@ -100,3 +100,13 @@ go test -count=1 -timeout 8m ./internal/mptcpmux ./internal/client/transport ./i
   -run 'Test(StrictTransport|WSS?Mux|MuxRelay|MuxQueueShutdown)'
 go test ./internal/manage/tunnelspec -run '^TestStrictTransportRender$'
 ```
+
+To check actual removal and recreation of the secondary subflow separately
+from a temporary link outage, run the following in a disposable Linux guest.
+The test requires the same carrier and eight logical streams to carry verified
+payloads across an established path count of 2, 1, 2 and 2 again.
+
+```sh
+CGO_ENABLED=0 go test -c -o "$PWD/net.test" ./internal/utils/network
+sudo unshare --net --mount --fork env HY_ISOLATED=1 HY_REJOIN=1 HY_BIN="$PWD/net.test" sh tools/hybrid/suite.sh
+```

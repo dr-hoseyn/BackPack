@@ -1,0 +1,86 @@
+package network
+
+import (
+	"net"
+	"os"
+	"os/exec"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/backpack/backpack/internal/mptcpmux"
+)
+
+// The outage benchmark tests a temporary link loss. Here withdraw an
+// address instead and require a change in established subflow count.
+func TestHybridRejoin(t *testing.T) {
+	if os.Getenv("HY_ISOLATED") != "1" || os.Getenv("HY_REJOIN") != "1" {
+		t.Skip("requires tools/hybrid/suite.sh namespaces")
+	}
+	p := makeHybridPair(t, "hybrid")
+	var peers sync.WaitGroup
+	peers.Go(func() {
+		for {
+			c, e := p.accept()
+			if e != nil {
+				return
+			}
+			peers.Go(func() { hybridEcho(c, 4096) })
+		}
+	})
+	defer func() { p.close(); peers.Wait() }()
+	streams := make([]net.Conn, 8)
+	for i := range streams {
+		c, err := p.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		streams[i] = c
+	}
+	endpoint := func(args ...string) {
+		args = append([]string{"-n", "bpserver", "mptcp", "endpoint"}, args...)
+		if b, e := exec.Command("ip", args...).CombinedOutput(); e != nil {
+			t.Fatalf("endpoint %s: %v %s", args, e, b)
+		}
+	}
+	phase := 0
+	check := func(want int) {
+		phase++
+		deadline := time.Now().Add(8 * time.Second)
+		var wg sync.WaitGroup
+		for i, c := range streams {
+			wg.Go(func() {
+				c.SetDeadline(deadline)
+				b, r := make([]byte, 4096), make([]byte, 4096)
+				for j := range 32 {
+					if err := hybridExchange(c, b, r, i, int64(phase*100+j)); err != nil {
+						t.Errorf("phase %d: %v", phase, err)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		for {
+			paths, e := mptcpmux.Inspect(p.carrier)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if len(paths) == want {
+				t.Logf("phase %d socket=%s established=%d paths=%+v", phase, p.carrier.LocalAddr(), len(paths), paths)
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %d, got %+v", want, paths)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	check(2)
+	endpoint("flush")
+	check(1)
+	endpoint("add", "10.222.0.2", "dev", "s2", "id", "2", "signal")
+	check(2)
+	check(2)
+}

@@ -76,6 +76,12 @@ run(){
   echo "END $rep $HY_CASE $HY_MODE $rc"
  done
 }
+if [ "${HY_REJOIN:-0}" = 1 ]; then
+ HY_CASE=rejoin
+ setup
+ timeout -s KILL 90 ip netns exec bpclient "$HY_BIN" -test.run '^TestHybridRejoin$' -test.v -test.timeout=80s
+ exit 0
+fi
 normal_gc=${GOGC:-100}
 rep=1
 while [ "$rep" -le "$HY_REPS" ]; do
