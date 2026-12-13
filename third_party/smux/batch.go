@@ -90,6 +90,13 @@ type ownedFrameWriter interface {
 	WriteOwnedFrame(header, storage []byte) (int, error)
 }
 
+// A pair writer accepts an additional header and its short payload at
+// the end of storage. Both frames belong to the same admitted request.
+// The header slices are immutable and the count includes both headers.
+type ownedPairWriter interface {
+	WriteOwnedPair(first, tail, storage []byte) (int, error)
+}
+
 func (r *writeRequest) owned() bool {
 	return r.payload != nil && len(*r.payload) == len(r.frame.data)+FrameHeadroom
 }
@@ -97,6 +104,32 @@ func (r *writeRequest) owned() bool {
 type frameVectors struct {
 	headers [vectorLimit][headerSize + szCmdUPD]byte
 	parts   [2 * vectorLimit][]byte
+}
+
+// A 64 KiB write can exceed the aligned frame limit by only a few
+// bytes. Insert the second header in spare pool space by moving only
+// the short suffix. The original slice and the next request are disjoint.
+func (s *Session) writePair(w ownedPairWriter, r *writeRequest, firstHeader, tailHeader []byte) error {
+	first := s.config.MaxFrameSize
+	tail := len(r.frame.data) - first
+	binary.LittleEndian.PutUint16(firstHeader[2:], uint16(first))
+	copy(tailHeader, firstHeader)
+	binary.LittleEndian.PutUint16(tailHeader[2:], uint16(tail))
+	end := len(*r.payload) + headerSize
+	storage := (*r.payload)[:end:end]
+	off := FrameHeadroom + first
+	copy(storage[off+headerSize:], storage[off:off+tail])
+	copy(storage[off:], tailHeader)
+	n, err := w.WriteOwnedPair(firstHeader, tailHeader, storage)
+	if err == nil && n != first+tail+2*headerSize {
+		err = io.ErrShortWrite
+	}
+	// Credit only the payload from each complete or partial frame.
+	count := min(first, max(n-headerSize, 0)) + min(tail, max(n-first-2*headerSize, 0))
+	s.releaseWritePayload(r.payload, r.frame.sid)
+	r.result <- writeResult{n: count, err: err}
+	*r = writeRequest{}
+	return err
 }
 
 // A bulk write consumes one scheduler turn. Keep the individual PSH
@@ -107,6 +140,13 @@ func (s *Session) writeBulk(w frameBatchWriter, v *frameVectors, r *writeRequest
 	h := v.headers[0][:headerSize:headerSize]
 	h[0], h[1] = r.frame.ver, cmdPSH
 	binary.LittleEndian.PutUint32(h[4:], r.frame.sid)
+	const shortTail = 256
+	tail := len(data) - s.config.MaxFrameSize
+	if tail > 0 && tail <= shortTail && tail <= s.config.MaxFrameSize && r.owned() && cap(*r.payload)-len(*r.payload) >= headerSize {
+		if pair, ok := w.(ownedPairWriter); ok {
+			return s.writePair(pair, r, h, v.headers[1][:headerSize:headerSize])
+		}
+	}
 	count := 0
 	var err error
 	for len(data) > 0 {

@@ -204,6 +204,113 @@ func hybridEcho(c net.Conn, size int) {
 	}
 }
 
+// A one-way run uses the ordinary verified echo for setup, then transfers
+// ownership of the accepted socket to the worker identified in that echo.
+// The client is the opener in native mode and the acceptor for reverse mux.
+func bindTransfer(c net.Conn, size int, peers []chan net.Conn) {
+	b := make([]byte, size)
+	c.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := io.ReadFull(c, b); err != nil {
+		c.Close()
+		return
+	}
+	key := binary.LittleEndian.Uint64(b)
+	id := int(key >> 40)
+	if id >= len(peers) || key != uint64(id)<<40 {
+		c.Close()
+		return
+	}
+	select {
+	case peers[id] <- c:
+	default:
+		c.Close()
+		return
+	}
+	if n, err := c.Write(b); err != nil || n != len(b) {
+		c.Close()
+	}
+}
+
+type transferCount struct {
+	blocks int64
+	err    error
+}
+
+// Read and verify every block independently of the sender. Zero is a
+// final full block so neither side needs half-close to signal the drain.
+func verifyTransfer(c io.Reader, b, body []byte, id int) transferCount {
+	base := uint64(id) << 40
+	var count int64
+	for {
+		if _, err := io.ReadFull(c, b); err != nil {
+			return transferCount{count, err}
+		}
+		seq := binary.LittleEndian.Uint64(b)
+		if !bytes.Equal(b[8:], body) {
+			return transferCount{count, fmt.Errorf("worker %d body corruption after %d", id, count)}
+		}
+		if seq == base {
+			return transferCount{count, nil}
+		}
+		if seq != base|uint64(count+1) {
+			return transferCount{count, fmt.Errorf("worker %d unexpected sequence %d after %d", id, seq, count)}
+		}
+		count++
+	}
+}
+
+func (r *hybridWorker) transfer(send, recv net.Conn, p, q []byte, id int, end time.Time) {
+	deadline := end.Add(30 * time.Second)
+	send.SetDeadline(deadline)
+	recv.SetDeadline(deadline)
+	drained := make(chan transferCount, 1)
+	// Keep independent reference bytes even if a transport mutates the input.
+	expected := bytes.Clone(p[8:])
+	go func() {
+		result := verifyTransfer(recv, q, expected, id)
+		if result.err != nil {
+			recv.Close()
+			send.Close()
+		}
+		drained <- result
+	}()
+	for {
+		at := time.Now()
+		last := r.ops > 0 && !at.Before(end)
+		seq := r.ops + 1
+		if last {
+			seq = 0
+		}
+		binary.LittleEndian.PutUint64(p, uint64(id)<<40|uint64(seq))
+		n, err := send.Write(p)
+		if err == nil && n != len(p) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			r.err = err
+			recv.Close()
+			break
+		}
+		if last {
+			break
+		}
+		elapsed := time.Since(at)
+		r.longest = max(r.longest, elapsed)
+		r.lat[r.ops%int64(len(r.lat))] = elapsed
+		r.ops++
+	}
+	result := <-drained
+	if result.err != nil {
+		r.err = result.err
+	}
+	if r.err == nil && result.blocks != r.ops {
+		r.err = fmt.Errorf("worker %d sent %d received %d", id, r.ops, result.blocks)
+	}
+	if r.err == nil {
+		r.bytes = result.blocks * int64(len(p))
+	}
+}
+
 func TestHybridSample(t *testing.T) {
 	mode, scenario := os.Getenv("HY_MODE"), os.Getenv("HY_CASE")
 	if mode == "" {
@@ -230,8 +337,28 @@ func TestHybridSample(t *testing.T) {
 		}
 		count = min(n, count)
 	}
+	var peers []chan net.Conn
+	if slices.Contains([]string{"upload", "download", "uploadSingle", "downloadSingle"}, scenario) {
+		peers = make([]chan net.Conn, n)
+		for i := range peers {
+			peers[i] = make(chan net.Conn, 1)
+		}
+	}
 	pool := make([]hybridPair, count)
 	var echo sync.WaitGroup
+	// Run after all acceptors exit. A failed warm-up may have published
+	// a socket before the opening worker could take ownership of it.
+	if peers != nil {
+		t.Cleanup(func() {
+			for _, pending := range peers {
+				select {
+				case c := <-pending:
+					c.Close()
+				default:
+				}
+			}
+		})
+	}
 	t.Cleanup(echo.Wait)
 	for i := range pool {
 		pair := makeHybridPair(t, mode)
@@ -245,7 +372,13 @@ func TestHybridSample(t *testing.T) {
 				if e != nil {
 					return
 				}
-				echo.Go(func() { hybridEcho(c, size) })
+				echo.Go(func() {
+					if peers != nil {
+						bindTransfer(c, size, peers)
+						return
+					}
+					hybridEcho(c, size)
+				})
 			}
 		})
 	}
@@ -278,8 +411,11 @@ func TestHybridSample(t *testing.T) {
 				p[k] = byte(i + k)
 			}
 			r.lat = make([]time.Duration, max(4, 65536/n))
-			var c net.Conn
+			var c, peer net.Conn
 			defer func() {
+				if peer != nil {
+					peer.Close()
+				}
 				if c != nil {
 					c.Close()
 				}
@@ -293,6 +429,13 @@ func TestHybridSample(t *testing.T) {
 				if r.err == nil {
 					c.SetDeadline(time.Now().Add(20 * time.Second))
 					r.err = hybridExchange(c, p, q, i, 0)
+					if r.err == nil && peers != nil {
+						select {
+						case peer = <-peers[i]:
+						default:
+							r.err = fmt.Errorf("missing transfer peer %d", i)
+						}
+					}
 				}
 				if r.err != nil {
 					failed.Store(true)
@@ -303,6 +446,15 @@ func TestHybridSample(t *testing.T) {
 			<-release
 			defer func() { finished.Done(); <-finish }()
 			if failed.Load() || scenario == "idle" {
+				return
+			}
+			if peer != nil {
+				send, recv := c, peer
+				upload := scenario == "upload" || scenario == "uploadSingle"
+				if upload != (mode == "mptcp") {
+					send, recv = recv, send
+				}
+				r.transfer(send, recv, p, q, i, end)
 				return
 			}
 			if scenario == "churn" {
@@ -367,6 +519,10 @@ func TestHybridSample(t *testing.T) {
 		raw = rows[0].raw
 	}
 	result := map[string]any{"case": scenario, "mode": mode, "n": n, "size": size, "window_s": duration.Seconds(), "go": runtime.Version(), "procs": runtime.GOMAXPROCS(0)}
+	if peers != nil {
+		result["verified_transfer"] = true
+		result["latency_kind"] = "write"
+	}
 	result["frame_limit"] = hybridFrameSize(t)
 	result["carriers"] = count
 	if mode == "mptcp" {
@@ -555,6 +711,9 @@ func TestHybridSample(t *testing.T) {
 	}
 	result["errors"] = errors
 	result["ops"] = ops
+	if peers != nil {
+		result["verified_bytes"] = bytes
+	}
 	result["Mbps"] = float64(bytes) * 8e-6 / seconds
 	if ops > 0 {
 		result["max_ms"] = float64(longest) / 1e6
@@ -571,4 +730,32 @@ func TestHybridSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Printf("MEASURE %s\n", j)
+}
+
+func TestHybridTransferVerification(t *testing.T) {
+	block := func(id, seq uint64) []byte {
+		b := make([]byte, 256)
+		binary.LittleEndian.PutUint64(b, id<<40|seq)
+		return b
+	}
+	a, b, end := block(12, 1), block(12, 2), block(12, 0)
+	wrong := bytes.Clone(b)
+	wrong[len(wrong)-1] = 1
+	for i, blocks := range [][][]byte{{a, b, end}, {a, b}, {a, b, end[:17]}, {a, a, end}, {a, wrong, end}, {a, block(13, 2), end}} {
+		r := verifyTransfer(bytes.NewReader(bytes.Join(blocks, nil)), make([]byte, 256), a[8:], 12)
+		if (i == 0) != (r.err == nil) || i == 0 && r.blocks != 2 {
+			t.Fatal(i, r)
+		}
+	}
+}
+
+func TestHybridTransferPipe(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	r := hybridWorker{lat: make([]time.Duration, 8)}
+	r.transfer(a, b, make([]byte, 65536), make([]byte, 65536), 10, time.Now().Add(5*time.Millisecond))
+	if r.err != nil || r.ops <= 0 || r.bytes != r.ops*65536 {
+		t.Fatal(r.ops, r.bytes, r.err)
+	}
 }

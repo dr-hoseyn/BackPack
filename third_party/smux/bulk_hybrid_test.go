@@ -179,3 +179,53 @@ func TestHybridOwnedFrameIsolation(t *testing.T) {
 		}
 	}
 }
+
+type pairedTestWire struct {
+	ownedTestWire
+	pairs int
+}
+
+func (w *pairedTestWire) WriteOwnedPair(first, tail, storage []byte) (int, error) {
+	w.pairs++
+	size := int(binary.LittleEndian.Uint16(first[2:]))
+	body := storage[FrameHeadroom:]
+	if cap(storage) != len(storage) || size != w.max || len(body) < size+headerSize || !bytes.Equal(body[size:size+headerSize], tail) {
+		return 0, ErrInvalidProtocol
+	}
+	n, e := w.WriteFrameBatch([][]byte{first, body[:size]})
+	if e != nil || n != size+headerSize {
+		return n, e
+	}
+	m, e := w.WriteFrameBatch([][]byte{tail, body[size+headerSize:]})
+	clear(storage)
+	return n + m, e
+}
+
+func TestHybridJoinedPayload(t *testing.T) {
+	for _, limit := range []int{65279, 65280, 65520, 65535} {
+		for _, cut := range []int{-1, 0, 1, 7, 8, limit + 7, limit + 8, limit + 9, limit + 15, limit + 16, 65536 + 15, 65536 + 16} {
+			s := stripedTestSession()
+			s.config.MaxFrameSize = limit
+			w := new(pairedTestWire)
+			w.max, w.cut = limit, cut
+			s.conn = w
+			want := bytes.Repeat([]byte{9, 3, 7, 5}, 16384)
+			input := bytes.Clone(want)
+			result, err := queueWriteFrame[struct{}](s, Frame{ver: 2, cmd: cmdPSH, sid: 3, data: input}, nil, CLSDATA, writeCancellation{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := <-s.shaper
+			var v frameVectors
+			err = s.writeVectors(w, &v, []writeRequest{r})
+			got := <-result
+			short := cut >= 0 && cut < len(input)+2*headerSize
+			if got.err != err || short != errors.Is(err, io.ErrShortWrite) || (!short && err != nil) || got.n != len(w.data) || (!short && got.n != len(input)) {
+				t.Fatal(limit, cut, got, err)
+			}
+			if (w.pairs == 1) != (limit >= 65280) || !bytes.Equal(input, want) || !bytes.Equal(w.data, want[:got.n]) || len(s.stripe(3).slots) != 0 {
+				t.Fatal(limit, cut, w.pairs, got)
+			}
+		}
+	}
+}

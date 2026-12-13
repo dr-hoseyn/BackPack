@@ -1,6 +1,7 @@
 package network
 
 import (
+	"encoding/binary"
 	"io"
 	"net"
 	"sync"
@@ -230,4 +231,23 @@ func (c *muxVectorSocket) WriteOwnedFrame(header, storage []byte) (int, error) {
 	}
 	n, err := ws.writeOwned(header, storage)
 	return c.writeResult(n, len(storage)-smux.FrameHeadroom+len(header), err, header)
+}
+
+// WriteOwnedPair writes two consecutive PSH frames in the same binary
+// message. smux has already inserted a copy of tail into the body. Client
+// masking may modify that copy, so progress uses the immutable headers.
+func (c *muxVectorSocket) WriteOwnedPair(first, tail, storage []byte) (int, error) {
+	if len(first) != smuxHeaderSize || len(tail) != smuxHeaderSize {
+		return 0, io.ErrShortBuffer
+	}
+	n1 := int(binary.LittleEndian.Uint16(first[2:]))
+	n2 := int(binary.LittleEndian.Uint16(tail[2:]))
+	if len(storage) != smux.FrameHeadroom+n1+smuxHeaderSize+n2 {
+		return 0, io.ErrShortBuffer
+	}
+	n, err := c.WriteOwnedFrame(first, storage)
+	if err == nil {
+		c.progress.wrote(tail, n2+smuxHeaderSize)
+	}
+	return n, err
 }

@@ -1,17 +1,20 @@
 """Preserve failures, merge disjoint runs, and compute per-workload medians."""
 import collections
 import json
+import math
 import pathlib
 import statistics
 import sys
 
 MODES = ("wssmux", "mptcp", "hybrid", "mptcpmux")
+TRANSFERS = ("upload", "download", "uploadSingle", "downloadSingle")
 PAIRED = ("hybrid-old", "hybrid")
 LABELS = dict(zip(MODES, ("WSSMux", "MPTCP", "Hybrid", "MPTCP TLS Mux")))
 LABELS["hybrid-old"] = "Hybrid without batching"
 METRICS = {
     "Mbps": "Payload throughput in Mbps",
-    "ops": "Completed echoes",
+    "ops": "Completed echoes or one-way blocks",
+    "verified_bytes": "Verified one-way bytes",
     "cpu_cores": "CPU cores",
     "cpu_pct": "CPU percent of one core",
     "cpu_per_Gbps": "Cores per Gbps",
@@ -20,8 +23,8 @@ METRICS = {
     "heap_MiB": "End heap in MiB",
     "setup_B_per_conn": "Setup bytes allocated per connection",
     "setup_allocs_per_conn": "Setup allocations per connection",
-    "allocs_op": "Allocations per echo",
-    "B_op": "Bytes allocated per echo",
+    "allocs_op": "Allocations per operation",
+    "B_op": "Bytes allocated per operation",
     "goroutines": "Goroutines",
     "syscr_s": "Read-family calls per second",
     "syscw_s": "Write-family calls per second",
@@ -29,7 +32,7 @@ METRICS = {
     "p50_ms": "p50 in ms",
     "p95_ms": "p95 in ms",
     "p99_ms": "p99 in ms",
-    "max_ms": "Worst echo in ms",
+    "max_ms": "Longest timed operation in ms",
     "gc": "GC cycles",
     "gc_pause_ms": "Total GC pause in ms",
     "Tcp:RetransSegs": "TCP retransmitted segments",
@@ -45,6 +48,18 @@ METRICS = {
     "setup_s": "Setup in seconds",
     "elapsed_s": "Timed interval including drain in seconds",
 }
+
+
+def verified_transfer(data):
+    ops = data.get("ops")
+    elapsed = data.get("elapsed_s")
+    rate = data.get("Mbps")
+    return (data.get("verified_transfer") is True and data.get("latency_kind") == "write"
+            and type(ops) is int and ops > 0
+            and data.get("verified_bytes") == ops * data["size"]
+            and isinstance(elapsed, (int, float)) and math.isfinite(elapsed) and elapsed > 0
+            and isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0
+            and math.isclose(rate, data["verified_bytes"] * 8e-6 / elapsed))
 
 
 def parse(path):
@@ -94,6 +109,7 @@ def parse(path):
                 and all(active[k] == data.get(k) for k in ("case", "mode", "n", "size"))
                 and (case, mode, int(rep)) == (active["case"], active["mode"], active["rep"])
                 and data.get("window_s") == int(active["duration"][:-1])
+                and (case not in TRANSFERS or verified_transfer(data))
                 and (case != "pacedSingle" or data.get("ops") == active["n"] * 1000 * data["window_s"])
                 and (case != "pacedNear" or data.get("ops") == active["n"] * 900 * data["window_s"])
                 and (case != "pacedBulk" or data.get("ops") == active["n"] * 250 * data["window_s"])
@@ -182,7 +198,7 @@ def main(out, *logs):
              f"{sum(r['valid'] for r in rows)} of {len(rows)} samples passed. "
              f"Tables show medians. Changes are relative to {LABELS[modes[0]]}. "
              "A dash indicates missing data or an undefined ratio.", "",
-             "Throughput counts both directions of verified echoes. CPU and RSS include "
+             "Echo throughput counts both directions. Upload/download count only verified one-way data. CPU and RSS include "
              "both endpoints and the driver. Native MPTCP has no TLS or WebSocket framing. "
              "A subflow count measures established paths, including paths that may be idle. "
              "Out-of-order counters are kernel events, not wire packet counts. "
@@ -193,6 +209,7 @@ def main(out, *logs):
         r = next(r for r in rows if r["case"] == case)
         lines += [f"## {case}", "", f"{r['n']:,} connections, up to {r['width']} mux carrier(s), {r['duration']} send window. "
                   + ("Mixed payloads." if case == "mixed" else f"{r['size']:,} bytes per request.")
+                  + (" One-way throughput includes drain. Latencies time Write calls." if case in TRANSFERS else "")
                   + " Successful samples in column order " + " / ".join(str(group[m]["samples"]) for m in modes) + ".",
                   "", f"| Metric | {LABELS[modes[0]]} |" +
                   "".join(f" {LABELS[m]} | Change |" for m in modes[1:]),

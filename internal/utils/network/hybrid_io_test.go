@@ -3,14 +3,15 @@ package network
 import (
 	"bytes"
 	"errors"
-	"github.com/gorilla/websocket"
-	"github.com/xtaci/smux"
 	"io"
 	"net"
 	"os"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/xtaci/smux"
 )
 
 func TestHybridRecordReadAhead(t *testing.T) {
@@ -65,7 +66,7 @@ func TestHybridRecordBurst(t *testing.T) {
 	c := &hybridRecordConn{Conn: raw}
 	record := bytes.Repeat([]byte{7}, tlsRecordPlaintextSize+22)
 	want := bytes.Clone(record)
-	c.startBurst()
+	c.startMessage(tlsRecordPlaintextSize * 2)
 	if n, e := c.Write(record); n != len(record) || e != nil || raw.dst.Len() != 0 {
 		t.Fatal(n, e)
 	}
@@ -95,7 +96,7 @@ func TestHybridRecordBurstErrors(t *testing.T) {
 		for _, want := range []error{io.ErrShortWrite, net.ErrClosed} {
 			raw := new(recordSink)
 			c := &hybridRecordConn{Conn: raw}
-			c.startBurst()
+			c.startMessage(tlsRecordPlaintextSize * 2)
 			if _, e := c.Write(record); e != nil {
 				t.Fatal(e)
 			}
@@ -204,5 +205,79 @@ func TestHybridOwnedWebSocket(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
+	}
+}
+
+func TestHybridRecordJoinedBurst(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		raw := new(recordSink)
+		c := &hybridRecordConn{Conn: raw}
+		var want bytes.Buffer
+		c.startMessage(65536 + 16)
+		for i := range 4 {
+			p := bytes.Repeat([]byte{byte(i + 1)}, tlsRecordPlaintextSize+22)
+			want.Write(p)
+			if n, e := c.Write(p); e != nil || n != len(p) || raw.dst.Len() != 0 {
+				t.Fatal("premature flush", i, n, e)
+			}
+			clear(p)
+		}
+		tail := []byte("last")
+		if fail {
+			raw.fail = net.ErrClosed
+		}
+		n, e := c.Write(tail)
+		if fail {
+			if n != 0 || e != net.ErrClosed || c.endBurst() != net.ErrClosed {
+				t.Fatal("lost write failure", n, e)
+			}
+			continue
+		}
+		want.Write(tail)
+		if n != len(tail) || e != nil || c.endBurst() != nil || !bytes.Equal(raw.dst.Bytes(), want.Bytes()) {
+			t.Fatal("corrupt burst", n, e)
+		}
+		if c.stageLimit != 0 || len(c.pending) != 0 || cap(c.pending) > 4*(tlsRecordPlaintextSize+512) {
+			t.Fatal("incorrect staging", cap(c.pending))
+		}
+	}
+}
+
+func TestHybridOwnedPairWebSocket(t *testing.T) {
+	server, client, _ := announcementPair(t, true, true)
+	for _, sender := range []*websocket.Conn{server, client} {
+		peer := client
+		if sender == client {
+			peer = server
+		}
+		ws := WSMuxAnnouncementStream(sender).(*webSocketStream)
+		progress := new(MuxWriteProgress)
+		socket := &muxVectorSocket{muxSocket: &muxSocket{Conn: ws, progress: progress}, writer: ws}
+		calls := 0
+		stop := progress.Watch(9, func() { calls++ })
+		open := announcementHeader(2, 0, 0, 9)
+		first := announcementHeader(2, smuxDataCommand, 65520, 9)
+		tail := announcementHeader(2, smuxDataCommand, 16, 9)
+		storage := make([]byte, smux.FrameHeadroom)
+		storage = append(storage, bytes.Repeat([]byte{42}, 65520)...)
+		storage = append(storage, tail...)
+		storage = append(storage, bytes.Repeat([]byte{19}, 16)...)
+		want := bytes.Join([][]byte{open, first, storage[smux.FrameHeadroom:]}, nil)
+		if _, e := socket.WriteOwnedPair(first, tail, storage[:len(storage)-1]); e != io.ErrShortBuffer || calls != 0 {
+			t.Fatal("invalid size", e, calls)
+		}
+		if _, e := ws.WriteBuffers([][]byte{open, nil}); e != nil {
+			t.Fatal(e)
+		}
+		if n, e := socket.WriteOwnedPair(first, tail, storage); e != nil || n != len(want)-len(open) || calls != 2 {
+			t.Fatal(n, e, calls)
+		}
+		clear(storage)
+		peer.SetReadDeadline(time.Now().Add(4 * time.Second))
+		kind, b, e := peer.ReadMessage()
+		if kind != websocket.BinaryMessage || e != nil || !bytes.Equal(want, b) {
+			t.Fatal(kind, len(b), e)
+		}
+		stop()
 	}
 }

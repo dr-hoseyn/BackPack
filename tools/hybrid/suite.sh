@@ -117,6 +117,10 @@ while [ "$rep" -le "$HY_REPS" ]; do
   if [ $((rep%2)) = 1 ]; then modes="hybrid-old hybrid"; else modes="hybrid hybrid-old"; fi
  fi
  run single 1 65536
+ run uploadSingle 1 65536
+ run downloadSingle 1 65536
+ run upload 16 65536
+ run download 16 65536
  run multi 32 16384
  run mixed 32 65536
  run paced 8 4096

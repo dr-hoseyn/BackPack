@@ -342,7 +342,7 @@ func (c *webSocketStream) writeOwned(header, storage []byte) (int, error) {
 	if n > tlsRecordPlaintextSize {
 		burst = recordLayer(c.conn.NetConn())
 		if burst != nil {
-			burst.startBurst()
+			burst.startMessage(n)
 		}
 	}
 	err := c.conn.WriteOwnedBinary(storage[start-websocket.BinaryFrameHeadroom:])

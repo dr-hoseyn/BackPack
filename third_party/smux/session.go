@@ -146,7 +146,10 @@ func (s *Session) stripe(id uint32) ioStripe {
 // FrameHeadroom is the private prefix reserved for an ownedFrameWriter.
 // The largest queued write is 64 KiB before the prefix is added.
 const FrameHeadroom = 32
-const bulkCapacity = (64 << 10) + FrameHeadroom
+
+// Spare room for a second PSH header after the first payload. Only
+// large private requests use this pool. Admission still charges one slot.
+const bulkCapacity = (64 << 10) + FrameHeadroom + headerSize
 
 var bulkPool = sync.Pool{New: func() any { b := make([]byte, bulkCapacity); return &b }}
 

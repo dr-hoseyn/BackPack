@@ -85,11 +85,21 @@ masks client data in place. When splitting a request, only bytes from
 an already completed piece can become the next prefix. The caller can
 reuse its slice after a timeout. No pool owns the caller's memory.
 
-On verified sockets, a multi-record WebSocket write can pair encrypted
-TLS records using net.Buffers. The first large record is copied into
-private storage. Any unpaired record is written before reporting success.
-Short or failed writes terminate the session. These optimizations do not
-alter the TLS policy, WebSocket wire format or stream flow control.
+If a private request crosses the PSH limit by at most 256 bytes, the
+sender may place both PSHs in one binary message. It requires space for
+the extra header in that allocation and never joins different stream IDs.
+It shifts only the suffix. A 65,536-byte request with the bulk profile
+carries 65,520 and 16 bytes in the two PSHs. Progress is reported after
+the full write. A pending SYN can still precede the pair.
+
+On verified sockets, a multi-record WebSocket write normally pairs
+encrypted TLS records using net.Buffers. For a message above 64 KiB the
+sender can stage four full records and submit them with the short final
+record. At most 4 × (16 KiB + 512 bytes) of private ciphertext is kept
+per writing endpoint. Short records drain preceding data. The end of
+the message flushes any remainder before returning success. Short or
+failed writes terminate the session. These optimizations do not alter
+the TLS policy, WebSocket wire format or stream flow control.
 
 With GOMAXPROCS above two at session creation, 32 groups of stream IDs
 share independent admission and terminal signals. Each has 64 slots for
@@ -136,6 +146,7 @@ and uses sudo only for a private network and mount namespace containing
 the two peers. Review the checkout before running privileged tests.
 
 ```sh
+HY_CARRIERS=3 HY_FRAME_SIZE=65535 GOMAXPROCS=8 HY_CASES='upload download uploadSingle downloadSingle' HY_SECONDS=4 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-transfer
 HY_CARRIER_SWEEP=1 GOMAXPROCS=8 HY_SECONDS=3 bash tools/hybrid/run.sh /tmp/hybrid-widths
 HY_CARRIERS=3 HY_FRAME_SIZE=65535 GOMAXPROCS=8 HY_CASES='single bulk sustained pacedSingle pacedBulk pacedNear' HY_SECONDS=5 HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-bulk8
 HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
@@ -167,6 +178,23 @@ records each carrier's measurements for multi-carrier runs. Native mode
 always uses independent connections. Use separate report directories for
 different widths or CPU configurations. Static striping isolates data
 transfer from admission. Live selection is exercised separately.
+
+For a three-carrier run with the benchmark windows, merge the keys in
+[hybrid-io8.toml](hybrid-io8.toml) into the matching sections on each
+side. The spelling `mux_recievebuffer` matches the existing TOML parser.
+The fixture uses 32 MiB for each session and 1 MiB per stream. Leaving
+the stream setting out can select a different window in the application.
+
+The upload and download cases send continuously on 16 streams. The
+uploadSingle and downloadSingle cases use one stream. Upload originates
+at the physical client and download at the physical server. After one
+setup echo, each sender can issue more writes while its receiver drains
+and verifies every 64 KiB block. The receiver checks the stream ID,
+sequence number, body and final marker. A full-size end marker and
+the setup echo do not count as payload. The measured interval includes
+the marker and drain. Latencies are durations of individual Write calls
+and include flow-control waits. These are not round-trip times. The
+report rejects incomplete payload counts and missing verification flags.
 
 The pacedNear case offers 900 echoes/s per worker with 16 workers and
 64 KiB messages (15.10 Gbps counting both directions). Always check

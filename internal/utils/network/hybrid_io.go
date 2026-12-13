@@ -15,12 +15,12 @@ type hybridRecordConn struct {
 	records *bufio.Reader
 	scatter *hybridScatter
 
-	outputMu sync.Mutex
-	burst    bool
-	pending  []byte
-	vec      [2][]byte
-	buffers  net.Buffers
-	writeErr error
+	outputMu   sync.Mutex
+	stageLimit int
+	pending    []byte
+	vec        [2][]byte
+	buffers    net.Buffers
+	writeErr   error
 }
 
 func (c *hybridRecordConn) UnderlyingConn() net.Conn { return c.Conn }
@@ -57,8 +57,10 @@ func (l HybridRecordListener) Accept() (net.Conn, error) {
 	return &hybridRecordConn{Conn: c}, nil
 }
 
-// Within one bulk WebSocket write, pair adjacent encrypted TLS records.
-// TLS reuses its output, so only the first record needs private storage.
+// Pair full encrypted records within one bulk WebSocket message. For
+// two joined frames spanning four full records plus a short tail, stage
+// those four records and send them with the tail in one vectored write.
+// TLS reuses its output, so pending data must be copied before returning.
 // A control write drains any pending data in order. Never wait for a timer
 // or a second message, and propagate even a deferred write failure to smux.
 func (c *hybridRecordConn) Write(b []byte) (int, error) {
@@ -66,6 +68,13 @@ func (c *hybridRecordConn) Write(b []byte) (int, error) {
 	defer c.outputMu.Unlock()
 	if c.writeErr != nil {
 		return 0, c.writeErr
+	}
+	if len(c.pending) < c.stageLimit && len(b) >= tlsRecordPlaintextSize && len(b) < tlsRecordPlaintextSize+512 {
+		if cap(c.pending) < c.stageLimit {
+			c.pending = make([]byte, 0, c.stageLimit+4*512)
+		}
+		c.pending = append(c.pending, b...)
+		return len(b), nil
 	}
 	if len(c.pending) > 0 {
 		prev := len(c.pending)
@@ -81,10 +90,6 @@ func (c *hybridRecordConn) Write(b []byte) (int, error) {
 		c.writeErr = err
 		return min(len(b), max(0, int(n)-prev)), err
 	}
-	if c.burst && len(b) >= tlsRecordPlaintextSize && len(b) < tlsRecordPlaintextSize+512 {
-		c.pending = append(c.pending[:0], b...)
-		return len(b), nil
-	}
 	return c.writeNow(b)
 }
 
@@ -97,16 +102,19 @@ func (c *hybridRecordConn) writeNow(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *hybridRecordConn) startBurst() {
+func (c *hybridRecordConn) startMessage(size int) {
 	c.outputMu.Lock()
-	c.burst = true
+	c.stageLimit = tlsRecordPlaintextSize
+	if size > 4*tlsRecordPlaintextSize {
+		c.stageLimit = 4 * tlsRecordPlaintextSize
+	}
 	c.outputMu.Unlock()
 }
 
 func (c *hybridRecordConn) endBurst() error {
 	c.outputMu.Lock()
 	defer c.outputMu.Unlock()
-	c.burst = false
+	c.stageLimit = 0
 	if len(c.pending) > 0 {
 		c.writeNow(c.pending)
 		c.pending = c.pending[:0]
