@@ -735,4 +735,4 @@ obfuscated به `CAP_NET_RAW` هم نیاز دارند). **هیچ‌وقت حا�
 
 ---
 
-*Last verified against Backpack v1.28.2 (2026-12-09)*
+*Last verified against Backpack v1.29.0 (2026-12-13)*

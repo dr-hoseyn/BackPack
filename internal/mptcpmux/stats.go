@@ -1,0 +1,69 @@
+package mptcpmux
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+// Path counters cover only the lifetime of a live kernel subflow. Its index
+// in the kernel list can change when another subflow exits.
+type Path struct {
+	Acked    uint64 `json:"acked_bytes"`
+	Received uint64 `json:"received_bytes"`
+	Retrans  uint32 `json:"retransmissions"`
+}
+
+type Socket struct {
+	Local         string `json:"local"`
+	Remote        string `json:"remote"`
+	Subflows      []Path `json:"subflows"`
+	Streams       int    `json:"streams"`
+	ReceiveUsed   int    `json:"receive_used"`
+	ReceiveLimit  int    `json:"receive_limit"`
+	Backpressured bool   `json:"receive_backpressured"`
+}
+
+type Stats struct {
+	NamespaceJoinErrors map[string]uint64 `json:"namespace_join_errors,omitempty"`
+	Active              int               `json:"active"`
+	Sockets             []Socket          `json:"sockets,omitempty"`
+	Rejected            uint64            `json:"negotiation_failures"`
+	TLSFailures         uint64            `json:"tls_failures"`
+	Errors              uint64            `json:"connection_errors"`
+	Reconnects          uint64            `json:"reconnects"`
+	Unknown             int               `json:"unverified"`
+	CPUSeconds          float64           `json:"cpu_seconds,omitempty"`
+}
+
+var (
+	live                                                    sync.Map
+	rejected, handshakeFailures, connectionErrors, controls atomic.Uint64
+)
+
+func ControlEstablished() { controls.Add(1) }
+func DialFailed()         { connectionErrors.Add(1) }
+
+func Snapshot() *Stats {
+	s := &Stats{NamespaceJoinErrors: joinErrors(), Rejected: rejected.Load(), TLSFailures: handshakeFailures.Load(), Errors: connectionErrors.Load(), CPUSeconds: cpuSeconds()}
+	if n := controls.Load(); n > 0 {
+		s.Reconnects = n - 1
+	}
+	live.Range(func(k, _ any) bool {
+		c := k.(*connection)
+		paths, err := Inspect(c.tcp)
+		if err != nil {
+			s.Unknown++
+			return true
+		}
+		socket := Socket{Local: c.LocalAddr().String(), Remote: c.RemoteAddr().String(), Subflows: paths}
+		if session := c.session.Load(); session != nil {
+			socket.Streams = session.NumStreams()
+			socket.ReceiveUsed, socket.ReceiveLimit = session.ReceiveBufferUsage()
+			socket.Backpressured = session.ReceiveBackpressured()
+		}
+		s.Sockets = append(s.Sockets, socket)
+		s.Active++
+		return true
+	})
+	return s
+}

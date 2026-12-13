@@ -142,6 +142,10 @@ func (sq *shaperQueue) pop() (req writeRequest, ok, wasFull bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
+	return sq.popLocked()
+}
+
+func (sq *shaperQueue) popLocked() (req writeRequest, ok, wasFull bool) {
 	prev := sq.beforeNext
 	if prev == nil {
 		return writeRequest{}, false, false

@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/backpack/backpack/internal/mptcpmux"
+	"github.com/xtaci/smux"
 )
 
 // This process is invoked twice by mptcp-live.sh in two isolated namespaces.
@@ -29,6 +32,10 @@ func TestMPTCPLiveNamespacePeer(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer l.Close()
+		strict := os.Getenv("BP_MPTCP_TLS") == "1"
+		if strict {
+			writeTestPair(t, state)
+		}
 		if err = os.WriteFile(filepath.Join(state, "ready"), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -40,6 +47,27 @@ func TestMPTCPLiveNamespacePeer(t *testing.T) {
 		c.SetDeadline(time.Now().Add(40 * time.Second))
 		if ok, err := c.(*net.TCPConn).MultipathTCP(); err != nil || !ok {
 			t.Fatalf("MPTCP negotiation required: %v %v", ok, err)
+		}
+		if strict {
+			e, err := mptcpmux.Server(filepath.Join(state, "t.crt"), filepath.Join(state, "t.key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := e.Wrap(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer wire.Close()
+			session, err := smux.Server(wire, SmuxConfig(2, MuxSettings{32768, 4 << 20, 65536}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			c, err = session.AcceptStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
 		}
 		if _, err = io.Copy(c, c); err != nil {
 			t.Fatal(err)
@@ -55,6 +83,40 @@ func TestMPTCPLiveNamespacePeer(t *testing.T) {
 	defer c.Close()
 	if ok, err := c.(*net.TCPConn).MultipathTCP(); err != nil || !ok {
 		t.Fatalf("MPTCP negotiation required: %v %v", ok, err)
+	}
+	if os.Getenv("BP_MPTCP_TLS") == "1" {
+		tcp := c.(*net.TCPConn)
+		e, err := mptcpmux.Client("", "nothing.invalid", filepath.Join(state, "t.crt"), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := e.Wrap(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wire.Close()
+		session, err := smux.Client(wire, SmuxConfig(2, MuxSettings{32768, 4 << 20, 65536}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		c, err = session.OpenStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		for end := time.Now().Add(8 * time.Second); ; {
+			paths, err := mptcpmux.Inspect(tcp)
+			if err == nil && len(paths) >= 2 {
+				t.Logf("before failure: %+v", paths)
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("missing second subflow: %+v %v", paths, err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		defer func() { paths, err := mptcpmux.Inspect(tcp); t.Logf("after outage: %+v %v", paths, err) }()
 	}
 	if err = os.WriteFile(filepath.Join(state, "negotiated"), nil, 0600); err != nil {
 		t.Fatal(err)

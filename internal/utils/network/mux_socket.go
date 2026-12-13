@@ -16,6 +16,11 @@ func NewWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWri
 	return newWatchedMuxSession(conn, cfg, start, nil, nil, nil)
 }
 
+// NewWatchedStreamSession tracks stream progress and releases admission after wire close.
+func NewWatchedStreamSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), onClose func(), progress *MuxWriteProgress) (*smux.Session, error) {
+	return newWatchedMuxSession(conn, cfg, start, nil, onClose, progress)
+}
+
 // NewWatchedWSMuxSession optionally tunes the TCP queue of the WSSMux data
 // carrier underneath the wire connection's TLS and WebSocket framing.
 // Once the session starts, onClose runs after smux closes the wire.

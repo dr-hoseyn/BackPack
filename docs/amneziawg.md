@@ -132,4 +132,4 @@ tests establish implementation behavior, not resistance to every censor.
 
 ---
 
-*Last verified against Backpack v1.28.2 (2026-12-09)*
+*Last verified against Backpack v1.29.0 (2026-12-13)*

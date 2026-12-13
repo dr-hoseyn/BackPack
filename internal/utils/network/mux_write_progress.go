@@ -22,10 +22,22 @@ func (m *MuxWriteProgress) Watch(id uint32, progress func()) func() {
 }
 
 func (m *MuxWriteProgress) wrote(header []byte, n int) {
-	if m == nil || n <= smuxHeaderSize || len(header) < smuxHeaderSize || header[1] != smuxDataCommand {
-		return
-	}
-	if progress, ok := m.streams.Load(binary.LittleEndian.Uint32(header[4:8])); ok {
-		progress.(func())()
+	// Vector writes supply only the first header. Contiguous TLS batches
+	// can contain data for multiple streams interleaved with control frames.
+	for m != nil && n > smuxHeaderSize && len(header) >= smuxHeaderSize {
+		size := smuxHeaderSize + int(binary.LittleEndian.Uint16(header[2:4]))
+		if size > n {
+			return
+		}
+		if header[1] == smuxDataCommand && size > smuxHeaderSize {
+			if progress, ok := m.streams.Load(binary.LittleEndian.Uint32(header[4:8])); ok {
+				progress.(func())()
+			}
+		}
+		if size >= len(header) {
+			return
+		}
+		header = header[size:]
+		n -= size
 	}
 }

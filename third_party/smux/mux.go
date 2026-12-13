@@ -65,6 +65,10 @@ type Config struct {
 	// waiting for the carrier to send the corresponding window update.
 	AsyncWindowUpdates bool
 
+	// BatchWrites combines already queued frames for a byte-stream carrier.
+	// Leave disabled for carriers with their own frame-aware vector writer.
+	BatchWrites bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

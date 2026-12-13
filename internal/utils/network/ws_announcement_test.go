@@ -18,6 +18,11 @@ import (
 
 func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
 	tb.Helper()
+	return announcementPairOn(tb, secure, framed, nil, "")
+}
+
+func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listener, addr string) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
+	tb.Helper()
 	accepted := make(chan *websocket.Conn, 1)
 	up := websocket.Upgrader{WriteBufferSize: wsWriteBufferSize, WriteBufferPool: wsWriteBuffers}
 	if framed {
@@ -31,6 +36,10 @@ func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *web
 		}
 		accepted <- conn
 	}))
+	if listener != nil {
+		srv.Listener.Close()
+		srv.Listener = listener
+	}
 	raw := &wsTLSRecordListener{Listener: srv.Listener, accepted: make(chan *wsTLSRecordConn, 1)}
 	srv.Listener = raw
 	if secure {
@@ -46,7 +55,12 @@ func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *web
 	if secure {
 		dial.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	}
-	client, _, err := dial.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	if listener != nil {
+		dial.TLSClientConfig.ServerName = "127.0.0.1"
+		url = "wss://" + addr
+	}
+	client, _, err := dial.Dial(url, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}
