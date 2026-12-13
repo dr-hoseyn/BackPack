@@ -20,6 +20,18 @@ import (
 	"github.com/xtaci/smux"
 )
 
+func TestWSSMuxBackendTuningScope(t *testing.T) {
+	ws := &WsMuxTransport{config: &WsMuxConfig{Mode: config.WSSMUX}, smuxConfig: smux.DefaultConfig()}
+	if !ws.backend().wssMux {
+		t.Fatal("secure WebSocket backend missing loopback tuning")
+	}
+	ws.config.Mode = config.WSMUX
+	tcp := &TcpMuxTransport{config: &TcpMuxConfig{}}
+	if ws.backend().wssMux || tcp.backend().wssMux {
+		t.Fatal("non-WSSMux backend enabled WSSMux loopback tuning")
+	}
+}
+
 // echoService is the local service a user asked for: it echoes what it reads.
 func echoService(t *testing.T) string {
 	t.Helper()

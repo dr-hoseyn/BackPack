@@ -869,6 +869,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		retryAfterOwnerLoss: retryAfterOwnerLoss,
 	}
 	if s.config.Mode == config.WSSMUX {
+		loop.wssMux = true
 		loop.udpWriteTimeout = udpIdleTimeout
 	}
 	return loop

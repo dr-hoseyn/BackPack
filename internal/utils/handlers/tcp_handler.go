@@ -33,7 +33,9 @@ type RelayReadFrames struct {
 	HalfClose time.Duration
 	// MuxProgress reports frames sent inside a still-in-progress smux Write.
 	MuxProgress *network.MuxWriteProgress
-	// MuxCarrierDone signals that the WSSMux physical session has closed.
+	// WSMuxBackend enables loopback receive-window refresh on the WSSMux client.
+	WSMuxBackend bool
+	// MuxCarrierDone signals that the physical mux session has closed.
 	MuxCarrierDone <-chan struct{}
 	// MuxOwnerDone ends any final local delivery when the tunnel owner stops.
 	MuxOwnerDone <-chan struct{}
@@ -56,7 +58,7 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 			muxTCP = fromLocal
 		} else if toTCP {
 			toLocal.mux, _ = relayConn(from).(*smux.Stream)
-			toLocal.backend = sizes.To > 0 && sizes.Budget != nil && toLocal.mux != nil
+			toLocal.backend = sizes.WSMuxBackend && toLocal.mux != nil
 			muxTCP = toLocal
 		}
 		if muxTCP != nil && muxTCP.mux != nil {

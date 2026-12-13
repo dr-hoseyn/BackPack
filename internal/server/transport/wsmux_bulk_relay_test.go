@@ -10,10 +10,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/mptcpmux"
 	"github.com/backpack/backpack/internal/utils/handlers"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/xtaci/smux"
 )
+
+func TestWSSMuxRelayTrackingScope(t *testing.T) {
+	ctx := context.Background()
+	cfg := smux.DefaultConfig()
+	ws := &WsMuxTransport{config: &WsMuxConfig{Mode: config.WSSMUX}, smuxConfig: cfg}
+	gen := &wsMuxGen{ctx: ctx}
+	if !ws.session(gen, ctx).wssMux {
+		t.Fatal("secure WebSocket session missing WSSMux tracking")
+	}
+	ws.config.Mode = config.WSMUX
+	if ws.session(gen, ctx).wssMux {
+		t.Fatal("plain WebSocket session enabled WSSMux tracking")
+	}
+	// A strict TCP mux session also has a frame size and carrier lifetime.
+	tcp := &TcpMuxTransport{config: &TcpMuxConfig{Secure: struct{ mptcpmux.Transport }{}}, muxV2: cfg}
+	if loop := tcp.session(&tcpMuxGen{ctx: ctx}, ctx); loop.relayFrame == 0 || loop.wssMux {
+		t.Fatal("strict TCP mux must retain framing without WSSMux tracking")
+	}
+}
 
 // Exercise both relay directions, including smux v2 credit starvation.
 // A blocked write to the local user and one to smux are independent.
