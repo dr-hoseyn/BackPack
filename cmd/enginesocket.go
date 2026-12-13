@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/enginectl"
@@ -39,7 +38,7 @@ type engineControl struct {
 	// because each one has its own context to cancel.
 	restart func()
 
-	generation atomic.Int64
+	generation int // guarded by mu together with identity and readiness
 }
 
 // Status answers from the counters the engine already keeps.
@@ -55,7 +54,7 @@ func (e *engineControl) Status() enginectl.Status {
 		connected = *c
 	}
 	e.mu.Lock()
-	role, transport := e.role, e.transport
+	role, transport, generation := e.role, e.transport, e.generation
 	var helperReady *bool
 	if e.helperReady != nil {
 		ready := *e.helperReady
@@ -70,7 +69,7 @@ func (e *engineControl) Status() enginectl.Status {
 		Peer:        metrics.SnapshotPeer(),
 		BytesIn:     in,
 		BytesOut:    out,
-		Generation:  int(e.generation.Load()),
+		Generation:  generation,
 		HelperReady: helperReady,
 	}
 }
@@ -105,15 +104,29 @@ func (e *engineControl) setGeneration(stop func(), cfg *config.Config) {
 		ready := false
 		e.helperReady = &ready
 	}
+	e.generation++
 	e.mu.Unlock()
-	e.generation.Add(1)
+}
+
+// retireGeneration revokes the restart target before shutdown and port
+// draining. A request during this interval cannot restart the next transport.
+func (e *engineControl) retireGeneration() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.restart = nil
+	if e.helperReady != nil {
+		*e.helperReady = false
+	}
 }
 
 func (e *engineControl) helperContext(ctx context.Context) context.Context {
+	e.mu.Lock()
+	generation := e.generation
+	e.mu.Unlock()
 	return naive.WithReadiness(ctx, func(ready bool) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if e.helperReady != nil {
+		if e.generation == generation && e.restart != nil && e.helperReady != nil {
 			*e.helperReady = ready
 		}
 	})

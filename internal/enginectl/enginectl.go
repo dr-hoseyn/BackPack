@@ -59,6 +59,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -165,21 +166,24 @@ func Serve(ctx context.Context, name string, h Handler) error {
 		return fmt.Errorf("enginectl: %w", err)
 	}
 
-	stop := make(chan struct{})
+	ctx, cancel := context.WithCancel(ctx)
+	var clients sync.WaitGroup
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		select {
-		case <-ctx.Done():
-		case <-stop:
-		}
+		<-ctx.Done()
 		ln.Close()
 		_ = os.Remove(path)
 	}()
 	// The next engine may reuse this path as soon as Serve returns. Finish the
 	// old listener's removal first, and do not leave a closer waiting forever
 	// if Accept itself fails before the parent context ends.
-	defer func() { close(stop); <-stopped }()
+	defer func() {
+		cancel()
+		<-stopped
+		// Accept is finished. No new clients can enroll while we drain.
+		clients.Wait()
+	}()
 
 	for {
 		conn, err := ln.Accept()
@@ -189,7 +193,7 @@ func Serve(ctx context.Context, name string, h Handler) error {
 			}
 			return err
 		}
-		go serveConn(conn, h)
+		clients.Go(func() { serveConn(ctx, conn, h) })
 	}
 }
 
@@ -198,7 +202,9 @@ func Serve(ctx context.Context, name string, h Handler) error {
 // The deadline is per request rather than per connection: a caller that holds
 // the socket open between questions is doing the right thing, and one that
 // opens it and says nothing must not hold a goroutine for ever.
-func serveConn(conn net.Conn, h Handler) {
+func serveConn(ctx context.Context, conn net.Conn, h Handler) {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	defer conn.Close()
 	dec := json.NewDecoder(bufio.NewReader(conn))
 	enc := json.NewEncoder(conn)
@@ -206,7 +212,8 @@ func serveConn(conn net.Conn, h Handler) {
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		var req Request
-		if err := dec.Decode(&req); err != nil {
+		// Decode may return a buffered request even after the socket closes.
+		if err := dec.Decode(&req); err != nil || ctx.Err() != nil {
 			return
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
