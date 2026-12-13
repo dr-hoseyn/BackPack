@@ -242,4 +242,4 @@ TLS و بافرهای سوکت بستگی دارد.
 
 </div>
 
-Last verified against Backpack v1.29.0 (2026-12-13)
+Last verified against Backpack v1.29.1 (2026-12-13)

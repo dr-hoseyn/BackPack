@@ -19,4 +19,4 @@ permission. There is no panel-password command or browser credential to disclose
 
 </div>
 
-Last verified against Backpack v1.29.0 (2026-12-13)
+Last verified against Backpack v1.29.1 (2026-12-13)

@@ -353,4 +353,4 @@ If you set it, nothing changes: it was never doing anything.
 
 ---
 
-*Last verified against Backpack v1.29.0 (2026-12-13)*
+*Last verified against Backpack v1.29.1 (2026-12-13)*

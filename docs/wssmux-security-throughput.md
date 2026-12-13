@@ -100,10 +100,11 @@ starting it to use the system TCP queue setting for that peer.
 
 The tuner observes the socket during writes. It applies a 256 KiB
 `TCP_NOTSENT_LOWAT` threshold when the receiver window persistently limits
-a slow transfer and the unsent queue is already large. Wide or fast
-carriers keep the original setting. The tuner also restores the original
-threshold as receiver pressure clears, loss recovery begins, or its
-measurements become stale. Other platforms use their system TCP settings.
+a slow transfer and the unsent queue is already large. Even with a wide
+receive window, a slow link can build up unsent data. When at least 64 KiB
+is waiting and the estimated queue delay reaches 100 ms, the tuner can use
+a 64 KiB threshold. It restores the original setting when neither limit
+applies. Other platforms use their system TCP settings.
 
 The queue threshold gives smux more opportunities to interleave ready
 short streams with bulk traffic. An in-progress frame or TCP
@@ -360,10 +361,13 @@ direction, since the local kernel can only report its own send queue.
 Each direction can reach the bulk threshold across multiple small frames
 within 100 ms.
 With otherwise equal scores, it prefers lower send pressure, then less
-recent bulk activity and fewer active bulk streams. A relay counts as one
-bulk stream after carrying 256 KiB within a one-second sample in either
-direction. The count expires one second after the last qualifying sample
-or when the relay ends.
+recent bulk activity and fewer active bulk streams. If framed WSSMux carriers
+still tie with at least one active bulk stream each, the one with fewer
+occupied stream slots wins. A relay counts as one bulk stream after carrying
+256 KiB within a one-second sample in either direction. Smaller bursts can
+renew that classification. It normally expires after one second without a
+qualifying sample, but a blocked write can keep it active until the write
+finishes or the relay ends.
 A carrier with available slots can still serve
 users when its peers are full or unavailable. Each established stream stays
 on its original data carrier, and the control connection has its own TCP
@@ -389,7 +393,7 @@ counts, p50/p95/p99 for fresh echoes, and one-direction application echo
 goodput. The live fixture uses dedicated ports and does not reconfigure the
 network or the running service.
 
-Last verified against Backpack v1.29.0 (2026-12-13)
+Last verified against Backpack v1.29.1 (2026-12-13)
 
 <div dir="rtl">
 

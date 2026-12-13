@@ -36,4 +36,4 @@ with the test and cannot be promoted as a production sshd login.
 
 </div>
 
-*Last verified against Backpack v1.29.0 (2026-12-13)*
+*Last verified against Backpack v1.29.1 (2026-12-13)*
