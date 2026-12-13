@@ -71,6 +71,7 @@ type muxQueueWaiter struct {
 	rtt            func(time.Time) time.Duration
 	bulk           func() bool
 	bulkStreams    atomic.Int32
+	lastResume     atomic.Int64
 	draining       func() bool
 }
 
@@ -502,9 +503,11 @@ func (q *muxLocalQueue) rankReadyCarriers(ctx context.Context) {
 func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrierChoice {
 	const recentBulkPenalty = 3
 	var best muxCarrierChoice
+	var resumed *muxQueueWaiter
 	var bestScore, bestRecent int
 	var bestBulkStreams int32
-	for _, waiter := range candidates {
+	for i := 0; i < len(candidates); i++ {
+		waiter := candidates[i]
 		if waiter.unavailable() || (preferred != nil && waiter.interactive.Load() != *preferred) {
 			continue
 		}
@@ -528,17 +531,40 @@ func chooseReadyCarrier(candidates []*muxQueueWaiter, preferred *bool) muxCarrie
 		}
 		bulkStreams := waiter.bulkStreams.Load()
 		if !receiveBlocked && pressure == 0 && recent == 0 && bulkStreams == 0 {
+			// A resumed exchange can be too small to register as bulk.
+			// Spread new users onto quiet siblings when available. Keep
+			// the first healthy choice ahead of every pressured fallback.
+			if last := waiter.lastResume.Load(); last != 0 && time.Since(wssMuxActivityStart)-time.Duration(last) < wssMuxResumeWindow {
+				if resumed == nil {
+					resumed = waiter
+					// Bound extra pressure probes during synchronized wakeups.
+					candidates = candidates[:min(i+5, len(candidates))]
+				}
+				continue
+			}
 			return muxCarrierChoice{waiter: waiter}
 		}
 		score := pressure
 		if recent != 0 || bulkStreams > 0 {
 			score += recentBulkPenalty
 		}
-		if best.waiter == nil || (best.receiveBlocked && !receiveBlocked) || score < bestScore || (score == bestScore && (pressure < best.pressure ||
-			(pressure == best.pressure && (recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams))))) {
+		betterBulk := recent < bestRecent || (recent == bestRecent && bulkStreams < bestBulkStreams)
+		if best.waiter != nil && score == bestScore && pressure == best.pressure &&
+			recent == bestRecent && bulkStreams == bestBulkStreams && bulkStreams > 0 &&
+			waiter.bulk != nil && best.waiter.bulk != nil {
+			// The outbound TCP queue cannot see replies stuck behind a
+			// download. Only break ties between equally busy WSSMux
+			// carriers. Both workers hold one reserved opener slot.
+			betterBulk = len(waiter.slots) < len(best.waiter.slots)
+		}
+		if best.waiter == nil || (best.receiveBlocked && !receiveBlocked) || score < bestScore ||
+			(score == bestScore && (pressure < best.pressure || (pressure == best.pressure && betterBulk))) {
 			best = muxCarrierChoice{waiter: waiter, pressure: pressure, receiveBlocked: receiveBlocked}
 			bestScore, bestRecent, bestBulkStreams = score, recent, bulkStreams
 		}
+	}
+	if resumed != nil {
+		return muxCarrierChoice{waiter: resumed}
 	}
 	return best
 }

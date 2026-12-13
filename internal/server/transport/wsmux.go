@@ -421,6 +421,11 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 
 			response := serverProof(r, s.config.Token, s.config.SimpleAuth)
 			if r.URL.Path == network.WSProbePath {
+				if s.config.Mode == config.WSSMUX {
+					var detach func()
+					w, detach = network.WSMuxResponseUntil(w, g.ctx)
+					defer detach()
+				}
 				serveWSProbe(w, r, &upgrader, response)
 				return
 			}
@@ -518,11 +523,16 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				}()
 			}
 			upgradeResponse := network.WSMuxResponse(w)
-			if s.config.Mode == config.WSSMUX && owner != nil {
-				// Closing the old control owner must also interrupt its
-				// in-progress upgrade before the session reaches the pool.
+			if s.config.Mode == config.WSSMUX {
+				// HTTP stops tracking the socket at hijack. A control claim
+				// belongs to the generation until installed. Data upgrades
+				// also end when the current control owner is replaced.
+				upgradeOwner := owner
+				if upgradeOwner == nil {
+					upgradeOwner = g.ctx
+				}
 				var detach func()
-				upgradeResponse, detach = network.WSMuxResponseUntil(w, owner)
+				upgradeResponse, detach = network.WSMuxResponseUntil(w, upgradeOwner)
 				defer detach()
 			}
 			conn, err := upgrader.Upgrade(upgradeResponse, r, response)
@@ -869,6 +879,7 @@ func (s *WsMuxTransport) session(g *wsMuxGen, owner context.Context) muxSession 
 		retryAfterOwnerLoss: retryAfterOwnerLoss,
 	}
 	if s.config.Mode == config.WSSMUX {
+		loop.wssMux = true
 		loop.udpWriteTimeout = udpIdleTimeout
 	}
 	return loop

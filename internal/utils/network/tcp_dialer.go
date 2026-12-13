@@ -17,7 +17,18 @@ import (
 // way to take either, which is what keeps that traffic off them by construction
 // rather than by remembering. Tunnel connections use TcpDialerVia.
 func TcpDialer(ctx context.Context, remoteAddress string, timeout time.Duration, keepAlive time.Duration, nodelay bool, retry int, SO_RCVBUF int, SO_SNDBUF, mss int) (*net.TCPConn, error) {
-	conn, err := TcpDialerVia(ctx, nil, remoteAddress, timeout, keepAlive, nodelay, retry, SO_RCVBUF, SO_SNDBUF, mss)
+	return dialDirectTCP(ctx, remoteAddress, timeout, keepAlive, nodelay, retry, SO_RCVBUF, SO_SNDBUF, mss, false)
+}
+
+// DialWSMuxLoopbackBackend opens a WSSMux backend connection. On kernels that
+// support it, loopback connects search both parities of the host's configured
+// ephemeral port range together.
+func DialWSMuxLoopbackBackend(ctx context.Context, address string, timeout, keepAlive time.Duration, buffer, mss int) (*net.TCPConn, error) {
+	return dialDirectTCP(ctx, address, timeout, keepAlive, true, 1, buffer, buffer, mss, true)
+}
+
+func dialDirectTCP(ctx context.Context, remoteAddress string, timeout, keepAlive time.Duration, nodelay bool, retry, rcvBuf, sndBuf, mss int, fullLoopbackRange bool) (*net.TCPConn, error) {
+	conn, err := tcpDialerVia(ctx, nil, remoteAddress, timeout, keepAlive, nodelay, retry, rcvBuf, sndBuf, mss, fullLoopbackRange)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +53,10 @@ func TcpDialer(ctx context.Context, remoteAddress string, timeout time.Duration,
 // HTTP proxies may return a connection preserving prefetched tunnel bytes;
 // direct, SOCKS and header-only CONNECT dials retain their raw TCP connection.
 func TcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, timeout time.Duration, keepAlive time.Duration, nodelay bool, retry int, SO_RCVBUF int, SO_SNDBUF, mss int) (net.Conn, error) {
+	return tcpDialerVia(ctx, out, remoteAddress, timeout, keepAlive, nodelay, retry, SO_RCVBUF, SO_SNDBUF, mss, false)
+}
+
+func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, timeout, keepAlive time.Duration, nodelay bool, retry, SO_RCVBUF, SO_SNDBUF, mss int, fullLoopbackRange bool) (net.Conn, error) {
 	var tcpConn *net.TCPConn
 	var err error
 
@@ -63,7 +78,7 @@ func TcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 		if timeout > 0 {
 			attemptCtx, cancelAttempt = context.WithTimeout(ctx, timeout)
 		}
-		tcpConn, err = attemptTcpDialer(attemptCtx, dialAddress, out, timeout, keepAlive, nodelay, SO_RCVBUF, SO_SNDBUF, mss)
+		tcpConn, err = attemptTcpDialer(attemptCtx, dialAddress, out, timeout, keepAlive, nodelay, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange)
 		var result net.Conn = tcpConn
 		if err == nil && proxy != nil {
 			proxyConn := tcpConn
@@ -122,7 +137,6 @@ func dialContextError(ctx context.Context, err error) error {
 	return err
 }
 
-// func attemptTcpDialer(ctx context.Context, address string, timeout time.Duration, keepAlive time.Duration, nodelay bool, SO_RCVBUF int, SO_SNDBUF int) (*net.TCPConn, error) {
 func attemptTcpDialer(
 	ctx context.Context,
 	remoteAddress string,
@@ -133,6 +147,7 @@ func attemptTcpDialer(
 	SO_RCVBUF int,
 	SO_SNDBUF int,
 	mss int,
+	fullLoopbackRange bool,
 ) (*net.TCPConn, error) {
 
 	// The address is deliberately not resolved here.
@@ -174,8 +189,7 @@ func attemptTcpDialer(
 				return err
 			}
 
-			return configureTCPSocket(s, SO_RCVBUF, SO_SNDBUF, mss)
-
+			return configureTCPDialSocket(s, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange, address)
 		},
 		Timeout:         timeout, // Set the connection timeout
 		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Interval: keepAlive, Count: 9, Idle: 0},

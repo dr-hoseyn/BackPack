@@ -173,7 +173,8 @@ type muxSession struct {
 	// takes; they are read from the config once rather than per stream.
 	proxyProtocol bool
 	sniffer       bool
-	relayFrame    int           // WSSMux send frame size; zero for other carriers
+	wssMux        bool          // track resumed exchanges and blocked local writers for WSSMux
+	relayFrame    int           // optional mux send frame size
 	halfClose     time.Duration // opt-in half-closed relay stall timeout; 0 = off
 	muxProgress   *network.MuxWriteProgress
 	tracePort     int // optional loopback WSSMux admission trace
@@ -506,13 +507,18 @@ func (m muxSession) run(session *smux.Session) {
 					// the peer's stream receive window remains full.
 					relay = network.WithDatagramWriteTimeout(relay, m.udpWriteTimeout)
 				}
+				local := incomingConn.conn
 				var tracked *wssMuxBulkStream
 				if bulkStreams != nil {
 					tracked = &wssMuxBulkStream{Conn: relay, active: bulkStreams}
+					if m.wssMux {
+						tracked.lastResume = &waiter.lastResume
+						local = tracked.localEndpoint(local)
+					}
 					relay = tracked
 				}
 				handlers.TCPConnectionHandler(m.ctx, false,
-					incomingConn.conn, metrics.CountedConn(relay), m.log, m.usage,
+					local, metrics.CountedConn(relay), m.log, m.usage,
 					localForwardPort(incomingConn.conn), m.sniffer, handlers.RelayReadFrames{
 						From: m.relayFrame, Budget: relayBudget, HalfClose: m.halfClose,
 						MuxProgress: m.muxProgress, MuxCarrierDone: carrierDone,

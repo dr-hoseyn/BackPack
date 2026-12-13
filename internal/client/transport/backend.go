@@ -36,7 +36,8 @@ type backendOpts struct {
 	mss    int
 	// sniffer records per-port usage for the panel.
 	sniffer      bool
-	relayFrame   int           // optional WSSMux destination frame size
+	wssMux       bool          // enable WSSMux loopback tuning only on this transport
+	relayFrame   int           // optional mux destination frame size
 	halfClose    time.Duration // opt-in half-closed relay stall timeout; 0 = off
 	muxProgress  *network.MuxWriteProgress
 	carrierDone  <-chan struct{}
@@ -103,14 +104,21 @@ func (l *lifecycle) dialBackend(addr string, o backendOpts) net.Conn {
 			}
 		}
 		rcv, snd := o.rcvBuf, o.sndBuf
-		if isLoopback(candidate) {
+		loopback := isLoopback(candidate)
+		if loopback {
 			rcv, snd = loopbackBuffer, loopbackBuffer
 		}
 		var started time.Time
 		if group != nil {
 			started = time.Now()
 		}
-		conn, err := network.TcpDialer(dialCtx, candidate, timeout, o.keepAlive, true, 1, rcv, snd, o.mss)
+		var conn *net.TCPConn
+		var err error
+		if o.wssMux && loopback {
+			conn, err = network.DialWSMuxLoopbackBackend(dialCtx, candidate, timeout, o.keepAlive, loopbackBuffer, o.mss)
+		} else {
+			conn, err = network.TcpDialer(dialCtx, candidate, timeout, o.keepAlive, true, 1, rcv, snd, o.mss)
+		}
 		if group != nil {
 			group.recordDial(ctx, candidate, started, err)
 		}
@@ -142,7 +150,8 @@ func (l *lifecycle) relay(user net.Conn, addr string, port int, o backendOpts) {
 	}
 	handlers.TCPConnectionHandler(o.context(l.state.Ctx()), false, metrics.CountedConn(user), backend, l.logger, l.state.Usage(), port, o.sniffer,
 		handlers.RelayReadFrames{
-			To: o.relayFrame, Budget: o.relayBudget, HalfClose: o.halfClose,
+			WSMuxBackend: o.wssMux,
+			To:           o.relayFrame, Budget: o.relayBudget, HalfClose: o.halfClose,
 			MuxProgress: o.muxProgress, MuxCarrierDone: o.carrierDone,
 			MuxOwnerDone: o.muxOwnerDone,
 		})

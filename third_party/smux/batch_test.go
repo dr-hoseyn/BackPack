@@ -78,3 +78,35 @@ func TestBatchRespectsRoundRobinAndRecordBoundary(t *testing.T) {
 		t.Fatal("last frame missing")
 	}
 }
+
+func TestBatchAndSingleDequeueReportFullTransition(t *testing.T) {
+	q := NewShaperQueue()
+	var batch [maxBatchFrames]writeRequest
+	fill := func() {
+		for q.Len() < maxShaperSize {
+			empty := q.IsEmpty()
+			if wake := q.Push(writeRequest{frame: newFrame(2, cmdNOP, 1)}); wake != empty {
+				t.Fatalf("wake=%v on push to empty=%v queue", wake, empty)
+			}
+		}
+	}
+	fill()
+	if n, full := q.takeBatch(batch[:]); n != len(batch) || !full || q.Len() != maxShaperSize-n {
+		t.Fatalf("first batch n=%d full=%v remaining=%d", n, full, q.Len())
+	}
+	if _, ok, full := q.pop(); !ok || full {
+		t.Fatalf("after batch ok=%v full=%v", ok, full)
+	}
+	fill()
+	if _, ok, full := q.pop(); !ok || !full {
+		t.Fatalf("after refill ok=%v full=%v", ok, full)
+	}
+	for !q.IsEmpty() {
+		if n, full := q.takeBatch(batch[:]); n == 0 || full {
+			t.Fatalf("draining batch n=%d full=%v", n, full)
+		}
+	}
+	if !q.Push(writeRequest{frame: newFrame(2, cmdNOP, 1)}) {
+		t.Fatal("missing wakeup after drain")
+	}
+}

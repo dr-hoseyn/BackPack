@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"runtime/metrics"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -57,21 +59,19 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 		t.Fatal(err)
 	}
 	connections := resourceIdleConnections(t, tun, count)
+	self, err := process.NewProcess(int32(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	resourceField, resourceLabel := "fd", "WSSMux descriptors"
-	var windowsProcess *process.Process
 	if runtime.GOOS == "windows" {
-		self, err := process.NewProcess(int32(os.Getpid()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		windowsProcess = self
 		resourceField, resourceLabel = "handles", "WSSMux process handles"
 	}
 	takeScaleSample := func() sample {
-		if windowsProcess == nil {
-			return takeSample()
+		if runtime.GOOS != "windows" {
+			return sample{goroutines: runtime.NumGoroutine(), openFiles: wssMuxScaleFDCount()}
 		}
-		handles, err := windowsProcess.NumFDs()
+		handles, err := self.NumFDs()
 		if err != nil {
 			t.Fatalf("count Windows process handles: %v", err)
 		}
@@ -79,17 +79,40 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 	}
 	var latencies wssMuxSoakLatencies
 	runtime.GC()
-	var initial runtime.MemStats
-	runtime.ReadMemStats(&initial)
+	stats := []metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/gc/heap/allocs:bytes"},
+		{Name: "/gc/heap/allocs:objects"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+		{Name: "/cpu/classes/gc/total:cpu-seconds"},
+	}
+	metrics.Read(stats)
+	initialBytes, initialAllocs := stats[1].Value.Uint64(), stats[2].Value.Uint64()
+	initialGC, initialGCCPU := stats[3].Value.Uint64(), stats[4].Value.Float64()
 	ready := takeScaleSample()
-	t.Logf("SCALE_READY users=%d goroutines=%d %s=%d heap_bytes=%d", count, ready.goroutines, resourceField, ready.openFiles, initial.HeapAlloc)
+	t.Logf("SCALE_READY users=%d goroutines=%d %s=%d heap_bytes=%d", count, ready.goroutines, resourceField, ready.openFiles, stats[0].Value.Uint64())
 	t.Logf("SCALE_PROFILE churn_workers=%d churn_tick_ms=%d", churnWorkers, churnTickMS)
+	var ioBefore *process.IOCountersStat
+	if runtime.GOOS == "linux" {
+		if portRange, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
+			t.Logf("SCALE_TCP ephemeral_ports=%s", strings.Join(strings.Fields(string(portRange)), "-"))
+		}
+		ioBefore, err = self.IOCounters()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cpuBefore, err := self.Times()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var workers sync.WaitGroup
 	var completed atomic.Int64
 	errors := make(chan error, churnWorkers)
 	payload := randomPayload(t, 4096)
+	started := time.Now()
 	for range churnWorkers {
 		workers.Go(func() {
 			tick := time.NewTicker(time.Duration(churnTickMS) * time.Millisecond)
@@ -113,7 +136,6 @@ func TestWSSMuxScaleSoak(t *testing.T) {
 	stop := sync.OnceFunc(func() { cancel(); workers.Wait() })
 	defer stop()
 	total := time.Duration(seconds) * time.Second
-	started := time.Now()
 	logChurnInterval := func(final bool) {
 		window := latencies.take()
 		if !final || window.count != 0 {
@@ -133,10 +155,13 @@ sampling:
 		case <-deadline.C:
 			break sampling
 		case <-tick.C:
+			sampleStarted := time.Now()
 			s := takeScaleSample()
-			var mem runtime.MemStats
-			runtime.ReadMemStats(&mem)
-			t.Logf("SCALE_SAMPLE elapsed_s=%.0f completed=%d goroutines=%d %s=%d heap_bytes=%d total_alloc_bytes=%d gc=%d", time.Since(started).Seconds(), completed.Load(), s.goroutines, resourceField, s.openFiles, mem.HeapAlloc, mem.TotalAlloc-initial.TotalAlloc, mem.NumGC-initial.NumGC)
+			metrics.Read(stats)
+			t.Logf("SCALE_SAMPLE elapsed_s=%.3f completed=%d goroutines=%d %s=%d heap_bytes=%d total_alloc_bytes=%d gc=%d sample_us=%d",
+				time.Since(started).Seconds(), completed.Load(), s.goroutines, resourceField, s.openFiles,
+				stats[0].Value.Uint64(), stats[1].Value.Uint64()-initialBytes, stats[3].Value.Uint64()-initialGC,
+				time.Since(sampleStarted).Microseconds())
 			logChurnInterval(false)
 			if time.Since(started) >= total/4 {
 				samples = append(samples, s)
@@ -144,6 +169,12 @@ sampling:
 		}
 	}
 	stop()
+	elapsed := time.Since(started).Seconds()
+	cpuAfter, err := self.Times()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics.Read(stats)
 	select {
 	case err := <-errors:
 		t.Fatal(err)
@@ -151,6 +182,21 @@ sampling:
 	}
 	if completed.Load() == 0 || len(samples) < 6 {
 		t.Fatal("insufficient traffic or samples")
+	}
+	transfers := float64(completed.Load())
+	appBytes := transfers * float64(len(payload))
+	gib := appBytes / (1 << 30)
+	userCPU, systemCPU := cpuAfter.User-cpuBefore.User, cpuAfter.System-cpuBefore.System
+	t.Logf("SCALE_COST elapsed_s=%.3f conn_s=%.3f mbps=%.4f cpu_us_per_conn=%.2f cpu_per_gib=%.2f user_sec=%.3f sys_sec=%.3f gc_cpu_s=%.3f allocs_per_gib=%.0f",
+		elapsed, transfers/elapsed, appBytes*8/(elapsed*1e6), (userCPU+systemCPU)*1e6/transfers, (userCPU+systemCPU)/gib, userCPU, systemCPU,
+		stats[4].Value.Float64()-initialGCCPU, float64(stats[2].Value.Uint64()-initialAllocs)/gib)
+	if ioBefore != nil {
+		ioAfter, err := self.IOCounters()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("SCALE_IO read_per_gib=%.0f write_per_gib=%.0f",
+			float64(ioAfter.ReadCount-ioBefore.ReadCount)/gib, float64(ioAfter.WriteCount-ioBefore.WriteCount)/gib)
 	}
 	// Requests that finish after the last tick still need an interval of
 	// their own, since a late stall can disappear in the overall percentile.
@@ -181,6 +227,38 @@ sampling:
 		}
 	}
 	t.Logf("SCALE_DONE users=%d verified_churn=%d duration_s=%d quiet_users_verified=%d", count, completed.Load(), seconds, len(connections))
+}
+
+func wssMuxScaleFDCount() int {
+	// Linux 6.2 and later report the descriptor count as st_size. Avoid
+	// enumerating the directory during the latency measurement when possible.
+	if runtime.GOOS == "linux" {
+		if info, err := os.Stat("/proc/self/fd"); err == nil && info.Size() > 0 {
+			return int(info.Size())
+		}
+	}
+	return countOpenFiles()
+}
+
+func TestWSSMuxScaleDescriptorsTrackLiveFile(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires /proc/self/fd")
+	}
+	before := wssMuxScaleFDCount()
+	if before == 0 {
+		t.Skip("/proc/self/fd is unavailable")
+	}
+	f, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := wssMuxScaleFDCount()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got != before+1 {
+		t.Fatalf("with one additional descriptor: count = %d, want %d", got, before+1)
+	}
 }
 
 const (

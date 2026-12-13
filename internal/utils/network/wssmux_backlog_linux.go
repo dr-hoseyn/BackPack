@@ -61,18 +61,13 @@ func newWSMuxBacklogTuner(conn net.Conn) func(time.Time) {
 
 	var tuner wssMuxBacklogTuner
 	var now time.Time
+	current := original
 	sample := func(fd uintptr) {
 		info, _ := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
-		next := tuner.update(info, now)
-		if next == tuner.limited {
-			return
-		}
-		value := original
-		if next {
-			value = wssMuxUnsentLimit
-		}
-		if unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, value) == nil {
-			tuner.limited = next
+		value := tuner.threshold(info, now, original, current)
+		if current != value && unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, value) == nil {
+			current = value
+			tuner.limited = current == wssMuxUnsentLimit
 		}
 	}
 	var nextSample time.Time
@@ -92,6 +87,29 @@ type wssMuxBacklogTuner struct {
 	last                        time.Time
 	busy, receiveLimited, acked uint64
 	limited, constrained        bool
+}
+
+// A wide peer window does not protect the sender from a slow link.
+// When a full frame faces a predicted delay of one sample or more, wake
+// the writer in smaller increments. Leave TCP's in-flight window alone.
+const wssMuxSlowLinkLimit = 64 << 10
+
+func (t *wssMuxBacklogTuner) threshold(info *unix.TCPInfo, now time.Time, original, current int) int {
+	if t.update(info, now) {
+		return wssMuxUnsentLimit
+	}
+	if info == nil || info.Snd_wnd <= wssMuxUnsentLimit/2 || info.Notsent_bytes == 0 {
+		return original
+	}
+	if current == wssMuxSlowLinkLimit {
+		// At a wakeup the queue can be below the activation watermark.
+		if tcpMuxQueueDelay(info) >= wssMuxBacklogSampleInterval/2 {
+			return wssMuxSlowLinkLimit
+		}
+	} else if info.Notsent_bytes >= wssMuxSlowLinkLimit && tcpMuxQueueDelay(info) >= wssMuxBacklogSampleInterval {
+		return wssMuxSlowLinkLimit
+	}
+	return original
 }
 
 func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {

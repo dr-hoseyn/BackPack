@@ -46,6 +46,7 @@ func (c *muxRelayTCP) drainingReply() bool {
 type muxRelayTCP struct {
 	net.Conn
 	tcp         *net.TCPConn
+	backend     bool // WSSMux client side only, fixed before either copy starts
 	carrierDone <-chan struct{}
 	mux         *smux.Stream
 	mu          sync.Mutex

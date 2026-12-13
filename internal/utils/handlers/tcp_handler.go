@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
@@ -32,7 +33,9 @@ type RelayReadFrames struct {
 	HalfClose time.Duration
 	// MuxProgress reports frames sent inside a still-in-progress smux Write.
 	MuxProgress *network.MuxWriteProgress
-	// MuxCarrierDone signals that the WSSMux physical session has closed.
+	// WSMuxBackend enables loopback receive-window refresh on the WSSMux client.
+	WSMuxBackend bool
+	// MuxCarrierDone signals that the physical mux session has closed.
 	MuxCarrierDone <-chan struct{}
 	// MuxOwnerDone ends any final local delivery when the tunnel owner stops.
 	MuxOwnerDone <-chan struct{}
@@ -55,6 +58,7 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 			muxTCP = fromLocal
 		} else if toTCP {
 			toLocal.mux, _ = relayConn(from).(*smux.Stream)
+			toLocal.backend = sizes.WSMuxBackend && toLocal.mux != nil
 			muxTCP = toLocal
 		}
 		if muxTCP != nil && muxTCP.mux != nil {
@@ -243,6 +247,11 @@ func transferBuffered(from net.Conn, to net.Conn, buf []byte, logger *logrus.Log
 // outstanding use of the buffer.
 func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) (reusable bool, readErr error) {
 	mux := buffer.mux.budget != nil
+	var receiver syscall.RawConn
+	local, _ := from.(*muxRelayTCP)
+	if local != nil && !local.backend {
+		local = nil
+	}
 	var bulkReader interface{ ReadCoalesced([]byte) (int, error) }
 	if mux {
 		defer buffer.mux.disarmIdleRead()
@@ -276,6 +285,19 @@ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *l
 		var readDone time.Time
 		if mux && r > 0 {
 			readDone = time.Now()
+			// Refresh before a potentially blocking carrier write. Waiting
+			// until it returns can leave the backend waiting for a large
+			// receive window to reopen. Skip tiny reads and resolve the
+			// local socket at most once in this copy direction.
+			if r >= quietMuxRelayBufferSize {
+				if local != nil {
+					receiver = network.WSMuxLoopbackReceiver(local.tcp)
+					local = nil
+				}
+				if receiver != nil {
+					network.RefreshWSMuxLoopbackWindow(receiver)
+				}
+			}
 		}
 		// A Read is allowed to return bytes and an error together, and io.Reader
 		// says plainly that the bytes come first: process them, then the error.

@@ -738,17 +738,19 @@ func (s *Session) shaperLoop() {
 		case <-s.chSocketWriteError:
 			return
 		case r := <-chShaper:
-			s.sq.Push(r)
+			wakeSender := s.sq.Push(r)
 			// Batch additional requests while there is room in the shaper queue.
 			for len(chShaper) > 0 && s.sq.Len() < maxShaperSize {
 				select {
 				case r := <-chShaper:
-					s.sq.Push(r)
+					wakeSender = s.sq.Push(r) || wakeSender
 				default:
 				}
 			}
-			// Wake sendLoop to process the queued requests.
-			s.notifyShaperPending()
+			// A nonempty shaper is already being drained or has a pending wakeup.
+			if wakeSender {
+				s.notifyShaperPending()
+			}
 
 			if s.sq.Len() >= maxShaperSize {
 				// Pause admissions until sendLoop frees queue capacity.
@@ -843,13 +845,11 @@ EVENT_LOOP:
 			return
 		case <-s.chShaperPending:
 			for {
-				request, ok := s.sq.Pop()
+				request, ok, wasFull := s.sq.pop()
 				if !ok {
-					// Let shaperLoop resume admissions now that the queue is empty.
-					s.notifyShaperConsumed()
 					goto EVENT_LOOP
 				}
-				if s.sq.Len() == maxShaperSize-1 {
+				if wasFull {
 					// Return capacity before writing this frame. Pending
 					// control frames can enter while the carrier is busy.
 					s.notifyShaperConsumed()

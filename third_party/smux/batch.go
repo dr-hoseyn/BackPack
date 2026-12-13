@@ -30,7 +30,7 @@ func (q *shaperQueue) takeBatch(dst []writeRequest) (int, bool) {
 		if n > 0 && size > space {
 			break
 		}
-		dst[n], _ = q.popLocked()
+		dst[n], _, _ = q.popLocked()
 		n++
 		space -= size
 	}

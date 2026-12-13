@@ -952,6 +952,7 @@ func (c *WsMuxTransport) backend() backendOpts {
 		frameSize = c.smuxConfig.MaxFrameSize
 	}
 	return backendOpts{
+		wssMux:      c.config.Mode == config.WSSMUX,
 		relayFrame:  frameSize,
 		halfClose:   c.config.HalfClose,
 		dialTimeout: c.config.DialTimeOut,

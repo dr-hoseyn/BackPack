@@ -103,8 +103,8 @@ func NewShaperQueue() *shaperQueue {
 	}
 }
 
-// Push adds a write request to its stream's priority heap.
-func (sq *shaperQueue) Push(req writeRequest) {
+// Push adds a write request and reports if the sender could be asleep.
+func (sq *shaperQueue) Push(req writeRequest) (wasEmpty bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
@@ -128,26 +128,32 @@ func (sq *shaperQueue) Push(req writeRequest) {
 	}
 
 	stream.requests.push(req)
-	sq.count.Add(1)
+	return sq.count.Add(1) == 1
 }
 
 // Pop returns the next request in round-robin stream order, or false if empty.
 func (sq *shaperQueue) Pop() (writeRequest, bool) {
+	req, ok, _ := sq.pop()
+	return req, ok
+}
+
+// pop also reports when the dequeue makes room in a previously full shaper.
+func (sq *shaperQueue) pop() (req writeRequest, ok, wasFull bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
 	return sq.popLocked()
 }
 
-func (sq *shaperQueue) popLocked() (writeRequest, bool) {
+func (sq *shaperQueue) popLocked() (req writeRequest, ok, wasFull bool) {
 	prev := sq.beforeNext
 	if prev == nil {
-		return writeRequest{}, false
+		return writeRequest{}, false, false
 	}
 
 	stream := prev.next
-	req := stream.requests.pop()
-	sq.count.Add(-1)
+	req = stream.requests.pop()
+	wasFull = sq.count.Add(-1) == maxShaperSize-1
 	if len(stream.requests) > 0 {
 		sq.beforeNext = stream
 	} else {
@@ -163,7 +169,7 @@ func (sq *shaperQueue) popLocked() (writeRequest, bool) {
 		stream.next = nil
 		shaperStreamPool.Put(stream)
 	}
-	return req, true
+	return req, true, wasFull
 }
 
 // IsEmpty reports whether the queue contains any write requests.

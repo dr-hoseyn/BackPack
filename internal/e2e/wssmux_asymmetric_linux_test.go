@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -58,6 +59,45 @@ func matchWANReply(p wanProbe, stage wanStage, replies []asymmetricAdmission) in
 		}
 	}
 	return -1
+}
+
+// A healthy exchange takes 40 ms on this path plus the usual 20 ms
+// inter-probe pause. Issue one per worker on that cadence even if an earlier
+// reply is stuck. Each probe retains its own dial and I/O deadlines. Join
+// every attempt before stopping bulk traffic or sampling resource usage.
+func runQueueProbes(start time.Time, duration time.Duration, probe func(int) wanProbe) []wanProbe {
+	const interval = 60 * time.Millisecond
+	results := make([]wanProbe, duration/interval)
+	var pending sync.WaitGroup
+	for i := range results {
+		time.Sleep(time.Until(start.Add(time.Duration(i) * interval)))
+		pending.Go(func() { results[i] = probe(i) })
+	}
+	pending.Wait()
+	return results
+}
+
+func TestWSSMuxQueueProbeCadence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		results := runQueueProbes(start, time.Minute, func(i int) wanProbe {
+			p := wanProbe{at: time.Now(), port: i}
+			if i == 0 || i == 999 {
+				time.Sleep(time.Second)
+				p.err = io.ErrUnexpectedEOF
+			}
+			return p
+		})
+		if len(results) != 1000 {
+			t.Fatalf("got %d attempts per worker", len(results))
+		}
+		for i, p := range results {
+			if p.port != i || p.at.Sub(start) != time.Duration(i)*60*time.Millisecond ||
+				(p.err != nil) != (i == 0 || i == 999) {
+				t.Fatalf("attempt %d: index=%d start=%v err=%v", i, p.port, p.at.Sub(start), p.err)
+			}
+		}
+	})
 }
 
 // Run only in a disposable network namespace. The carrier is identified by the
@@ -110,10 +150,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 		// Use a common measurement window to sample more loss events.
 		probeDuration = 35 * time.Second
 	case "queue":
-		// Use the same fixed window in both arms so bulk goodput is
-		// comparable. The 35-second window produced as few as 360 probes
-		// on the queued baseline; allow a full minute to clear the existing
-		// 400-probe floor with headroom without changing offered load.
+		// Run both revisions at the healthy link's offered rate. A
+		// closed loop here made the slower arm process 670 short TCP
+		// connections instead of 3792 while charging CPU only to bulk GiB.
 		probeDuration = time.Minute
 	case "steady32":
 		poolSize, probeDuration = 32, time.Minute
@@ -260,6 +299,12 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	var probeWorkers sync.WaitGroup
 	for worker := range results {
 		probeWorkers.Go(func() {
+			if scenario == "queue" {
+				results[worker] = runQueueProbes(probeEnd.Add(-probeDuration), probeDuration, func(i int) wanProbe {
+					return runWANProbe(tun.Entry, fmt.Appendf(nil, "short-connection-%d-%d", worker, i))
+				})
+				return
+			}
 			for i := 0; ; i++ {
 				if probeDuration == 0 && i == minimumProbes/probeWorkersCount ||
 					probeDuration != 0 && !time.Now().Before(probeEnd) {
@@ -326,6 +371,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	probes := slices.Concat(results[:]...)
 	slices.SortFunc(probes, func(a, b wanProbe) int { return a.at.Compare(b.at) })
 	count := len(probes)
+	if scenario == "queue" && count != 4000 {
+		t.Errorf("queue workload: got %d probes, want 4000", count)
+	}
 	for _, p := range probes {
 		stage := matchWANStage(p, stages[p.port])
 		sourceReplies := bySource[p.port]

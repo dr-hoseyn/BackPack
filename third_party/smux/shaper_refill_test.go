@@ -100,3 +100,36 @@ func TestFullShaperAdmitsControlBeforeDrainingData(t *testing.T) {
 		}
 	})
 }
+
+func TestShaperWakesForEveryNewBurstAfterDraining(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wire := &pacedShaperCarrier{
+			closed:  make(chan struct{}),
+			frames:  make(chan byte, 1),
+			written: make(chan struct{}),
+		}
+		cfg := DefaultConfig()
+		cfg.KeepAliveDisabled = true
+		sess, err := Client(wire, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+
+		for burst := range 16 {
+			result := make(chan writeResult, 1)
+			sess.shaper <- writeRequest{frame: newFrame(1, cmdNOP, 0), result: result}
+			if got := <-wire.frames; got != cmdNOP {
+				t.Fatalf("burst %d command=%d, want NOP", burst, got)
+			}
+			wire.written <- struct{}{}
+			if got := <-result; got.err != nil {
+				t.Fatalf("burst %d: %v", burst, got.err)
+			}
+			synctest.Wait()
+			if got := sess.sq.Len(); got != 0 {
+				t.Fatalf("burst %d: queue retained %d frames", burst, got)
+			}
+		}
+	})
+}
