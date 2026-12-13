@@ -2,6 +2,7 @@ package network
 
 import (
 	"fmt"
+	"net"
 	"slices"
 
 	"github.com/backpack/backpack/config"
@@ -32,6 +33,13 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 	session.PackSmallReceiveFrames = secure
 	session.AsyncWindowUpdates = secure
 	return session
+}
+
+// EnableHybridBatching only changes a negotiated per-carrier config.
+// Raw legacy peers and v1 retain the original sender.
+func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
+	_, framed := wire.(*webSocketStream)
+	cfg.BatchWrites = cfg.Version == 2 && framed
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux

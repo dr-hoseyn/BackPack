@@ -23,6 +23,11 @@ import (
 // backend sockets. All modes run the same number of echo workers.
 func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux.Session, *smux.Session) {
 	t.Helper()
+	a, b, _ := comparisonPairWithSocket(t, mode, listen)
+	return a, b
+}
+func comparisonPairWithSocket(t *testing.T, mode string, listen comparisonListener) (*smux.Session, *smux.Session, *net.TCPConn) {
+	t.Helper()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -38,7 +43,7 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 		check(err)
 		b, err := NewWatchedWSMuxSession(WSMuxStream(client), client.NetConn(), cfg, smux.Server, nil)
 		check(err)
-		return a, b
+		return a, b, nil
 	}
 	multi := mode == "mptcpmux" || mode == "mptcp-original"
 	l, addr := listen(t, multi)
@@ -49,6 +54,7 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 	d.SetMultipathTCP(multi)
 	client, err := d.DialContext(t.Context(), "tcp", addr)
 	check(err)
+	raw := client.(*net.TCPConn)
 	server, err := l.Accept()
 	check(err)
 	cert, key := writeTestPair(t, t.TempDir())
@@ -92,7 +98,7 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 		mptcpmux.TrackSession(server, a)
 		mptcpmux.TrackSession(client, b)
 	}
-	return a, b
+	return a, b, raw
 }
 
 type comparisonListener func(*testing.T, bool) (net.Listener, string)

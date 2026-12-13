@@ -5,7 +5,10 @@ import pathlib
 import statistics
 import sys
 
-MODES = ("wssmux", "mptcp", "hybrid")
+MODES = ("wssmux", "mptcp", "hybrid", "mptcpmux")
+PAIRED = ("hybrid-old", "hybrid")
+LABELS = dict(zip(MODES, ("WSSMux", "MPTCP", "Hybrid", "MPTCP TLS Mux")))
+LABELS["hybrid-old"] = "Hybrid without batching"
 METRICS = {
     "Mbps": "Payload throughput in Mbps",
     "cpu_cores": "CPU cores",
@@ -31,6 +34,8 @@ METRICS = {
     "Tcp:RetransSegs": "TCP retransmitted segments",
     "TcpExt:TCPOFOQueue": "TCP out-of-order queue events",
     "MPTcpExt:OFOQueue": "MPTCP out-of-order queue events",
+    "MPTcpExt:MPFallbackTokenInit": "Token allocation fallbacks during measurement",
+    "MPTcpExt:MPJoinAckRx": "MP_JOIN ACKs during measurement",
     "subflows": "Established subflows at end",
     "outage_ops": "Echoes while primary was down",
     "min_outage_ops": "Fewest outage echoes on any worker",
@@ -54,6 +59,11 @@ def parse(path):
             runs.append(active)
         elif line.startswith("GOGC=") and active:
             active["gogc"] = line.split("=", 1)[1]
+        elif line.startswith("SETUP_COUNTERS map[") and active:
+            items = line.split("[", 1)[1].rstrip("]").split()
+            active["setup_counters"] = {
+                k: int(v) for k, v in (item.rsplit(":", 1) for item in items)
+            }
         elif line.startswith("MEASURE ") and active:
             try:
                 active["metrics"] = json.loads(line[8:])
@@ -78,7 +88,7 @@ def parse(path):
     return runs, errors, env
 
 
-def aggregate(rows):
+def aggregate(rows, modes=MODES):
     groups = collections.defaultdict(list)
     configs = collections.defaultdict(set)
     for r in rows:
@@ -90,7 +100,7 @@ def aggregate(rows):
         if len(settings) != 1:
             raise ValueError(f"{case} has incompatible workloads. Report separately.")
         result[case] = {}
-        for mode in MODES:
+        for mode in modes:
             samples = groups[case, mode]
             d = {"samples": len(samples)}
             for key in METRICS:
@@ -120,18 +130,33 @@ def main(out, *logs):
         environment[log.name] = env
     for r in rows:
         if not r["valid"]:
-            errors.append("{log}  |  {case}  |  {mode}  |  rep {rep}  |  exit {exit}".format(**r))
-    medians = aggregate(rows)
+            info = "{log} / {case} / {mode} / rep {rep} / exit {exit}".format(**r)
+            counts = r.get("setup_counters", {})
+            if counts.get("MPTcpExt:MPFallbackTokenInit"):
+                info += f" / token allocation fallbacks {counts['MPTcpExt:MPFallbackTokenInit']}"
+            errors.append(info)
+    modes = PAIRED if any(r["mode"] == "hybrid-old" for r in rows) else MODES
+    seen = set()
+    for r in rows:
+        key = (r["case"], r["rep"], r["mode"])
+        if key in seen or r["mode"] not in modes:
+            raise ValueError(f"duplicate or unexpected sample {key}")
+        seen.add(key)
+    for case, rep in sorted({(case, rep) for case, rep, _ in seen}):
+        for other in modes:
+            if (case, rep, other) not in seen:
+                errors.append(f"{case} rep {rep} missing {other}")
+    medians = aggregate(rows, modes)
     for case, group in medians.items():
         if not all(g["samples"] for g in group.values()):
-            errors.append(f"{case} lacks a complete three-mode comparison")
+            errors.append(f"{case} lacks a complete comparison")
     build = out / "build.txt"
     data = dict(build=build.read_text() if build.exists() else None,
                 environment=environment, runs=rows, medians=medians, errors=errors)
     (out / "results.json").write_text(json.dumps(data, indent=2) + "\n")
     lines = ["# Carrier benchmark", "",
              f"{sum(r['valid'] for r in rows)} of {len(rows)} samples passed. "
-             "Tables show medians. Each change uses WSSMux as the denominator. "
+             f"Tables show medians. Changes are relative to {LABELS[modes[0]]}. "
              "A dash indicates missing data or an undefined ratio.", "",
              "Throughput counts both directions of verified echoes. CPU and RSS include "
              "both endpoints and the driver. Native MPTCP has no TLS or WebSocket framing. "
@@ -144,13 +169,15 @@ def main(out, *logs):
         r = next(r for r in rows if r["case"] == case)
         lines += [f"## {case}", "", f"{r['n']:,} connections, {r['duration']} send window. "
                   + ("Mixed payloads." if case == "mixed" else f"{r['size']:,} bytes per request.")
-                  + " Successful samples in column order " + " / ".join(str(group[m]["samples"]) for m in MODES) + ".",
-                  "", "| Metric | WSSMux | MPTCP | Change | Hybrid | Change |",
-                  "|---|---:|---:|---:|---:|---:|"]
+                  + " Successful samples in column order " + " / ".join(str(group[m]["samples"]) for m in modes) + ".",
+                  "", f"| Metric | {LABELS[modes[0]]} |" +
+                  "".join(f" {LABELS[m]} | Change |" for m in modes[1:]),
+                  "|---|" + "---:|" * (2 * len(modes) - 1)]
         for key, name in METRICS.items():
-            a, b, c = [group[m].get(key) for m in MODES]
-            if any(x is not None for x in (a, b, c)):
-                lines.append(f"| {name} | {display(a)} | {display(b)} | {delta(b,a)} | {display(c)} | {delta(c,a)} |")
+            a, *others = [group[m].get(key) for m in modes]
+            if a is not None or any(x is not None for x in others):
+                lines.append(f"| {name} | {display(a)} |" +
+                             "".join(f" {display(x)} | {delta(x, a)} |" for x in others))
         lines.append("")
     (out / "BENCHMARK_REPORT.md").write_text("\n".join(lines), encoding="utf-8")
     print(f"{len(rows)} samples, {len(errors)} issues. See {out}")

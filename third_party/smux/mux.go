@@ -66,7 +66,7 @@ type Config struct {
 	AsyncWindowUpdates bool
 
 	// BatchWrites combines already queued frames for a byte-stream carrier.
-	// Leave disabled for carriers with their own frame-aware vector writer.
+	// A WriteFrameBatch carrier can consume the frames without staging payloads.
 	BatchWrites bool
 
 	// MaxStreamBuffer is the receive-window size advertised for each stream in

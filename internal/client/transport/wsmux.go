@@ -863,6 +863,9 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	secure := c.config.Mode == config.WSSMUX
 	if secure {
 		carrier = tunnelConn.NetConn()
+		if out := c.config.Outbound; out != nil && out.MPTCPRequired {
+			network.EnableHybridBatching(&cfg, wire)
+		}
 	}
 	var muxProgress *network.MuxWriteProgress
 	if c.config.HalfClose > 0 {

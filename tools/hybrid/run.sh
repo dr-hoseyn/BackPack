@@ -8,6 +8,7 @@ mkdir "$out"
 out=$(cd "$out" && pwd)
 export GOMAXPROCS=${GOMAXPROCS:-2}
 export HY_SECONDS=${HY_SECONDS:-2} HY_REPS=${HY_REPS:-3}
+export HY_AB=${HY_AB:-0}
 export HY_CASES=${HY_CASES:-all} GOGC=${GOGC:-100}
 {
  if git rev-parse --verify HEAD 2>/dev/null; then
@@ -21,6 +22,7 @@ export HY_CASES=${HY_CASES:-all} GOGC=${GOGC:-100}
  go env GOOS GOARCH GOAMD64 GOFLAGS
  printf 'CGO_ENABLED=0 go test -c ./internal/utils/network\n'
  printf 'GOMAXPROCS=%s GOGC=%s HY_SECONDS=%s HY_REPS=%s HY_CASES=%s\n' "$GOMAXPROCS" "$GOGC" "$HY_SECONDS" "$HY_REPS" "$HY_CASES"
+ echo "HY_AB=$HY_AB"
  uname -a
 } >"$out/build.txt"
 CGO_ENABLED=0 go test -c -o "$out/net.test" ./internal/utils/network >"$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
@@ -30,7 +32,7 @@ priv=()
 if (( EUID != 0 )); then priv=(sudo); fi
 rc=0
 "${priv[@]}" unshare --net --mount --fork env HY_ISOLATED=1 HY_BIN="$out/net.test" \
- HY_SECONDS="$HY_SECONDS" HY_REPS="$HY_REPS" HY_CASES="$HY_CASES" \
+ HY_AB="$HY_AB" HY_SECONDS="$HY_SECONDS" HY_REPS="$HY_REPS" HY_CASES="$HY_CASES" \
  GOGC="$GOGC" GOMAXPROCS="$GOMAXPROCS" sh tools/hybrid/suite.sh >"$out/raw.log" 2>&1 || rc=$?
 python3 tools/hybrid/report.py "$out" "$out/raw.log" || rc=1
 exit "$rc"

@@ -33,6 +33,10 @@ type hybridPair struct {
 }
 
 func makeHybridPair(t *testing.T, mode string) hybridPair {
+	if mode == "mptcpmux" {
+		a, b, raw := comparisonPairWithSocket(t, mode, pathListener)
+		return hybridPair{func() (net.Conn, error) { return a.OpenStream() }, func() (net.Conn, error) { return b.AcceptStream() }, raw, func() { a.Close(); b.Close() }}
+	}
 	multi := mode != "wssmux"
 	l, addr := pathListener(t, multi)
 	if multi {
@@ -58,7 +62,11 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		return c, e
 	})
 	cfg := WSMuxSessionConfig(2, MuxSettings{MaxFrameSize: 16384, MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}, true)
-	a, err := NewWatchedWSMuxSession(WSMuxAnnouncementStream(server), server.NetConn(), cfg, smux.Client, nil)
+	wire := WSMuxAnnouncementStream(server)
+	if mode == "hybrid" {
+		EnableHybridBatching(cfg, wire)
+	}
+	a, err := NewWatchedWSMuxSession(wire, server.NetConn(), cfg, smux.Client, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +120,7 @@ func hybridCounters() map[string]int64 {
 			}
 			for j, k := range keys {
 				switch k {
-				case "RetransSegs", "TCPOFOQueue", "TCPRcvCoalesce", "OFOQueue", "TCPTimeouts", "MPJoinAckRx", "MPJoinSynRx":
+				case "RetransSegs", "TCPOFOQueue", "TCPRcvCoalesce", "OFOQueue", "TCPTimeouts", "MPJoinAckRx", "MPJoinSynRx", "MPFallbackTokenInit", "MPCapableFallbackSYNACK", "MPCapableFallbackACK":
 					if v, e := strconv.ParseInt(vals[j], 10, 64); e == nil {
 						out[keys[0]+k] = v
 					}
@@ -198,7 +206,7 @@ func TestHybridSample(t *testing.T) {
 	n, _ := strconv.Atoi(os.Getenv("HY_N"))
 	size, _ := strconv.Atoi(os.Getenv("HY_SIZE"))
 	duration, err := time.ParseDuration(os.Getenv("HY_TIME"))
-	if err != nil || duration < time.Second || duration > 8*time.Minute || n < 1 || n > 25000 || size < 8 || size > 65536 || !slices.Contains([]string{"wssmux", "mptcp", "hybrid"}, mode) {
+	if err != nil || duration < time.Second || duration > 8*time.Minute || n < 1 || n > 25000 || size < 8 || size > 65536 || !slices.Contains([]string{"wssmux", "mptcp", "hybrid", "mptcpmux", "hybrid-old"}, mode) {
 		t.Fatal("invalid workload")
 	}
 	if scenario == "failure" && os.Getenv("HY_ISOLATED") != "1" {
@@ -312,7 +320,7 @@ func TestHybridSample(t *testing.T) {
 	}
 	ready.Wait()
 	var raw *net.TCPConn
-	if mode == "hybrid" {
+	if pair.carrier != nil && mode != "wssmux" {
 		raw = pair.carrier
 	} else if mode == "mptcp" {
 		raw = rows[0].raw
@@ -328,6 +336,7 @@ func TestHybridSample(t *testing.T) {
 		}
 	}
 	if failed.Load() {
+		fmt.Printf("SETUP_COUNTERS %v\n", hybridSnapshot())
 		close(release)
 		close(finish)
 		workers.Wait()
@@ -427,7 +436,7 @@ func TestHybridSample(t *testing.T) {
 			result[k] = v - old
 		}
 	}
-	if raw != nil && (scenario != "churn" || mode == "hybrid") {
+	if raw != nil && (scenario != "churn" || mode != "mptcp") {
 		paths, e := mptcpmux.Inspect(raw)
 		if e != nil {
 			t.Error(e)

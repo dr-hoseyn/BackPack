@@ -57,6 +57,10 @@ func (s *Session) writeBatch(buf []byte, requests []writeRequest) error {
 		used += size
 	}
 	written, err := s.conn.Write(buf[:used])
+	return s.finishBatch(requests, used, written, err)
+}
+
+func (s *Session) finishBatch(requests []writeRequest, used, written int, err error) error {
 	if written != used && err == nil {
 		err = io.ErrShortWrite
 	}
@@ -74,10 +78,50 @@ func (s *Session) writeBatch(buf []byte, requests []writeRequest) error {
 	return err
 }
 
+// Only a frame-aware writer may consume these alternating header/body pairs.
+// It must consume the entire vector synchronously before returning.
+type frameBatchWriter interface{ WriteFrameBatch([][]byte) (int, error) }
+
+type frameVectors struct {
+	headers [maxBatchFrames][headerSize + szCmdUPD]byte
+	parts   [2 * maxBatchFrames][]byte
+}
+
+func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []writeRequest) error {
+	used := 0
+	for i := range requests {
+		r := &requests[i]
+		h := v.headers[i][:]
+		size := r.wireSize()
+		h[0], h[1] = r.frame.ver, r.frame.cmd
+		binary.LittleEndian.PutUint16(h[2:], uint16(size-headerSize))
+		binary.LittleEndian.PutUint32(h[4:], r.frame.sid)
+		body := r.frame.data
+		if r.result == nil && r.frame.cmd == cmdUPD {
+			body = h[headerSize:]
+			binary.LittleEndian.PutUint32(body, r.consumed)
+			binary.LittleEndian.PutUint32(body[4:], uint32(s.config.MaxStreamBuffer))
+		}
+		v.parts[2*i], v.parts[2*i+1] = h[:headerSize:headerSize], body
+		used += size
+	}
+	parts := v.parts[:2*len(requests)]
+	written, err := w.WriteFrameBatch(parts)
+	clear(parts)
+	return s.finishBatch(requests, used, written, err)
+}
+
 func (s *Session) sendBatches() {
 	// Fixed per-session scratch. The largest possible frame is a uint16
 	// payload plus its header. Ordinary sessions only need one record.
-	buf := make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
+	var buf []byte
+	var vectors *frameVectors
+	w, ok := s.conn.(frameBatchWriter)
+	if ok {
+		vectors = new(frameVectors)
+	} else {
+		buf = make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
+	}
 	var requests [maxBatchFrames]writeRequest
 	for {
 		select {
@@ -92,7 +136,13 @@ func (s *Session) sendBatches() {
 				if n == 0 {
 					break
 				}
-				if err := s.writeBatch(buf, requests[:n]); err != nil {
+				var err error
+				if vectors != nil {
+					err = s.writeVectors(w, vectors, requests[:n])
+				} else {
+					err = s.writeBatch(buf, requests[:n])
+				}
+				if err != nil {
 					s.notifyWriteError(err)
 					return
 				}

@@ -110,3 +110,75 @@ func TestBatchAndSingleDequeueReportFullTransition(t *testing.T) {
 		t.Fatal("missing wakeup after drain")
 	}
 }
+
+func (w *batchSink) WriteFrameBatch(parts [][]byte) (int, error) {
+	return w.Write(bytes.Join(parts, nil))
+}
+
+func TestHybridVectorPayloads(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		sink := &batchSink{short: short}
+		s := &Session{config: DefaultConfig(), payloadSlots: make(chan struct{}, 1)}
+		s.payloadSlots <- struct{}{}
+		a, b := make(chan writeResult, 1), make(chan writeResult, 1)
+		data := defaultAllocator.Get(3)
+		copy(*data, "one")
+		req := []writeRequest{
+			{frame: Frame{2, cmdPSH, 1, *data}, result: a, payload: data},
+			s.windowUpdateRequest(3, 123),
+			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: b},
+		}
+		var v frameVectors
+		err := s.writeVectors(sink, &v, req)
+		if short != errors.Is(err, io.ErrShortWrite) || sink.calls != 1 || len(s.payloadSlots) != 0 {
+			t.Fatal(err, sink.calls, len(s.payloadSlots))
+		}
+		first, last := <-a, <-b
+		if first.n != 3 || first.err != err || last.err != err || last.n != map[bool]int{true: 1, false: 3}[short] {
+			t.Fatal(first, last)
+		}
+		raw := sink.Bytes()
+		if string(raw[8:11]) != "one" || raw[12] != cmdUPD || updHeader(raw[19:27]).Consumed() != 123 || rawHeader(raw[27:35]).StreamID() != 5 {
+			t.Fatal(raw)
+		}
+		for _, p := range v.parts {
+			if p != nil {
+				t.Fatal("retained slice")
+			}
+		}
+		for _, r := range req {
+			if r.result != nil || r.frame.data != nil || r.payload != nil {
+				t.Fatal("retained request")
+			}
+		}
+	}
+}
+
+func TestHybridPayloadBudget(t *testing.T) {
+	s := &Session{payloadSlots: make(chan struct{}, maxWritePayloads), die: make(chan struct{}), chSocketWriteError: make(chan struct{})}
+	for range maxWritePayloads {
+		if err := reserveWritePayload[struct{}](s, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := make(chan struct{})
+	close(closed)
+	if err := reserveWritePayload(s, closed, nil); err != ErrTimeout {
+		t.Fatal(err)
+	}
+	if err := reserveWritePayload[struct{}](s, nil, closed); err != io.ErrClosedPipe {
+		t.Fatal(err)
+	}
+	s.releaseWritePayload(defaultAllocator.Get(1))
+	if err := reserveWritePayload[struct{}](s, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.socketWriteError = io.ErrUnexpectedEOF
+	close(s.chSocketWriteError)
+	if err := reserveWritePayload[struct{}](s, nil, nil); err != io.ErrUnexpectedEOF {
+		t.Fatal(err)
+	}
+	if len(s.payloadSlots) != maxWritePayloads {
+		t.Fatal("budget changed")
+	}
+}

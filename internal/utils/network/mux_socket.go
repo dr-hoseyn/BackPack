@@ -167,6 +167,28 @@ func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
 	return c.writeResult(n, want, err, p[0])
 }
 
+// WriteFrameBatch receives complete header/body pairs from the sole smux
+// sender. Report progress for each successful data frame, never for a
+// different stream, an update, or a partially failed WebSocket message.
+func (c *muxVectorSocket) WriteFrameBatch(parts [][]byte) (int, error) {
+	if len(parts) == 2 {
+		return c.WriteBuffers(parts)
+	}
+	if err := c.prepareWrite(); err != nil {
+		return c.result(0, err)
+	}
+	n, err := c.writer.WriteBuffers(parts)
+	if err == nil && n != muxVectorBytes(parts) {
+		err = io.ErrShortWrite
+	}
+	if err == nil && c.progress != nil {
+		for i := 0; i < len(parts); i += 2 {
+			c.progress.wrote(parts[i], len(parts[i])+len(parts[i+1]))
+		}
+	}
+	return c.result(n, err)
+}
+
 // Only a concrete TCP socket takes this path. Passing TLS or WebSocket
 // wrappers to net.Buffers would turn one frame into separate writes instead
 // of a single vectored socket write. smux has exactly one sender.

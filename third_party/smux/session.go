@@ -102,6 +102,10 @@ type writeRequest struct {
 func (s *Session) releaseWritePayload(payload *[]byte) {
 	if payload != nil {
 		defaultAllocator.Put(payload)
+		if s.payloadSlots != nil {
+			<-s.payloadSlots
+			return
+		}
 		if s.writePayloads.Add(-1) == maxWritePayloads-1 {
 			s.notifyWritePayloadReady()
 		}
@@ -154,6 +158,7 @@ type Session struct {
 
 	requestID         atomic.Uint32     // Monotonic increasing write request ID
 	writeReqLock      sync.RWMutex      // fences write request admission during shutdown
+	payloadSlots      chan struct{}     // bounded admission for vector batches
 	writePayloads     atomic.Int32      // owned data buffers, including writers awaiting admission
 	writePayloadReady chan struct{}     // signals that a full payload budget has room
 	shaper            chan writeRequest // a shaper for writing
@@ -175,7 +180,11 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	s.bucket = int32(config.MaxReceiveBuffer)
 	s.bucketNotify = make(chan struct{}, 1)
 	s.shaper = make(chan writeRequest, maxShaperSize)
-	s.writePayloadReady = make(chan struct{}, 1)
+	if _, ok := conn.(frameBatchWriter); ok && config.BatchWrites {
+		s.payloadSlots = make(chan struct{}, maxWritePayloads)
+	} else {
+		s.writePayloadReady = make(chan struct{}, 1)
+	}
 	s.chSocketReadError = make(chan struct{})
 	s.chSocketWriteError = make(chan struct{})
 	s.chProtoError = make(chan struct{})
@@ -1026,6 +1035,22 @@ func (s *Session) notifyWritePayloadReady() {
 }
 
 func reserveWritePayload[T any](s *Session, deadline <-chan T, stop <-chan struct{}) error {
+	// A batch can free many slots in one pass. Hand them directly to
+	// blocked writers instead of relaying a single wakeup among them.
+	if s.payloadSlots != nil {
+		select {
+		case s.payloadSlots <- struct{}{}:
+			return nil
+		case <-s.die:
+			return io.ErrClosedPipe
+		case <-stop:
+			return io.ErrClosedPipe
+		case <-s.chSocketWriteError:
+			return s.socketWriteError
+		case <-deadline:
+			return ErrTimeout
+		}
+	}
 	waited := false
 	for {
 		used := s.writePayloads.Load()

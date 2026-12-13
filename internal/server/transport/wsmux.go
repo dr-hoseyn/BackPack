@@ -581,6 +581,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				if s.config.HalfClose > 0 {
 					muxProgress = new(network.MuxWriteProgress)
 				}
+				if s.config.MPTCPRequired && s.config.Mode == config.WSSMUX {
+					network.EnableHybridBatching(&cfg, wire)
+				}
 				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release, muxProgress)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)

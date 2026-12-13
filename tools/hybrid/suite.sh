@@ -85,11 +85,15 @@ fi
 normal_gc=${GOGC:-100}
 rep=1
 while [ "$rep" -le "$HY_REPS" ]; do
- case $((rep%3)) in
-  1)modes="wssmux mptcp hybrid";;
-  2)modes="mptcp hybrid wssmux";;
-  0)modes="hybrid wssmux mptcp";;
+ case $((rep%4)) in
+  1)modes="wssmux mptcp hybrid mptcpmux";;
+  2)modes="mptcp mptcpmux wssmux hybrid";;
+  3)modes="hybrid wssmux mptcpmux mptcp";;
+  0)modes="mptcpmux hybrid mptcp wssmux";;
  esac
+ if [ "${HY_AB:-0}" = 1 ]; then
+  if [ $((rep%2)) = 1 ]; then modes="hybrid-old hybrid"; else modes="hybrid hybrid-old"; fi
+ fi
  run single 1 65536
  run multi 32 16384
  run mixed 32 65536
