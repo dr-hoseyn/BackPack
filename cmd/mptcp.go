@@ -39,6 +39,9 @@ func checkMPTCP(c *config.Config) error {
 	if err := mptcpmux.ValidateScheduler(s.MPTCPScheduler, s.MPTCPInteractivePort); err != nil {
 		return err
 	}
+	if (s.Transport != config.MPTCPMUX && s.MPTCPReceiveBudget != 0) || (cl.Transport != config.MPTCPMUX && cl.MPTCPReceiveBudget != 0) {
+		return fmt.Errorf("mptcp_receive_budget requires mptcpmux")
+	}
 	if s.Transport != config.MPTCPMUX && s.MPTCPCongestion != "" || cl.Transport != config.MPTCPMUX && cl.MPTCPCongestion != "" {
 		return fmt.Errorf("mptcp_congestion requires mptcpmux")
 	}
@@ -52,6 +55,9 @@ func checkMPTCP(c *config.Config) error {
 		return smux.VerifyConfig(network.SmuxConfig(2, network.MuxSettings{MaxFrameSize: frame, MaxReceiveBuffer: receive, MaxStreamBuffer: stream}))
 	}
 	if s.Transport == config.MPTCPMUX {
+		if _, err := mptcpmux.SessionLimit(s.WSSMuxMaxSessions, 0, s.MaxReceiveBuffer, s.MPTCPReceiveBudget); err != nil {
+			return err
+		}
 		if err := check(s.Token, s.MuxVersion, s.MaxFrameSize, s.MaxReceiveBuffer, s.MaxStreamBuffer); err != nil {
 			return err
 		}
@@ -64,6 +70,9 @@ func checkMPTCP(c *config.Config) error {
 		}
 	}
 	if cl.Transport == config.MPTCPMUX {
+		if _, err := mptcpmux.SessionLimit(cl.WSMuxMaxSessions, cl.EffectiveConnectionPool(), cl.MaxReceiveBuffer, cl.MPTCPReceiveBudget); err != nil {
+			return err
+		}
 		if err := check(cl.Token, cl.MuxVersion, cl.MaxFrameSize, cl.MaxReceiveBuffer, cl.MaxStreamBuffer); err != nil {
 			return err
 		}

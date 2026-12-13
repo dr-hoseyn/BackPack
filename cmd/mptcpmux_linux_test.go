@@ -18,6 +18,7 @@ func TestMPTCPMuxRequiresPrivateDirectV2(t *testing.T) {
 		func(x *config.ClientConfig) { x.MuxVersion = 1 },
 		func(x *config.ClientConfig) { x.WSSCAFile = "missing.pem" },
 		func(x *config.ClientConfig) { x.MPTCPCongestion = "reno\x00bad" },
+		func(x *config.ClientConfig) { x.MPTCPReceiveBudget = 1 },
 		func(x *config.ClientConfig) { x.MaxFrameSize = 70000 },
 	} {
 		bad := c

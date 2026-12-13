@@ -309,6 +309,8 @@ type ServerConfig struct {
 	MPTCP bool `toml:"mptcp"`
 	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
 	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits.
+	MPTCPReceiveBudget int64 `toml:"mptcp_receive_budget"`
 	// MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux.
 	MPTCPScheduler string `toml:"mptcp_scheduler"`
 	// MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification.
@@ -512,6 +514,8 @@ type ClientConfig struct {
 	MPTCP bool `toml:"mptcp"`
 	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
 	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits.
+	MPTCPReceiveBudget int64 `toml:"mptcp_receive_budget"`
 	// Naive optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty.
 	Naive NaiveClientConfig `toml:"naive"`
 	// Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP/TLS or RAW/REALITY helper.

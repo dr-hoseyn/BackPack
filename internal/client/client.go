@@ -330,7 +330,11 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 			tcpMuxConfig.Outbound = &native
 			tcpMuxConfig.Secure = secure
 			tcpMuxConfig.HalfClose = time.Duration(c.config.HalfCloseTimeout) * time.Second
-			tcpMuxConfig.MaxSessions = c.config.WSMuxMaxSessions
+			tcpMuxConfig.MaxSessions, err = mptcpmux.SessionLimit(c.config.WSMuxMaxSessions, c.config.EffectiveConnectionPool(), c.config.MaxReceiveBuffer, c.config.MPTCPReceiveBudget)
+			if err != nil {
+				c.logger.Error(err)
+				return nil
+			}
 		}
 		tcpMuxClient := transport.NewMuxClient(ctx, tcpMuxConfig, c.logger)
 		return start(tcpMuxClient)
