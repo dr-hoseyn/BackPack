@@ -70,6 +70,7 @@ type stream struct {
 	// half-close support
 	chWriteClosed        chan struct{}
 	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
+	writerReady          atomic.Bool // publishes a lazily created v2 wakeup channel
 	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
 	preservePeerTail     atomic.Bool
 
@@ -247,7 +248,10 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s := new(stream)
 	s.id = id
 	s.chReaderWakeup = make(chan struct{}, 1)
-	s.chWriterWakeup = make(chan struct{}, 1)
+	if sess.payloadSlots == nil || sess.config.Version != 2 {
+		s.chWriterWakeup = make(chan struct{}, 1)
+		s.writerReady.Store(true)
+	}
 	s.frameSize = frameSize
 	s.sess = sess
 	s.die = make(chan struct{})
@@ -645,6 +649,15 @@ func (s *stream) waitReadV2() error {
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
 func (s *stream) waitRead() error {
+	if s.sess.payloadSlots != nil {
+		// A data notification can already be waiting after an earlier
+		// read consumed the payload before its notification.
+		select {
+		case <-s.chReaderWakeup:
+			return nil
+		default:
+		}
+	}
 	var carrierErr error
 	select {
 	case <-s.chReaderWakeup: // A read condition may have changed.
@@ -809,6 +822,14 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			return sent, nil
 		}
 
+		// Only the v2 writer creates this channel under v2WriteLock.
+		// Recheck credit after publication to cover a concurrent update
+		// that saw writerReady false and deliberately skipped the wakeup.
+		if s.chWriterWakeup == nil {
+			s.chWriterWakeup = make(chan struct{}, 1)
+			s.writerReady.Store(true)
+			continue
+		}
 		// Wait for more window space, closure, or the write deadline. Blocking
 		// here propagates flow control to the caller as backpressure.
 		select {
@@ -1047,6 +1068,11 @@ func (s *stream) RemoteAddr() net.Addr {
 func (s *stream) pushBytes(pbuf *[]byte) {
 	s.bufferLock.Lock()
 	defer s.bufferLock.Unlock()
+	// Small request/reply streams usually need just one pending
+	// receive buffer. The ring still doubles on a sustained transfer.
+	if s.sess.payloadSlots != nil && s.bufferRing.bufs == nil && len(*pbuf) <= 256 {
+		s.bufferRing = newBufferRing(2)
+	}
 	if !s.sess.config.PackSmallReceiveFrames || !s.bufferRing.appendSmall(pbuf) {
 		s.bufferRing.push(pbuf)
 	}
@@ -1082,6 +1108,9 @@ func (s *stream) wakeupReader() {
 
 // wakeupWriter signals a blocked writer that stream state may have changed.
 func (s *stream) wakeupWriter() {
+	if !s.writerReady.Load() {
+		return
+	}
 	select {
 	case s.chWriterWakeup <- struct{}{}:
 	default:

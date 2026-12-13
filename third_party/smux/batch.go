@@ -7,6 +7,7 @@ import (
 
 const (
 	maxBatchFrames = 16
+	vectorLimit    = 64
 	batchBytes     = 16 << 10
 )
 
@@ -83,8 +84,8 @@ func (s *Session) finishBatch(requests []writeRequest, used, written int, err er
 type frameBatchWriter interface{ WriteFrameBatch([][]byte) (int, error) }
 
 type frameVectors struct {
-	headers [maxBatchFrames][headerSize + szCmdUPD]byte
-	parts   [2 * maxBatchFrames][]byte
+	headers [vectorLimit][headerSize + szCmdUPD]byte
+	parts   [2 * vectorLimit][]byte
 }
 
 func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []writeRequest) error {
@@ -122,14 +123,24 @@ func (s *Session) sendBatches() {
 	} else {
 		buf = make([]byte, max(batchBytes, s.config.MaxFrameSize+headerSize))
 	}
-	var requests [maxBatchFrames]writeRequest
+	limit := maxBatchFrames
+	if ok {
+		limit = vectorLimit
+	}
+	requests := make([]writeRequest, limit)
 	for {
 		select {
 		case <-s.die:
 			return
 		case <-s.chShaperPending:
 			for {
-				n, full := s.sq.takeBatch(requests[:])
+				// Grow only when there is already a backlog. Leave at least
+				// one more batch for the next turn under sustained load.
+				size := maxBatchFrames
+				if vectors != nil {
+					size = min(vectorLimit, max(maxBatchFrames, s.sq.Len()/2))
+				}
+				n, full := s.sq.takeBatch(requests[:size])
 				if full || n == 0 {
 					s.notifyShaperConsumed()
 				}

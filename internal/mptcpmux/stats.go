@@ -8,9 +8,13 @@ import (
 // Path counters cover only the lifetime of a live kernel subflow. Its index
 // in the kernel list can change when another subflow exits.
 type Path struct {
-	Acked    uint64 `json:"acked_bytes"`
-	Received uint64 `json:"received_bytes"`
-	Retrans  uint32 `json:"retransmissions"`
+	Acked       uint64 `json:"acked_bytes"`
+	Received    uint64 `json:"received_bytes"`
+	Retrans     uint32 `json:"retransmissions"`
+	RTTUS       uint32 `json:"srtt_us"`
+	Unacked     uint32 `json:"unacked"`
+	Lost        uint32 `json:"lost"`
+	Retransmits uint8  `json:"rto_retries"`
 }
 
 type Socket struct {

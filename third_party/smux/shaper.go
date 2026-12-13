@@ -108,6 +108,10 @@ func (sq *shaperQueue) Push(req writeRequest) (wasEmpty bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
+	return sq.pushLocked(req)
+}
+
+func (sq *shaperQueue) pushLocked(req writeRequest) bool {
 	sid := req.frame.sid
 	stream := sq.streams[sid]
 	if stream == nil {

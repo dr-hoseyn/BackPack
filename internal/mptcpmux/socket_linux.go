@@ -72,6 +72,12 @@ func option(fd, name int, b []byte) (int, error) {
 }
 
 func Inspect(c *net.TCPConn) ([]Path, error) {
+	return InspectInto(c, nil)
+}
+
+// InspectInto reuses caller-owned scratch for admission sampling. The
+// returned records are invalidated by the next use of the same slice.
+func InspectInto(c *net.TCPConn, scratch []Path) ([]Path, error) {
 	var paths []Path
 	err := socketControl(c, func(fd int) error {
 		if err := protocol(fd); err != nil {
@@ -94,13 +100,17 @@ func Inspect(c *net.TCPConn) ([]Path, error) {
 		if err != nil {
 			return err
 		}
-		paths, err = parsePaths(data[:n])
+		paths, err = parsePathsInto(data[:n], scratch)
 		return err
 	})
 	return paths, err
 }
 
 func parsePaths(b []byte) ([]Path, error) {
+	return parsePathsInto(b, nil)
+}
+
+func parsePathsInto(b []byte, scratch []Path) ([]Path, error) {
 	order := binary.NativeEndian
 	if len(b) < headerSize || order.Uint32(b) != headerSize || order.Uint32(b[12:]) != recordSize {
 		return nil, errors.New("invalid MPTCP_TCPINFO header")
@@ -109,12 +119,21 @@ func parsePaths(b []byte) ([]Path, error) {
 	if count > maxPaths || len(b) != headerSize+int(count)*recordSize {
 		return nil, errors.New("truncated MPTCP_TCPINFO")
 	}
-	paths := make([]Path, 0, count)
+	paths := scratch[:0]
+	if cap(paths) < int(count) {
+		paths = make([]Path, 0, count)
+	}
 	for b = b[headerSize:]; len(b) > 0; b = b[recordSize:] {
 		if b[0] != 1 { // TCP_ESTABLISHED
 			continue
 		}
-		paths = append(paths, Path{Retrans: order.Uint32(b[100:]), Acked: order.Uint64(b[120:]), Received: order.Uint64(b[128:])})
+		paths = append(paths, Path{
+			// Stable Linux tcp_info prefix. Current loss and timeout
+			// state are distinct from lifetime retransmission totals.
+			Retransmits: b[2], Unacked: order.Uint32(b[24:]), Lost: order.Uint32(b[32:]),
+			RTTUS: order.Uint32(b[68:]), Retrans: order.Uint32(b[100:]),
+			Acked: order.Uint64(b[120:]), Received: order.Uint64(b[128:]),
+		})
 	}
 	if len(paths) == 0 {
 		return nil, errors.New("no established MPTCP subflow")
@@ -149,7 +168,7 @@ func joinErrors() map[string]uint64 {
 		counters := make(map[string]uint64)
 		for j, name := range names {
 			switch name {
-			case "MPJoinNoTokenFound", "MPJoinSynAckHMacFailure", "MPJoinAckHMacFailure", "MPJoinRejected":
+			case "MPFallbackTokenInit", "MPJoinNoTokenFound", "MPJoinSynAckHMacFailure", "MPJoinAckHMacFailure", "MPJoinRejected":
 				if n, err := strconv.ParseUint(values[j], 10, 64); err == nil {
 					counters[name] = n
 				}

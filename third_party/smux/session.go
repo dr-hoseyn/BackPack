@@ -747,13 +747,25 @@ func (s *Session) shaperLoop() {
 		case <-s.chSocketWriteError:
 			return
 		case r := <-chShaper:
-			wakeSender := s.sq.Push(r)
-			// Batch additional requests while there is room in the shaper queue.
-			for len(chShaper) > 0 && s.sq.Len() < maxShaperSize {
-				select {
-				case r := <-chShaper:
-					wakeSender = s.sq.Push(r) || wakeSender
-				default:
+			var wakeSender bool
+			if s.payloadSlots != nil {
+				// There is a single consumer. Drain a bounded snapshot under
+				// one queue lock, without starving the sender.
+				s.sq.mu.Lock()
+				wakeSender = s.sq.pushLocked(r)
+				for range min(len(chShaper), 64, maxShaperSize-s.sq.Len()) {
+					s.sq.pushLocked(<-chShaper)
+				}
+				s.sq.mu.Unlock()
+			} else {
+				wakeSender = s.sq.Push(r)
+				// Batch additional requests while there is room in the shaper queue.
+				for len(chShaper) > 0 && s.sq.Len() < maxShaperSize {
+					select {
+					case r := <-chShaper:
+						wakeSender = s.sq.Push(r) || wakeSender
+					default:
+					}
 				}
 			}
 			// A nonempty shaper is already being drained or has a pending wakeup.
@@ -1011,6 +1023,25 @@ func sendWriteRequest[T any](s *Session, req writeRequest, deadline <-chan T, st
 	default:
 	}
 
+	// Most framed data sends find a free slot. Probe without locking all
+	// cancellation channels, then fall through to the blocking select.
+	if s.payloadSlots != nil && req.payload != nil && stop.peer == nil {
+		select {
+		case <-stop.local:
+			return io.ErrClosedPipe
+		default:
+		}
+		select {
+		case <-deadline:
+			return ErrTimeout
+		default:
+		}
+		select {
+		case s.shaper <- req:
+			return nil
+		default:
+		}
+	}
 	select {
 	case s.shaper <- req:
 		return nil
@@ -1038,6 +1069,11 @@ func reserveWritePayload[T any](s *Session, deadline <-chan T, stop <-chan struc
 	// A batch can free many slots in one pass. Hand them directly to
 	// blocked writers instead of relaying a single wakeup among them.
 	if s.payloadSlots != nil {
+		select {
+		case s.payloadSlots <- struct{}{}:
+			return nil
+		default:
+		}
 		select {
 		case s.payloadSlots <- struct{}{}:
 			return nil

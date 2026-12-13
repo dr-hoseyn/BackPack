@@ -216,18 +216,34 @@ func TestHybridSample(t *testing.T) {
 	var init, readyMem, before, after runtime.MemStats
 	runtime.ReadMemStats(&init)
 	startSetup := time.Now()
-	pair := makeHybridPair(t, mode)
-	var echo sync.WaitGroup
-	echo.Go(func() {
-		for {
-			c, e := pair.accept()
-			if e != nil {
-				return
-			}
-			echo.Go(func() { hybridEcho(c, size) })
+	count := 1
+	if value := os.Getenv("HY_CARRIERS"); value != "" && mode != "mptcp" {
+		count, err = strconv.Atoi(value)
+		if err != nil || count < 1 || count > 16 {
+			t.Fatal("invalid carrier count")
 		}
-	})
-	defer func() { pair.close(); echo.Wait() }()
+		count = min(n, count)
+	}
+	pool := make([]hybridPair, count)
+	var echo sync.WaitGroup
+	t.Cleanup(echo.Wait)
+	for i := range pool {
+		pair := makeHybridPair(t, mode)
+		pool[i] = pair
+		t.Cleanup(pair.close)
+	}
+	for _, pair := range pool {
+		echo.Go(func() {
+			for {
+				c, e := pair.accept()
+				if e != nil {
+					return
+				}
+				echo.Go(func() { hybridEcho(c, size) })
+			}
+		})
+	}
+	pair := pool[0]
 	rows := make([]hybridWorker, n)
 	var ready, workers sync.WaitGroup
 	var start, end time.Time
@@ -241,6 +257,11 @@ func TestHybridSample(t *testing.T) {
 	for i := range rows {
 		sem <- struct{}{}
 		workers.Go(func() {
+			index := i
+			if scenario == "mixed" {
+				index = i/4 + i%4
+			}
+			pair := pool[index%len(pool)]
 			r := &rows[i]
 			z := size
 			if scenario == "mixed" {
@@ -326,13 +347,30 @@ func TestHybridSample(t *testing.T) {
 		raw = rows[0].raw
 	}
 	result := map[string]any{"case": scenario, "mode": mode, "n": n, "size": size, "window_s": duration.Seconds(), "go": runtime.Version(), "procs": runtime.GOMAXPROCS(0)}
+	result["carriers"] = count
+	if mode == "mptcp" {
+		result["carriers"] = n
+	}
 	if raw != nil && !failed.Load() {
-		paths, e := hybridPaths(raw)
-		if e != nil {
-			t.Error(e)
-			failed.Store(true)
-		} else {
-			result["initial_paths"] = paths
+		var all [][]mptcpmux.Path
+		for i, pair := range pool {
+			c := pair.carrier
+			if mode == "mptcp" {
+				c = raw
+			}
+			paths, e := hybridPaths(c)
+			if e != nil {
+				t.Errorf("carrier %d: %v", i, e)
+				failed.Store(true)
+				break
+			}
+			all = append(all, paths)
+			if i == 0 {
+				result["initial_paths"] = paths
+			}
+		}
+		if count > 1 {
+			result["initial_carrier_paths"] = all
 		}
 	}
 	if failed.Load() {
@@ -457,7 +495,21 @@ func TestHybridSample(t *testing.T) {
 			result["subflows"] = total
 			result["min_paths"] = minPaths
 		} else {
-			result["subflows"] = len(paths)
+			total := len(paths)
+			all := [][]mptcpmux.Path{paths}
+			for _, p := range pool[1:] {
+				extra, e := mptcpmux.Inspect(p.carrier)
+				if e != nil {
+					t.Error(e)
+					break
+				}
+				total += len(extra)
+				all = append(all, extra)
+			}
+			if count > 1 {
+				result["final_carrier_paths"] = all
+			}
+			result["subflows"] = total
 		}
 	} else if mode == "wssmux" {
 		result["subflows"] = 0

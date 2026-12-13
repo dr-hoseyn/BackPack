@@ -36,6 +36,7 @@ METRICS = {
     "MPTcpExt:OFOQueue": "MPTCP out-of-order queue events",
     "MPTcpExt:MPFallbackTokenInit": "Token allocation fallbacks during measurement",
     "MPTcpExt:MPJoinAckRx": "MP_JOIN ACKs during measurement",
+    "carriers": "Initial physical connections",
     "subflows": "Established subflows at end",
     "outage_ops": "Echoes while primary was down",
     "min_outage_ops": "Fewest outage echoes on any worker",
@@ -48,14 +49,18 @@ def parse(path):
     runs, errors, env = [], [], []
     active = None
     complete = False
+    width = 1
     for line in path.read_text(errors="replace").splitlines():
-        if line.startswith("BEGIN "):
+        if line.startswith("HY_CARRIERS="):
+            width = int(line.split("=", 1)[1])
+            env.append(line)
+        elif line.startswith("BEGIN "):
             if active is not None:
                 errors.append(f"{path.name} missing END before {line}")
             _, rep, case, mode, n, size, duration = line.split()
             active = dict(log=path.name, rep=int(rep), case=case, mode=mode,
                           n=int(n), size=int(size), duration=duration,
-                          exit=None, valid=False, metrics=None)
+                          width=width, exit=None, valid=False, metrics=None)
             runs.append(active)
         elif line.startswith("GOGC=") and active:
             active["gogc"] = line.split("=", 1)[1]
@@ -73,7 +78,12 @@ def parse(path):
             _, rep, case, mode, rc = line.split()
             active["exit"] = int(rc)
             data = active["metrics"] or {}
+            expected = active["n"] if mode == "mptcp" else min(width, active["n"])
+            paths = data.get("initial_carrier_paths", [data.get("initial_paths", [])])
             active["valid"] = (rc == "0" and data.get("errors") == 0
+                and data.get("carriers", expected if width == 1 else None) == expected
+                and (mode in ("wssmux", "mptcp") or
+                     (len(paths) == expected and all(len(p) >= 2 for p in paths)))
                 and all(active[k] == data.get(k) for k in ("case", "mode", "n", "size"))
                 and (case, mode, int(rep)) == (active["case"], active["mode"], active["rep"])
                 and data.get("window_s") == int(active["duration"][:-1])
@@ -92,7 +102,7 @@ def aggregate(rows, modes=MODES):
     groups = collections.defaultdict(list)
     configs = collections.defaultdict(set)
     for r in rows:
-        configs[r["case"]].add((r["n"], r["size"], r["duration"]))
+        configs[r["case"]].add((r["n"], r["size"], r["duration"], r.get("width", 1)))
         if r["valid"]:
             groups[r["case"], r["mode"]].append(r["metrics"])
     result = {}
@@ -167,7 +177,7 @@ def main(out, *logs):
         lines += ["## Failures", ""] + ["- " + e for e in errors] + [""]
     for case, group in medians.items():
         r = next(r for r in rows if r["case"] == case)
-        lines += [f"## {case}", "", f"{r['n']:,} connections, {r['duration']} send window. "
+        lines += [f"## {case}", "", f"{r['n']:,} connections, up to {r['width']} mux carrier(s), {r['duration']} send window. "
                   + ("Mixed payloads." if case == "mixed" else f"{r['size']:,} bytes per request.")
                   + " Successful samples in column order " + " / ".join(str(group[m]["samples"]) for m in modes) + ".",
                   "", f"| Metric | {LABELS[modes[0]]} |" +

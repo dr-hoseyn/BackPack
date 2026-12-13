@@ -607,7 +607,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				}
 				var pressure func() int
 				var rtt func(time.Time) time.Duration
-				if g.localChannel.rankRTT {
+				if s.config.Mode == config.WSSMUX && s.config.MPTCPRequired {
+					pressure, rtt = network.HybridPressure(conn.NetConn(), g.localChannel.rankRTT)
+				} else if g.localChannel.rankRTT {
 					pressure, rtt = network.WSMuxPressureWithRTT(conn.NetConn())
 				} else {
 					pressure = network.WSMuxPressure(conn.NetConn())

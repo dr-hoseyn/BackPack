@@ -38,7 +38,8 @@ func verifyMPTCP(c net.Conn) error {
 	if !ok {
 		return fmt.Errorf("expected native MPTCP socket, got %T", c)
 	}
-	_, err := mptcpmux.Inspect(tcp)
+	var paths [2]mptcpmux.Path
+	_, err := mptcpmux.InspectInto(tcp, paths[:0])
 	return err
 }
 

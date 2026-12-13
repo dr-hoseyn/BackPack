@@ -2,6 +2,9 @@
 # Execute ONLY inside a disposable network and mount namespace.
 set -eu
 : "${HY_REPS:=3}"
+: "${HY_CARRIERS:=1}"
+[ "$HY_CARRIERS" -ge 1 ] && [ "$HY_CARRIERS" -le 16 ] || exit 2
+export HY_CARRIERS
 : "${HY_SECONDS:=3}"
 : "${HY_BIN:=$PWD/net.test}"
 export GOMAXPROCS=${GOMAXPROCS:-2}
@@ -17,6 +20,7 @@ grep -m1 'model name' /proc/cpuinfo
 grep 'MemTotal' /proc/meminfo
 ip -V
 tc -V
+echo "HY_CARRIERS=$HY_CARRIERS"
 echo "GOMAXPROCS=$GOMAXPROCS reps=$HY_REPS seconds=$HY_SECONDS"
 setup() {
  ip netns add bpclient
