@@ -78,6 +78,10 @@ type Config struct {
 	// Per-stripe payload budgets still bound copies held by blocked writers.
 	CompactWrites bool
 
+	// YieldForBatch gives concurrent writers one scheduling turn before
+	// sending a partially filled batch on a lightly shared v2 carrier.
+	YieldForBatch bool
+
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.
 	MaxStreamBuffer int

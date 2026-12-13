@@ -97,6 +97,35 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Paced traffic and high-delay loss experiments
+
+`BP_HYBRID_YIELD=1` is an optional scheduler experiment. It is off by
+default. Set it before a negotiated v2 Hybrid session is constructed.
+After taking the first data write from an empty scheduler, the sole sender
+can give other runnable writers one scheduling turn. This only happens
+when no second request is queued, 8 through 16 streams share that carrier
+and the payload is 257 through 8,184 bytes. Two such frames can fit the
+existing 16 KiB batch budget. The sender then uses the existing queue,
+round-robin ordering and completion paths. The change adds no waiting
+timer, new goroutines or change to the wire format. A scheduler turn has
+no fixed upper latency bound.
+
+The light-traffic comparison used 16 paced streams on two carriers with
+`BP_HYBRID_SHORT_WRITES=1`, `BP_HYBRID_GROW_WINDOW=1`,
+`BP_HYBRID_COMPACT=1` and `BP_HYBRID_CC=cubic`. The control used the same
+two carriers with the yield switch off. The prior configuration used eight
+carriers. Actual workloads may distribute streams unevenly. An idle group
+of registered streams still counts toward the threshold. In particular,
+a CPU gain under synchronized bursts does not predict a gain for isolated
+writes or a stream with a tight latency budget.
+
+High-delay tests used eight carriers with yielding disabled. The Linux
+route retransmission floor belongs only to the disposable test namespaces.
+The switch does not change it, acknowledge packets early, replay data,
+reassign established streams or choose a congestion algorithm dynamically.
+See [the measurements](BENCHMARK_REPORT.md#paced-cpu-and-long-delay-loss)
+for the costs of earlier retransmission and the limits of these profiles.
+
 ## Hybrid queue and congestion experiments
 
 Two optional environment settings were evaluated in the single-link lab.

@@ -262,6 +262,19 @@ func (s *Session) growFrameQueue() bool {
 	return true
 }
 
+// A scheduler handoff can let other runnable writers share one TLS record.
+// Never yield for a lone stream, a control frame, a full batch or bulk data.
+func (s *Session) yieldForBatch(r writeRequest) bool {
+	if !s.config.YieldForBatch || s.config.Version != 2 || r.frame.cmd != cmdPSH ||
+		len(r.frame.data) <= smallFrameLimit || r.wireSize() > batchBytes/2 || len(s.shaper) != 0 {
+		return false
+	}
+	// The paced screen showed a CPU regression with only two streams
+	// per carrier. Keep this opt-in path out of high fan-out sessions.
+	n := s.fanout.Load()
+	return n >= 8 && n <= 16
+}
+
 // A single owner can schedule and send without waking another goroutine.
 func (s *Session) sendFramed(w frameBatchWriter) {
 	defer s.finishShaper()
@@ -288,6 +301,9 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 			case <-s.die:
 				return
 			case r := <-s.shaper:
+				if s.yieldForBatch(r) {
+					runtime.Gosched()
+				}
 				// Give ready producers one scheduling turn on a busy carrier.
 				// Never sleep, spin or wait for a second request.
 				if q.preferShort && r.frame.cmd == cmdPSH && len(r.frame.data) <= smallFrameLimit && s.fanout.Load() >= 256 {

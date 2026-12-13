@@ -56,6 +56,7 @@ func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
 	cfg.PreferShortWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_SHORT_WRITES") == "1"
 	cfg.GrowReceiveWindow = cfg.BatchWrites && os.Getenv("BP_HYBRID_GROW_WINDOW") == "1"
 	cfg.CompactWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_COMPACT") == "1"
+	cfg.YieldForBatch = cfg.BatchWrites && os.Getenv("BP_HYBRID_YIELD") == "1"
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux
