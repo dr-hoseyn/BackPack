@@ -77,14 +77,21 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 	}
 	cfg := WSMuxSessionConfig(2, MuxSettings{MaxFrameSize: hybridFrameSize(t), MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: window}, true)
 	wire := WSMuxAnnouncementStream(server)
+	peerWire := WSMuxStream(client)
+	peerCfg := *cfg
 	if mode == "hybrid" {
+		// Run the same role-specific configuration as independent peers.
 		EnableHybridBatching(cfg, wire)
+		EnableHybridBatching(&peerCfg, peerWire)
+		if os.Getenv("HY_ISOLATED") == "1" {
+			t.Logf("yield opener=%t responder=%t", cfg.YieldForBatch, peerCfg.YieldForBatch)
+		}
 	}
 	a, err := NewWatchedWSMuxSession(wire, server.NetConn(), cfg, smux.Client, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := NewWatchedWSMuxSession(WSMuxStream(client), client.NetConn(), cfg, smux.Server, nil)
+	b, err := NewWatchedWSMuxSession(peerWire, client.NetConn(), &peerCfg, smux.Server, nil)
 	if err != nil {
 		a.Close()
 		t.Fatal(err)
@@ -617,6 +624,9 @@ func TestHybridSample(t *testing.T) {
 		result["latency_kind"] = "write"
 	}
 	result["frame_limit"] = hybridFrameSize(t)
+	if mode == "hybrid" && os.Getenv("HY_ISOLATED") == "1" {
+		result["yield_policy"] = os.Getenv("BP_HYBRID_YIELD")
+	}
 	if pair.carrier != nil {
 		for _, p := range pool {
 			cc := labCongestion(p.carrier)

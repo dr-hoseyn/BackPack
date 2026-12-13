@@ -97,6 +97,28 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Light traffic tail latency
+
+Set `BP_HYBRID_YIELD=responder` before constructing a strict framed v2
+Hybrid session to let only the stream acceptor yield to other ready writers.
+Here the dialing tunnel client accepts reverse streams. The reverse server
+opens them using the announcement or admission path. It sends immediately
+under this setting. Both peers can use the same setting without a wire change.
+The option applies by stream role, regardless of traffic direction. It does
+not detect response packets, negotiate settings or retune an active carrier.
+
+The existing value `1` permits yielding at either end. Unset, `0` and
+unrecognized values leave it disabled. Only an otherwise empty sender with
+8 to 16 registered streams and 257 to 8,184 payload bytes is eligible.
+Deadlines, admission, frame ownership, batch size and completion behavior
+are unchanged. A scheduling turn has no guaranteed upper time bound.
+
+The [lab comparison](BENCHMARK_REPORT.md#tail-latency-and-high-delay-recovery)
+uses two carriers for paced bursts. It separately tests eight carriers with
+yielding disabled at 93 ms RTT and 5% random loss. The guest route timer and
+TCP recovery settings are isolated diagnostics. They are not set by the
+application. These results do not predict behavior on a physical path.
+
 ## Paced traffic and high-delay loss experiments
 
 `BP_HYBRID_YIELD=1` is an optional scheduler experiment. It is off by

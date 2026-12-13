@@ -68,6 +68,28 @@ func TestHybridCongestionScope(t *testing.T) {
 	}
 }
 
+func TestHybridResponderPolicy(t *testing.T) {
+	cfg := smux.DefaultConfig()
+	for _, policy := range []string{"1", "responder", "0", "invalid", ""} {
+		t.Setenv("BP_HYBRID_YIELD", policy)
+		for _, version := range []int{2, 1} {
+			cfg.Version = version
+			for _, opener := range []bool{false, true} {
+				EnableHybridBatching(cfg, &webSocketStream{announceOpen: opener})
+				want := version == 2 && (policy == "1" || (policy == "responder" && !opener))
+				if cfg.YieldForBatch != want {
+					t.Fatalf("policy %q v%d opener %t got %t", policy, version, opener, cfg.YieldForBatch)
+				}
+			}
+		}
+		cfg.Version = 2
+		EnableHybridBatching(cfg, (*webSocketStream)(nil))
+		if cfg.YieldForBatch || cfg.BatchWrites {
+			t.Fatal("typed nil negotiated framed writes")
+		}
+	}
+}
+
 func TestHybridAdaptiveNegotiation(t *testing.T) {
 	t.Setenv("BP_HYBRID_YIELD", "1")
 	t.Setenv("BP_HYBRID_COMPACT", "1")

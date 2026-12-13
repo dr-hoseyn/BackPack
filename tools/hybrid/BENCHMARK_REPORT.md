@@ -6,6 +6,205 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Tail latency and high-delay recovery
+
+**Decision.** The optional responder-only policy improved the median 512-byte p99 in the screen and confirmation. The 4 KiB effect was inconsistent. On the high-delay link Hybrid showed lower median p99 than WSSMux but did not reliably exceed its throughput. Keep the option off by default. The PR stays open. No external interface was attached to the guest. The experiment made no changes to any deployed tunnel, physical route or host TCP default.
+
+### Final implementation and four-mode confirmation (F)
+
+The retained option is BP_HYBRID_YIELD=responder. It applies the existing scheduler handoff only to the peer that accepts reverse streams. The opener's announcement and admission paths proceed immediately. This is decided once per session, with no new per-write timer, packet inspection, retry or synchronization. The unset default remains off. The prior value of 1 still enables the original behavior. The final guest recorded and checked both effective peer settings on each Hybrid carrier before measurement.
+
+The final comparison used three fresh repetitions per arm. Each light workload used 16 paced streams over two carriers. Hybrid reference enabled both-sided yielding. Hybrid used responder only. On the long path each encrypted mode used eight carriers and yielding was disabled. The Hybrid client used CUBIC. All modes ran under the same 10 ms minimum route retransmission timeout, and the same tcp_recovery value of 3 in both guest namespaces, verified before each loss test. This is a guest network setting and is not changed by the tunnel. Series F measured seven seconds of echoes after startup on the lossy path. Series E below shows results under the guest's original recovery setting with separate seeds. Do not combine them.
+
+#### 512-byte messages at 13 Mbps
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 3/3 | 13.14 | 10.758 | 1.306 | 3.52 | 22.69 | 24.9 | 1787 | 1315 | 0.068 | 156.3 | 0.75 |
+| Hybrid | 2 | cubic | 3/3 | 13.14 | 10.643 | 0.763 | 1.75 | 3.34 | 22.8 | 2133 | 1976 | 0.081 | 165.4 | 0.88 |
+| WSSMux | 2 | bbr | 3/3 | 13.14 | 11.862 | 0.773 | 1.68 | 1.75 | 22.6 | 3005 | 3347 | 0.079 | 130.1 | 1.22 |
+| MPTCP TLS Mux | 2 | cubic | 3/3 | 13.13 | 12.705 | 1.733 | 26.82 | 50.65 | 21.7 | 2526 | 2609 | 0.090 | 64.7 | 1.02 |
+| Native MPTCP | 16 | bbr | 3/3 | 13.14 | 8.293 | 0.502 | 1.14 | 1.28 | 20.6 | 6470 | 3260 | 0.084 | 13.7 | 0.03 |
+
+Median p99 dropped 41.6% relative to the prior Hybrid policy and the median maximum dropped 50.3%. CPU/Gbps was within 1.1% of the prior setting. Hybrid beat its prior p99 in two of three pairs. Its absolute worst observation was 3.34 ms versus 1.75 ms for WSSMux.
+
+#### 4 KiB messages at 105 Mbps
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 3/3 | 105.10 | 1.622 | 0.934 | 1.51 | 3.10 | 23.2 | 2014 | 1741 | 0.081 | 181.6 | 0.91 |
+| Hybrid | 2 | cubic | 3/3 | 105.09 | 1.629 | 0.759 | 2.28 | 2.45 | 25.0 | 2423 | 2272 | 0.089 | 225.8 | 1.06 |
+| WSSMux | 2 | bbr | 3/3 | 105.09 | 1.834 | 0.883 | 2.64 | 3.72 | 22.8 | 3524 | 3383 | 0.098 | 132.4 | 1.53 |
+| MPTCP TLS Mux | 2 | cubic | 3/3 | 105.09 | 1.665 | 0.809 | 1.43 | 1.64 | 21.8 | 2706 | 2641 | 0.094 | 115.0 | 1.11 |
+| Native MPTCP | 16 | bbr | 3/3 | 105.10 | 1.163 | 0.523 | 1.15 | 4.45 | 20.5 | 6452 | 3255 | 0.097 | 14.0 | 0.03 |
+
+The median p99 was 18.7% lower than the prior policy, but only one of three matched pairs improved. CPU/Gbps increased 0.4% and median maximum rose from 1.51 to 2.28 ms. Series G tested this again.
+
+#### 93 ms RTT with 5% loss in each direction
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 8 | cubic | 3/3 | 5.51 | 7.080 | 514.430 | 1042.87 | 1198.59 | 25.4 | 148.03 | 25 | 3 | 24.0 | 12.0 | 213.0 |
+| WSSMux | 8 | bbr | 3/3 | 6.13 | 8.353 | 582.364 | 848.79 | 1018.00 | 25.3 | 149.03 | 36 | 1 | 34.0 | 22.0 | 227.0 |
+| MPTCP TLS Mux | 8 | cubic | 3/3 | 5.88 | 7.461 | 490.514 | 615.69 | 724.15 | 24.2 | 76.22 | 16 | 0 | 22.0 | 10.0 | 206.0 |
+| Native MPTCP | 16 | bbr | 3/3 | 4.91 | 5.597 | 556.564 | 861.08 | 2025.67 | 20.5 | 184.16 | 27 | 1 | 38.0 | 8.0 | 226.0 |
+
+Hybrid achieved 11.7% lower median p99 and 15.2% lower CPU/Gbps than WSSMux. Its median throughput was 10.0% lower. Its worst observed echo took 1.20 seconds and it had three echoes lasting at least one second versus one for WSSMux. Half-second stall rates differed by only one per 10,000. MPTCP TLS Mux had the best p99 and the fewest long stalls in this run. No sender-side fix was enabled for this loss profile.
+
+#### Paired wins in F
+
+| Load | Compare Hybrid to | Pairs | Lower CPU/Gbps | Lower p99 | Lower ≥500 ms rate | Lower maximum | Higher Mbps |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pace | Hybrid reference | 3 | 1 | 1 | — | 1 | — |
+| pace | WSSMux | 3 | 3 | 1 | — | 2 | — |
+| pace | MPTCP TLS Mux | 3 | 2 | 1 | — | 0 | — |
+| pace | Native MPTCP | 3 | 0 | 1 | — | 1 | — |
+| small | Hybrid reference | 3 | 2 | 2 | — | 2 | — |
+| small | WSSMux | 3 | 2 | 1 | — | 1 | — |
+| small | MPTCP TLS Mux | 3 | 3 | 3 | — | 3 | — |
+| small | Native MPTCP | 3 | 0 | 0 | — | 1 | — |
+| long | WSSMux | 3 | 3 | 2 | 2 | 1 | 2 |
+| long | MPTCP TLS Mux | 3 | 2 | 0 | 0 | 0 | 1 |
+| long | Native MPTCP | 3 | 1 | 2 | 3 | 2 | 3 |
+
+### Light-traffic policy selection (D)
+
+Series D held socket count, offered rate and payload size fixed across the encrypted modes. Each trial issued 6,400 verified echoes on 16 streams over four seconds with synchronized 10 ms request periods. Final drain contributes to elapsed time. The 512-byte and 4 KiB tests offered about 13 and 105 Mbps respectively, counting both directions. Each mux used two carriers. Native MPTCP used 16 sockets with no TLS. The three muxes used TLS 1.3 with verified test certificates. Client CC is the observed socket algorithm on every mux carrier or on the first native socket. Hybrid used CUBIC on the dialing side in D.
+
+* Hybrid reference used the previous two-sided handoff policy. Hybrid no yield disabled the scheduler handoff at both ends. Responder only kept the previous policy on the stream acceptor and disabled it on the opener.
+* In D the Hybrid row tests the discarded burst policy at both ends. The sole sender may yield at its first eligible opportunity after a gap of at least one millisecond between opportunities. The code checks the clock. It does not sleep for one millisecond. Subsequent qualifying writes reset the gap even if they do not yield. Eligibility still requires framed v2, 8 through 16 registered streams, an empty admission queue and a data payload of 257 through 8,184 bytes. No extra buffers, new background task, changed deadlines or wire changes were introduced.
+* Timing results are specific to this guest. Use paired controls in D rather than comparing absolute CPU or p99 with historical runs from different host conditions. The 49 ms outlier remains in the first 4 KiB candidate sample. The process also recorded two TCP timeouts in that run. These counters do not identify a causal link.
+
+#### 512-byte policy screen
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 4/4 | 13.14 | 10.439 | 1.268 | 6.00 | 43.30 | 23.7 | 1716 | 1263 | 0.068 | 125.5 | 0.72 |
+| Hybrid no yield | 2 | cubic | 4/4 | 13.14 | 11.765 | 0.855 | 2.08 | 16.86 | 24.7 | 2402 | 2431 | 0.078 | 159.1 | 0.99 |
+| Hybrid | 2 | cubic | 4/4 | 13.14 | 10.499 | 0.943 | 2.77 | 5.73 | 23.7 | 1842 | 1614 | 0.070 | 154.6 | 0.80 |
+| WSSMux | 2 | bbr | 4/4 | 13.14 | 12.975 | 1.722 | 13.92 | 26.54 | 24.4 | 2921 | 3332 | 0.083 | 155.5 | 1.21 |
+| MPTCP TLS Mux | 2 | cubic | 4/4 | 13.14 | 11.546 | 0.610 | 1.37 | 10.74 | 21.8 | 2538 | 2591 | 0.082 | 63.6 | 1.02 |
+| Native MPTCP | 16 | bbr | 4/4 | 13.14 | 8.622 | 0.473 | 0.82 | 2.63 | 19.5 | 6471 | 3261 | 0.090 | 13.7 | 0.03 |
+| Responder only | 2 | cubic | 4/4 | 13.13 | 11.421 | 0.723 | 2.18 | 8.68 | 24.5 | 2161 | 1974 | 0.079 | 156.7 | 0.88 |
+
+The responder-only median p99 was 0.723 ms versus 1.268 ms with the prior policy. CPU/Gbps increased from 10.439 to 11.421. The burst arm was cheaper but had higher p99 than responder only.
+
+#### 4 KiB policy screen
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 4/4 | 105.08 | 1.540 | 0.761 | 1.18 | 1.74 | 25.0 | 2081 | 1756 | 0.081 | 192.5 | 0.93 |
+| Hybrid no yield | 2 | cubic | 4/4 | 105.08 | 1.635 | 0.738 | 2.15 | 2.43 | 24.9 | 2656 | 2630 | 0.089 | 211.0 | 1.13 |
+| Hybrid | 2 | cubic | 4/4 | 105.08 | 1.624 | 1.049 | 4.35 | 48.93 | 24.9 | 2146 | 2039 | 0.082 | 172.7 | 0.97 |
+| WSSMux | 2 | bbr | 4/4 | 105.08 | 1.723 | 0.652 | 0.94 | 1.66 | 24.8 | 3568 | 3386 | 0.094 | 154.2 | 1.54 |
+| MPTCP TLS Mux | 2 | cubic | 4/4 | 105.08 | 1.659 | 0.722 | 1.47 | 1.98 | 23.6 | 2747 | 2682 | 0.088 | 118.2 | 1.11 |
+| Native MPTCP | 16 | bbr | 4/4 | 105.08 | 1.188 | 0.500 | 1.73 | 2.95 | 20.5 | 6452 | 3256 | 0.100 | 14.0 | 0.03 |
+| Responder only | 2 | cubic | 4/4 | 105.10 | 1.589 | 0.658 | 0.95 | 1.85 | 25.0 | 2405 | 2265 | 0.085 | 193.0 | 1.04 |
+
+Responder only reduced p99 from 0.761 to 0.658 ms for a 3.2% CPU/Gbps increase. The burst arm regressed to 1.049 ms and also used more CPU. The earlier screen and this matrix motivated selecting responder only for the final build. Burst was removed.
+
+### Original guest recovery at 93 ms RTT with 5% loss (E)
+
+Series E uses eight carriers per encrypted mode and 16 concurrent workers sending 4 KiB echoes. A single bidirectional veth link received 46.5 ms delay, 2 ms jitter, a 60 Mbps ceiling and 5% random loss in each direction, starting before setup. A 10 ms minimum retransmission timeout was applied to both virtual routes for every mode. The same seed pair was reused per repetition. Different packetization and timing change which payloads suffer loss. Each trial measured eight seconds after setup. Setup failures count against reliability.
+
+The Hybrid reference requested CUBIC on its dialing socket. The Hybrid candidate requested BBR there, matching WSSMux. Neither Hybrid profile yielded on this path. This comparison tests a congestion-control choice already available to Hybrid. It does not measure a transport-level loss fix from the new sender code.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 8 | cubic | 4/4 | 5.69 | 7.894 | 526.150 | 742.40 | 1157.61 | 26.3 | 126.70 | 34 | 2 | 27.5 | 13.0 | 254.0 |
+| Hybrid | 8 | bbr | 4/4 | 5.17 | 8.316 | 529.783 | 660.90 | 1304.14 | 27.3 | 147.29 | 41 | 2 | 17.0 | 8.0 | 221.5 |
+| WSSMux | 8 | bbr | 4/4 | 5.62 | 8.421 | 572.892 | 907.82 | 965.33 | 27.2 | 157.32 | 48 | 0 | 37.5 | 21.0 | 277.5 |
+| MPTCP TLS Mux | 8 | cubic | 4/4 | 5.48 | 7.230 | 501.784 | 825.28 | 1311.45 | 25.2 | 106.90 | 29 | 1 | 33.0 | 16.5 | 251.0 |
+| Native MPTCP | 16 | bbr | 4/4 | 4.94 | 5.361 | 578.076 | 813.75 | 1071.11 | 19.6 | 145.92 | 39 | 1 | 37.5 | 9.5 | 254.5 |
+
+Under the guest's original recovery setting, the CUBIC reference delivered 5.69 Mbps with 526 ms p99 versus WSSMux at 5.62 Mbps and 573 ms. The throughput gap was small. The CUBIC reference recorded two echoes lasting at least one second versus none for WSSMux. Switching to BBR did not improve the rate or p99 over CUBIC. We kept CUBIC for the final test and used the same recovery setting for every mode in F.
+
+### Paired results for the D and E candidates
+
+Counts show how many matched successful repetitions favored the Hybrid candidate over the listed comparator. Same-rate rows omit throughput and half-second counts. Ties are not wins. A lower median with few paired wins is weak evidence.
+
+| Load | Compare Hybrid to | Pairs | Lower CPU/Gbps | Lower p99 | Lower ≥500 ms rate | Lower maximum | Higher Mbps |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pace | Hybrid reference | 4 | 2 | 0 | — | 0 | — |
+| pace | Hybrid no yield | 4 | 2 | 0 | — | 1 | — |
+| pace | Responder only | 4 | 2 | 0 | — | 0 | — |
+| pace | WSSMux | 4 | 3 | 0 | — | 0 | — |
+| pace | MPTCP TLS Mux | 4 | 2 | 0 | — | 0 | — |
+| pace | Native MPTCP | 4 | 0 | 0 | — | 0 | — |
+| small | Hybrid reference | 4 | 2 | 3 | — | 3 | — |
+| small | Hybrid no yield | 4 | 4 | 2 | — | 2 | — |
+| small | Responder only | 4 | 4 | 2 | — | 2 | — |
+| small | WSSMux | 4 | 4 | 3 | — | 4 | — |
+| small | MPTCP TLS Mux | 4 | 4 | 0 | — | 2 | — |
+| small | Native MPTCP | 4 | 0 | 0 | — | 0 | — |
+| long | Hybrid reference | 4 | 1 | 2 | 2 | 2 | 0 |
+| long | WSSMux | 4 | 1 | 3 | 3 | 3 | 0 |
+| long | MPTCP TLS Mux | 4 | 1 | 0 | 0 | 3 | 0 |
+| long | Native MPTCP | 4 | 0 | 4 | 2 | 3 | 4 |
+
+### Screens used to choose candidates
+
+**A. Congestion and recovery.** Each row used eight Hybrid carriers, a 10 ms route floor and a six-second measurement. Hybrid reference used CUBIC on the dialer. BBR client changed the dialer only. BBR both also changed the isolated server namespace default. Server socket readback was not available. Recovery 3 set tcp_recovery to 3 in both test namespaces with CUBIC. It increased throughput in this screen but also increased process CPU/Gbps and did not improve p99. Client BBR reduced the median frequency of half-second stalls at a throughput cost. This motivated a separate test against WSSMux with fresh seeds.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 8 | cubic | 3/3 | 5.65 | 6.697 | 505.676 | 840.58 | 1027.98 | 25.4 | 125.22 | 24 | 1 | 20.0 | 13.0 | 179.0 |
+| BBR client | 8 | bbr | 3/3 | 5.43 | 6.821 | 481.342 | 910.63 | 1003.62 | 27.3 | 77.97 | 13 | 1 | 18.0 | 4.0 | 154.0 |
+| Recovery 3 | 8 | cubic | 3/3 | 6.07 | 9.502 | 516.569 | 703.89 | 850.46 | 27.3 | 120.27 | 22 | 0 | 21.0 | 9.0 | 173.0 |
+| BBR both | 8 | bbr | 3/3 | 4.83 | 11.272 | 537.667 | 782.27 | 887.61 | 27.1 | 150.86 | 19 | 0 | 16.0 | 11.0 | 134.0 |
+
+**B. Sender scheduling.** Each four-second paced arm used two carriers. Hybrid reference enabled the previous yield on both peers. Opener only and Responder only used that option on one peer. Burst required a gap at both ends. The responder-only and burst arms were both retained for confirmation. Their rankings varied by payload size.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 3/3 | 13.14 | 10.871 | 0.899 | 3.21 | 3.58 | 22.9 | 1695 | 1248 | 0.061 | 146.2 | 0.71 |
+| Hybrid no yield | 2 | cubic | 3/3 | 13.14 | 12.013 | 0.832 | 2.41 | 4.20 | 24.6 | 2332 | 2380 | 0.082 | 162.6 | 0.97 |
+| Opener only | 2 | cubic | 3/3 | 13.14 | 10.695 | 0.804 | 3.17 | 27.60 | 24.7 | 2054 | 1789 | 0.069 | 139.7 | 0.85 |
+| Responder only | 2 | cubic | 3/3 | 13.14 | 11.153 | 0.664 | 1.41 | 2.55 | 24.9 | 2159 | 1994 | 0.075 | 150.6 | 0.89 |
+| Burst | 2 | cubic | 3/3 | 13.14 | 10.165 | 0.778 | 1.43 | 1.77 | 24.9 | 1918 | 1680 | 0.063 | 169.8 | 0.81 |
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 3/3 | 105.10 | 1.281 | 0.816 | 15.31 | 24.89 | 25.1 | 2276 | 1815 | 0.071 | 187.3 | 0.96 |
+| Hybrid no yield | 2 | cubic | 3/3 | 105.08 | 1.742 | 0.797 | 1.52 | 1.88 | 25.0 | 2637 | 2597 | 0.088 | 195.4 | 1.12 |
+| Opener only | 2 | cubic | 3/3 | 105.08 | 1.604 | 1.233 | 3.10 | 14.34 | 25.0 | 2417 | 2148 | 0.081 | 180.5 | 1.03 |
+| Responder only | 2 | cubic | 3/3 | 105.09 | 1.599 | 0.751 | 1.52 | 1.66 | 25.0 | 2435 | 2276 | 0.081 | 202.0 | 1.04 |
+| Burst | 2 | cubic | 3/3 | 105.08 | 1.523 | 0.962 | 3.19 | 3.29 | 25.1 | 2145 | 2044 | 0.079 | 170.1 | 0.97 |
+
+**C. Additional control traffic.** An isolated diagnostic build changed only the smux keepalive interval from 20 seconds to 40 or 80 ms. More frequent NOPs changed loss recovery, with additional writes and fewer delivered payload bytes. At 40 ms the median half-second stall rate decreased about 40%, but CPU/Gbps rose roughly 92% and throughput fell 19%. The diagnostic code was removed before D and E.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 8 | cubic | 3/3 | 5.58 | 6.528 | 550.165 | 828.32 | 1052.31 | 27.2 | 150.38 | 21 | 2 | 20.0 | 9.0 | 182.0 |
+| 40 ms NOP | 8 | cubic | 3/3 | 4.53 | 12.504 | 499.602 | 644.31 | 857.89 | 27.5 | 90.29 | 13 | 0 | 29.0 | 16.0 | 233.0 |
+| 80 ms NOP | 8 | cubic | 3/3 | 5.07 | 9.802 | 502.316 | 682.61 | 711.19 | 27.3 | 120.48 | 18 | 0 | 35.0 | 23.0 | 242.0 |
+
+### Five further matched comparisons (G)
+
+After F, two results warranted additional paired checks. The median 4 KiB p99 fell, but only one of three matched pairs improved. Hybrid had lower median loss throughput than WSSMux despite winning two of three pairs. We therefore ran five new pairs for each of those two comparisons with the same final executable, the same namespace settings and the same workload durations. Order alternated between repetitions. These follow-ups are kept separate from F.
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Read/s | Write/s | Kernel cores | B/op | Alloc/op |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid reference | 2 | cubic | 5/5 | 105.09 | 1.540 | 0.790 | 1.57 | 14.72 | 25.0 | 2032 | 1742 | 0.076 | 197.2 | 0.92 |
+| Hybrid | 2 | cubic | 5/5 | 105.09 | 1.626 | 0.811 | 3.40 | 6.36 | 25.0 | 2417 | 2268 | 0.089 | 194.9 | 1.05 |
+
+| Arm | Sockets | Client CC | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | ≥500 ms per 10k | ≥500 ms total | ≥1s total | RTO | Spurious RTO | Retransmits |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid | 8 | cubic | 5/5 | 5.61 | 8.181 | 506.473 | 713.73 | 1500.53 | 27.4 | 143.08 | 58 | 2 | 27.0 | 12.0 | 213.0 |
+| WSSMux | 8 | bbr | 5/5 | 5.67 | 8.243 | 620.178 | 1030.45 | 1804.73 | 26.7 | 207.67 | 60 | 5 | 29.0 | 15.0 | 225.0 |
+
+In G the responder-only 4 KiB p99 was lower in four of five pairs but the group median rose 2.6%, from 0.790 to 0.811 ms. CPU/Gbps increased 5.5% and the median maximum rose to 3.40 ms. The two statistics answer different questions. The median of each group need not be the same trial, and paired win counts omit effect size. Across the eight comparable F and G pairs the descriptive 4 KiB p99 medians were 0.785 versus 0.862 ms with 5.3% higher CPU/Gbps. The result is not consistent enough to promise an improvement.
+
+On the lossy path G showed 18.3% lower p99, 30.7% lower median maximum and 1.1% lower throughput for Hybrid versus WSSMux. Across all eight matched F and G tests, using identical durations, carrier counts and guest recovery settings, Hybrid delivered 5.59 versus 5.77 Mbps, 510 versus 601 ms p99, and 8.07 versus 8.31 CPU/Gbps. It won three of eight throughput pairs, five of eight p99 pairs and seven of eight CPU/Gbps pairs. The median rate of half-second stalls was 146 versus 178 per 10,000 but only four of eight pairs improved. These combined figures are supplementary. The dashboard shows the four-mode confirmation F only.
+
+### Measurement and checks
+
+189 attempts, 189 successful. Series A through C used three repetitions per arm. F used three, G used five, and D and E used four each, with reordered arms and independent seed groups. Medians require three successes. Failed runs are preserved and excluded from medians. The longest TestHybridSample time was 24.09 seconds. The Go and external limits were 110 and 120 seconds per sample. Linux go vet passed for smux and the network package. The first race link exhausted disk space. After compressing existing lab binaries and verifying their hashes, the race suites ran. One repeat of TestHybridCompactQueue failed its queue-full assertion. Observing an empty channel allowed the sender to collect further admissions before starting its first blocked write. The revised test reads the header and leaves one payload byte blocked before filling the queue. No production queue logic changed. A subsequent guest boot encountered an IO-APIC timer error before running tests. On reboot the short smux and selected network suites passed with no race report, including 111 consecutive passes of the corrected queue test. The scope, delivery and timeout tests passed 11 runs each. Nine tests skipped under short mode or missing scenario prerequisites, including carrier failure, path rejoin, shaper stress and health sampling. The failed test and guest logs are preserved separately from timed trials.
+
+* CPU/Gbps counts process CPU cores per delivered Gbps for both peers plus the driver. Kernel cores use process system time. Calls/s use syscr and syscw from /proc/self/io. B/op and Alloc/op use Go runtime allocation counters. RSS was sampled during the run. Max is the median of run maxima, Worst the longest operation seen. Stall rates report median counts per 10,000 completed operations, and totals sum all successful runs. Retransmit and timeout counters combine both namespaces.
+* The environment used QEMU WHPX with Linux 6.18.60, eight virtual CPUs, Go 1.26.12 and GOMAXPROCS 8 on an i7-11370H host. Each MPTCP socket required one established subflow. No physical multipath claims are made. Short synchronized trials and WHPX interrupt warnings limit the precision of small differences. The settings were fixed before each measurement. All modes used the same topology. Every mux carried TLS 1.3 with verified test certificates. Native MPTCP used plaintext with one socket per worker. In each light workload, 16 synchronized workers sent 100 messages per second each for four seconds. Echo throughput counts both directions. Each long-path test injected 5% loss and 46.5 ms delay with 2 ms jitter and a 60 Mbps ceiling per direction from startup. No external servers were involved.
+* [Run-level results](hybrid7-summary.json) and [configuration notes](README.md#light-traffic-tail-latency) accompany the report. Raw timings, scripts, hashes and failed attempts are preserved in the lab evidence archive.
+
 ## Paced CPU and long-delay loss
 
 **Decision.** For the tested paced bursts, two carriers and the opt-in scheduler handoff reduced CPU at an identical offered rate. Higher p99 limits its use for latency-sensitive traffic. On a lossy link the CUBIC client improved throughput versus the prior BBR profile. A lower route floor reduced the longest observed stalls but raised timeout counts. WSSMux still had the best loss result. Keep the scheduler option disabled by default and leave the PR open. This test series changed only local source and disposable guests.

@@ -40,13 +40,15 @@ func TestHybridCompactQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending = append(pending, first)
-	for len(s.shaper) != 0 {
-		select {
-		case <-timeout:
-			t.Fatal("sender did not start")
-		default:
-			runtime.Gosched()
-		}
+	// An empty channel only means the sender took the first request.
+	// It can still pull more requests into that batch. Read exactly its
+	// header to pin the sender in net.Pipe.Write with one byte outstanding.
+	if err := d.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var header [headerSize]byte
+	if _, err := io.ReadFull(d, header[:]); err != nil || header[1] != cmdPSH {
+		t.Fatal("sender did not start data write", err, header)
 	}
 	for i := 1; i <= cap(s.shaper); i++ {
 		ch, err := next(i, timeout)

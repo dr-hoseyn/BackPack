@@ -51,12 +51,16 @@ func hybridCongestion(hybrid bool) string {
 // EnableHybridBatching only changes a negotiated per-carrier config.
 // Raw legacy peers and v1 retain the original sender.
 func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {
-	_, framed := wire.(*webSocketStream)
-	cfg.BatchWrites = cfg.Version == 2 && framed
+	stream, framed := wire.(*webSocketStream)
+	cfg.BatchWrites = cfg.Version == 2 && framed && stream != nil
 	cfg.PreferShortWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_SHORT_WRITES") == "1"
 	cfg.GrowReceiveWindow = cfg.BatchWrites && os.Getenv("BP_HYBRID_GROW_WINDOW") == "1"
 	cfg.CompactWrites = cfg.BatchWrites && os.Getenv("BP_HYBRID_COMPACT") == "1"
-	cfg.YieldForBatch = cfg.BatchWrites && os.Getenv("BP_HYBRID_YIELD") == "1"
+	// Both the announcement and admission streams open reverse streams.
+	// With "responder", send the request immediately and allow only the
+	// accepting peer to yield once to other ready response writers.
+	policy := os.Getenv("BP_HYBRID_YIELD")
+	cfg.YieldForBatch = cfg.BatchWrites && (policy == "1" || (policy == "responder" && !stream.announceOpen))
 }
 
 // ValidateWSMuxSessionSettings checks every enabled reverse WebSocket mux
