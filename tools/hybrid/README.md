@@ -9,6 +9,12 @@ Set the same keys in the existing server and client TOML tables.
 | A. WSSMux | "wssmux" | false | false |
 | B. Independent native connections | "tcp" | true | true |
 | C. Shared WebSocket carriers | "wssmux" | true | true |
+| D. MPTCP TLS Mux | "mptcpmux" | omit | omit |
+
+Mode D uses the existing strict TLS 1.3 and smux v2 transport. Follow the
+[separate TLS and identity settings](../../docs/mptcp.md#experimental-strict-reverse-transport).
+The benchmark uses that engine's TLS wrapper and secure mux settings on a shared
+MPTCP socket, without WebSocket encapsulation.
 
 Mode B uses the native reverse TCP protocol with no application multiplexing
 and no TLS. Use it only where that protection model is appropriate.
@@ -42,6 +48,13 @@ for endpoint provisioning. The app does not set routes or kernel parameters.
 A lost subflow can be recovered inside Linux. A completely lost carrier
 terminates its streams. New streams can use a replacement carrier. No replay.
 
+On a strict framed v2 WSSMux session, the sender takes up to 16 ready frames
+in round-robin order within 16 KiB, allowing one larger frame to make progress.
+It never waits to fill a batch. A fixed array references existing payloads for
+one synchronous WebSocket write. A bounded semaphore hands released payload
+slots to waiting writers. The payload budget stays at 2,049 per session.
+v1 and unframed peers retain the single-frame path. No wire flags were added.
+
 To roll back C, drain traffic, clear both flags on both peers, and restart
 them with the original WSSMux settings. Do not mix strict and plain peers.
 Mode B also requires restoring the original WSSMux transport and TLS settings.
@@ -57,8 +70,14 @@ the two peers. Review the checkout before running privileged tests.
 
 ```sh
 HY_REPS=3 HY_SECONDS=2 GOMAXPROCS=2 bash tools/hybrid/run.sh /tmp/hybrid-results
+HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-scale
+HY_AB=1 HY_CASES=c25k HY_SECONDS=6 HY_REPS=4 bash tools/hybrid/run.sh /tmp/hybrid-paired
 HY_CASES='failure loss unequal' HY_REPS=3 bash tools/hybrid/run.sh /tmp/hybrid-wan
 ```
+
+The default suite rotates all four modes. HY_AB=1 alternates the order of
+Hybrid with the previous single-frame sender and optimized Hybrid. This
+switch is confined to the benchmark.
 
 Use a new directory each time. The runner records build information and
 writes raw.log, results.json and BENCHMARK_REPORT.md. It exits nonzero
@@ -68,9 +87,9 @@ output directory. Combine only runs from matching environments.
 
 Each case uses a fresh process, new network namespaces and two veth pairs.
 The server signals its second address. The client can add one subflow.
-Both mux modes use the repository's TLS WebSocket carrier fixture and
+A and C use the repository's TLS WebSocket carrier fixture and
 production watched sessions. Mode B dials a separate strict tunnel socket
-per worker. Every initial native socket and the shared hybrid carrier must
+per worker. Every initial native socket and the carriers of C and D must
 establish at least two subflows. During churn, replacements must negotiate
 MPTCP but may close before the second subflow joins. The test verifies
 worker identity, sequence and all payload bytes. Sample windows exclude
@@ -86,6 +105,20 @@ logical connections. HY_SECONDS is bounded to 1–480. The outage is fixed at
 The harness records TCP and MPTCP out-of-order queue events. Read and write system call rates come from /proc/self/io and include
 measurement I/O. Total syscall counts and physical packet ordering require
 separate instrumentation.
+
+## Diagnosing native setup failure
+
+Check the failed sample's setup_counters in results.json. A positive
+MPTcpExt:MPFallbackTokenInit in fresh namespaces is evidence of a kernel
+token allocation failure. This is separate from application authentication.
+Compare the boot log's MPTCP token hash table size, MPJoinAckRx, file
+descriptor headroom and available memory. Two namespaces in one guest
+share a kernel. Every live native connection consumes tokens at both ends.
+A hash bucket can reach its limit before the table fills. See the
+[Linux 6.18 implementation](https://raw.githubusercontent.com/gregkh/linux/linux-6.18.y/net/mptcp/token.c).
+Size both endpoint hosts separately and repeat the target concurrency test
+before deployment. A measured fallback invalidates a strict sample.
+Keep strict checks enabled. A shared carrier avoids per-stream tokens.
 
 ## Correctness
 
@@ -103,6 +136,7 @@ go test ./internal/manage/tunnelspec -run '^TestStrictTransportRender$'
 
 To check actual removal and recreation of the secondary subflow separately
 from a temporary link outage, run the following in a disposable Linux guest.
+For D, add HY_REJOIN_MODE=mptcpmux alongside HY_REJOIN=1 in a fresh run.
 The test requires the same carrier and eight logical streams to carry verified
 payloads across an established path count of 2, 1, 2 and 2 again.
 

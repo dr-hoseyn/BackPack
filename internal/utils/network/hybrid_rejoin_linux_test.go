@@ -17,7 +17,15 @@ func TestHybridRejoin(t *testing.T) {
 	if os.Getenv("HY_ISOLATED") != "1" || os.Getenv("HY_REJOIN") != "1" {
 		t.Skip("requires tools/hybrid/suite.sh namespaces")
 	}
-	p := makeHybridPair(t, "hybrid")
+	mode := os.Getenv("HY_REJOIN_MODE")
+	if mode == "" {
+		mode = "hybrid"
+	}
+	if mode != "hybrid" && mode != "mptcpmux" {
+		t.Fatal("expected hybrid or mptcpmux")
+	}
+	t.Logf("rejoin transport %s", mode)
+	p := makeHybridPair(t, mode)
 	var peers sync.WaitGroup
 	peers.Go(func() {
 		for {

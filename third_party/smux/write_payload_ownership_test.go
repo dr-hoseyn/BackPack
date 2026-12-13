@@ -35,6 +35,10 @@ func (w *heldPayloadWire) WriteBuffers(frame [][]byte) (int, error) {
 	return written, nil
 }
 
+func (w *heldPayloadWire) WriteFrameBatch(parts [][]byte) (int, error) {
+	return w.WriteBuffers(parts)
+}
+
 func TestQueuedWritePayloadLimitPreservesControlAdmission(t *testing.T) {
 	sess := &Session{
 		shaper:            make(chan writeRequest, 2),
@@ -63,7 +67,7 @@ func TestQueuedWritePayloadLimitPreservesControlAdmission(t *testing.T) {
 }
 
 func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
-	for name, version := range map[string]int{"v1": 1, "v2": 2} {
+	for name, version := range map[string]int{"v1": 1, "v2": 2, "hybrid": 2} {
 		t.Run(name, func(t *testing.T) {
 			a, b := net.Pipe()
 			t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
@@ -72,6 +76,7 @@ func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
 			t.Cleanup(release)
 			cfg := DefaultConfig()
 			cfg.Version = version
+			cfg.BatchWrites = name == "hybrid"
 			cfg.KeepAliveDisabled = true
 			client, err := Client(wire, cfg)
 			if err != nil {
