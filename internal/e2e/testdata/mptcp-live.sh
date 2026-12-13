@@ -32,6 +32,21 @@ done
 ip netns exec bpclient ip mptcp endpoint add 10.222.0.1 dev c2 subflow fullmesh
 ip netns exec bpserver ip mptcp endpoint add 10.222.0.2 dev s2 signal
 if [[ ${BP_MUX_PATHS:-0} == 1 ]]; then
+  if [[ ${BP_MATRIX:-0} == 1 ]]; then
+    export BP_MUX_STREAMS=${BP_MUX_STREAMS:-8} BP_MUX_DURATION=${BP_MUX_DURATION:-5s} BP_WORKLOAD=${BP_WORKLOAD:-mixed} BP_MBPS=${BP_MBPS:-100}
+    for path in 1 2; do
+      rate=100mbit delay=5ms
+      if [[ $path == 2 ]]; then rate=40mbit delay=20ms; fi
+      for side in client server; do
+        ip netns exec "bp$side" tc qdisc replace dev "${side:0:1}$path" root netem limit 128 delay "$delay" 1ms loss 0.1% rate "$rate"
+      done
+    done
+    for mode in wssmux tcp-tls mptcp-tls mptcpmux; do
+      ip netns exec bpclient "$TESTBIN" -test.run "^TestMPTCPTransportMatrix$/^$mode$" -test.v -test.timeout "${BP_TIMEOUT:-2m}"
+      for side in client server; do ip netns exec "bp$side" tc -s qdisc show; done
+    done
+    exit 0
+  fi
   export BP_MUX_STREAMS=16 BP_MUX_DURATION=6s BP_MUX_SIZE=16384 GOMAXPROCS=4
   for scenario in equal asymmetric; do
     echo "SCENARIO $scenario"
@@ -71,6 +86,11 @@ ip netns exec bpclient ss -tni '( dport = :45000 )'
 [[ -f "$W/negotiated" && "$subflows" -ge 2 ]] || { cat "$W/client.log"; echo 'No independent second subflow'; exit 1; }
 ip -n bpclient link set c1 down
 touch "$W/primary-down"
+if [[ ${BP_RESTORE:-0} == 1 ]]; then
+  sleep 1
+  ip -n bpclient link set c1 up
+  touch "$W/restored"
+fi
 if ! wait "$client"; then cat "$W/client.log" "$W/server.log"; exit 1; fi
 if ! wait "$server"; then cat "$W/server.log"; exit 1; fi
 cat "$W/client.log" "$W/server.log"

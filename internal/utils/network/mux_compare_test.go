@@ -45,41 +45,8 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 	// Keep the listener for MP_JOIN handshakes arriving after the initial
 	// connection. With nonzero RTT these can arrive after this helper returns.
 	t.Cleanup(func() { l.Close() })
-	var d net.Dialer
-	d.SetMultipathTCP(multi)
-	client, err := d.DialContext(t.Context(), "tcp", addr)
-	check(err)
-	server, err := l.Accept()
-	check(err)
 	cert, key := writeTestPair(t, t.TempDir())
-	done := make(chan error, 1)
-	if multi {
-		s, err := mptcpmux.Server(cert, key)
-		check(err)
-		c, err := mptcpmux.Client("", "nothing.invalid", cert, 5*time.Second)
-		check(err)
-		go func() {
-			var e error
-			server, e = s.Wrap(t.Context(), server)
-			done <- e
-		}()
-		client, err = c.Wrap(t.Context(), client)
-		check(err)
-		check(<-done)
-	} else {
-		pair, err := tls.LoadX509KeyPair(cert, key)
-		check(err)
-		roots := x509.NewCertPool()
-		leaf, err := x509.ParseCertificate(pair.Certificate[0])
-		check(err)
-		roots.AddCert(leaf)
-		s := tls.Server(server, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13})
-		c := tls.Client(client, &tls.Config{ServerName: "nothing.invalid", RootCAs: roots, MinVersion: tls.VersionTLS13})
-		go func() { done <- s.HandshakeContext(t.Context()) }()
-		check(c.HandshakeContext(t.Context()))
-		check(<-done)
-		server, client = s, c
-	}
+	server, client := comparisonWire(t, l, addr, multi, cert, key)
 	cfg := SmuxConfig(2, settings)
 	if mode == "mptcpmux" || mode == "tcp-tuned" {
 		cfg = SecureMuxConfig(settings)
@@ -257,4 +224,50 @@ func compareCarriers(t *testing.T, listen comparisonListener) {
 			t.Logf("streams=%d duration=%.3fs ops=%d Mbps=%.2f cpu_s=%.3f cpu_s/GB=%.3f heap_MiB=%.2f allocs/op=%.2f goroutines=%d fd=%d p50=%s p95=%s p99=%s sockets=%+v", n, seconds, total, gb*8000/seconds, cpu, cpu/gb, float64(after.HeapAlloc)/(1<<20), float64(after.Mallocs-before.Mallocs)/float64(total), g, len(fds), lat[len(lat)/2], lat[len(lat)*95/100], lat[len(lat)*99/100], snapshot.Sockets)
 		})
 	}
+}
+
+func comparisonWire(t *testing.T, l net.Listener, addr string, multi bool, cert, key string) (net.Conn, net.Conn) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var d net.Dialer
+	d.SetMultipathTCP(multi)
+	client, err := d.DialContext(t.Context(), "tcp", addr)
+	check(err)
+	server, err := l.Accept()
+	check(err)
+	done := make(chan error, 1)
+	if multi {
+		s, err := mptcpmux.Server(cert, key)
+		check(err)
+		c, err := mptcpmux.Client("", "nothing.invalid", cert, 5*time.Second)
+		check(err)
+		go func() {
+			var e error
+			server, e = s.Wrap(t.Context(), server)
+			done <- e
+		}()
+		client, err = c.Wrap(t.Context(), client)
+		check(err)
+		check(<-done)
+	} else {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		check(err)
+		roots := x509.NewCertPool()
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		check(err)
+		roots.AddCert(leaf)
+		s := tls.Server(server, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13})
+		c := tls.Client(client, &tls.Config{ServerName: "nothing.invalid", RootCAs: roots, MinVersion: tls.VersionTLS13})
+		go func() { done <- s.HandshakeContext(t.Context()) }()
+		check(c.HandshakeContext(t.Context()))
+		check(<-done)
+		server, client = s, c
+	}
+
+	return server, client
 }

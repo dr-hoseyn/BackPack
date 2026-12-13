@@ -11,6 +11,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func init() { matrixNetwork = pathListener }
+
 // The listening socket retains its network namespace across accept calls.
 // The client and the test harness stay in bpclient. This lets both ends use
 // exactly the same measured workload as the loopback comparison.
