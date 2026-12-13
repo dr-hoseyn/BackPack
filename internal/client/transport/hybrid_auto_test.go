@@ -8,7 +8,7 @@ func TestHybridAutoGrowth(t *testing.T) {
 		cpu                                    bool
 		want                                   int
 	}{
-		{2, 10, 2, 2, 2, true, 4}, {4, 10, 2, 4, 4, true, 8}, {8, 10, 2, 8, 8, true, 10},
+		{8, 14, 2, 8, 8, true, 14}, {2, 10, 2, 2, 2, true, 4}, {4, 10, 2, 4, 4, true, 8}, {8, 10, 2, 8, 8, true, 10},
 		{4, 10, 2, 3, 3, true, 4}, {4, 10, 2, 4, 3, true, 4}, {4, 10, 2, 4, 4, false, 4},
 		{4, 10, 0, 4, 4, true, 4}, {10, 2, 2, 10, 10, true, 10},
 	} {

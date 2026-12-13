@@ -77,7 +77,7 @@ func TestHybridAutoTransition(t *testing.T) {
 		}
 		want, peers := 2, 0
 		if phase == "delay" {
-			want, peers = 10, 4
+			want, peers = 14, 4
 		}
 		started := time.Now()
 		before := ops.Load()

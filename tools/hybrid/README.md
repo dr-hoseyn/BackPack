@@ -100,9 +100,9 @@ limitations and measured stall rates.
 ## Automatic Hybrid
 
 For an isolated trial, set `BP_HYBRID_AUTO=1` on both endpoints of mode C
-with negotiated framed smux v2. Set the client pool floor to 2 and allow at
-least 10 carriers to reproduce the tested range. The experiment used a
-ceiling of 16. For the other independent switches it used
+with negotiated framed smux v2. Set the client pool floor to 2 and allow a
+ceiling of 16 to reproduce the full tested range. Lower ceilings still cap
+the target. For the other independent switches it used
 `BP_HYBRID_COMPACT=1`, `BP_HYBRID_SHORT_WRITES=1` and
 `BP_HYBRID_GROW_WINDOW=1`. Auto overrides the Hybrid CC hint with CUBIC on
 new data dials and controls direct batching, medium-frame ownership and
@@ -116,7 +116,8 @@ matching observations, within the configured floor and ceiling.
 
 | Observation | Preferred carriers |
 |---|---:|
-| At least half the measured sockets stalled or at RTT ≥60 ms | Up to 10, capped by the active stream count |
+| At least two measured sockets, all stalled or at RTT ≥60 ms | Up to 14, capped by the active stream count |
+| Otherwise at least half the measured sockets stalled or at RTT ≥60 ms | Up to 10, capped by the active stream count |
 | Otherwise ≥128 Mbps total and ≥32 Mbps per stream | Up to 3, capped by the active stream count |
 | Other measured traffic | 2 |
 | No useful readings, idle, or more than 64 streams | Existing pool logic |
@@ -134,9 +135,13 @@ responder-only yielding when eligible. Changes after setup need two
 agreeing observations. Between thresholds the sender retains its state.
 No per-stream polling or background probe traffic is added.
 
-See the [eight-vCPU results](BENCHMARK_REPORT.md#automatic-hybrid-pool-and-sender)
+See the [eight-vCPU results](BENCHMARK_REPORT.md#carrier-isolation-and-burst-scheduling)
 for measured limits. The optional isolated `HY_PILOT=1` warmup in the test
-harness does generate traffic. It is separate from application sampling.
+harness generates traffic separately from application sampling. For upload
+and download workloads, the pilot uses the same one-way direction, verifies
+each block, then starts the timed cohort on the selected set of carriers.
+A higher ceiling allows more connections, extra setup work and more memory
+use. For a strict resource budget, cap the pool at the desired width.
 
 ## Medium frame ownership
 

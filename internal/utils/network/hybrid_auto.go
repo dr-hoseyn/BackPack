@@ -110,6 +110,13 @@ func (p *HybridPool) Target(now time.Time, w HybridWindow, mbps, floor, ceiling 
 	}
 	target := 2
 	switch {
+	case w.measured >= 2 && w.delayed == w.measured:
+		// If every sampled carrier is delayed, limit head-of-line
+		// blocking between independent streams. Keep the smaller
+		// preference for mixed observations or a lone measurement.
+		// A dedicated carrier for every one of 16 streams improved
+		// throughput but extended loss-recovery pauses in the lab.
+		target = min(14, w.streams)
 	case w.delayed*2 >= w.measured:
 		target = min(10, w.streams)
 	case mbps >= 128 && mbps/w.streams >= 32:

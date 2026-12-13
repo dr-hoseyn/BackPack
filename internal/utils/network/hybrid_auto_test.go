@@ -65,7 +65,7 @@ func TestHybridAutoTrend(t *testing.T) {
 func TestHybridAutoPool(t *testing.T) {
 	t0 := time.Now()
 	for _, tc := range []struct{ n, high, mbps, floor, ceiling, want int }{
-		{16, 2, 6, 2, 16, 10}, {16, 2, 6, 2, 7, 7}, {16, 0, 105, 2, 16, 2}, {16, 0, 105, 8, 16, 8},
+		{16, 2, 6, 2, 16, 14}, {16, 1, 6, 2, 7, 7}, {16, 1, 6, 2, 16, 10}, {32, 2, 6, 2, 32, 14}, {16, 2, 6, 2, 7, 7}, {16, 0, 105, 2, 16, 2}, {16, 0, 105, 8, 16, 8},
 		{4, 0, 400, 2, 16, 3}, {1, 0, 500, 2, 16, 2}, {4, 2, 5, 2, 16, 4},
 	} {
 		var p HybridPool
@@ -80,7 +80,7 @@ func TestHybridAutoPool(t *testing.T) {
 	var p HybridPool
 	for i, d := range []int{2, 2, 0, 2, 0, 0} {
 		got, _ := p.Target(t0.Add(time.Duration(i)*time.Second), HybridWindow{streams: 16, delayed: d, measured: 2}, 6, 2, 16)
-		if got != []int{2, 10, 10, 10, 10, 2}[i] {
+		if got != []int{2, 14, 14, 14, 14, 2}[i] {
 			t.Fatal(i, got)
 		}
 	}

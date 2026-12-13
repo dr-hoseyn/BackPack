@@ -416,8 +416,12 @@ func labCongestion(c *net.TCPConn) string {
 
 // Run a separate cohort on two real carriers before assigning the timed
 // streams. All mux profiles use this warmup. Only Auto consumes its decision.
-func hybridPilot(t *testing.T, pool []hybridPair, n, size int, paced bool, ceiling int) int {
+func hybridPilot(t *testing.T, pool []hybridPair, n, size int, paced bool, ceiling int, peers []chan net.Conn, upload bool) int {
 	conns := make([]net.Conn, n)
+	var ends []net.Conn
+	if peers != nil {
+		ends = make([]net.Conn, n)
+	}
 	for i := range conns {
 		c, err := pool[i%len(pool)].open()
 		if err != nil {
@@ -428,16 +432,46 @@ func hybridPilot(t *testing.T, pool []hybridPair, n, size int, paced bool, ceili
 		if err := c.SetDeadline(time.Now().Add(25 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
+		if peers != nil {
+			if err := hybridExchange(c, make([]byte, size), make([]byte, size), i, 0); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case ends[i] = <-peers[i]:
+				defer ends[i].Close()
+			default:
+				t.Fatalf("missing pilot peer %d", i)
+			}
+		}
 	}
 	var policy HybridPool
 	target := 2
 	for tick := 0; tick < 2; tick++ {
 		var wg sync.WaitGroup
-		var ops atomic.Int64
+		var delivered atomic.Int64
 		start := time.Now()
 		for id, c := range conns {
 			wg.Go(func() {
 				p, q := make([]byte, size), make([]byte, size)
+				if peers != nil {
+					// Use a verified one-way transfer so the first decision observes
+					// the same flow direction and concurrency as the timed cohort.
+					send, recv := c, ends[id]
+					if upload {
+						send, recv = recv, send
+					}
+					for i := range p {
+						p[i] = byte(id + i)
+					}
+					r := hybridWorker{lat: make([]time.Duration, 1)}
+					r.transfer(send, recv, p, q, id, start.Add(time.Second))
+					if r.err != nil {
+						t.Error(r.err)
+						return
+					}
+					delivered.Add(r.bytes)
+					return
+				}
 				for k := int64(0); time.Since(start) < time.Second; k++ {
 					if paced {
 						time.Sleep(time.Until(start.Add(time.Duration(k) * 10 * time.Millisecond)))
@@ -446,7 +480,7 @@ func hybridPilot(t *testing.T, pool []hybridPair, n, size int, paced bool, ceili
 						t.Error(err)
 						return
 					}
-					ops.Add(1)
+					delivered.Add(int64(size) * 2)
 				}
 			})
 		}
@@ -455,7 +489,7 @@ func hybridPilot(t *testing.T, pool []hybridPair, n, size int, paced bool, ceili
 			t.FailNow()
 		}
 		now := time.Now()
-		mbps := int(float64(ops.Load()) * float64(size) * 16 / now.Sub(start).Seconds() / 1e6)
+		mbps := int(float64(delivered.Load()) * 8 / now.Sub(start).Seconds() / 1e6)
 		if pool[0].auto[0] != nil {
 			var window HybridWindow
 			for _, pair := range pool {
@@ -542,11 +576,11 @@ func TestHybridSample(t *testing.T) {
 		})
 	}
 	var pilotTime time.Duration
-	if os.Getenv("HY_PILOT") == "1" && os.Getenv("HY_ISOLATED") == "1" && count >= 2 && (scenario == "loss" || scenario == "paced") {
+	if os.Getenv("HY_PILOT") == "1" && os.Getenv("HY_ISOLATED") == "1" && count >= 2 && (scenario == "loss" || scenario == "paced" || peers != nil) {
 		addPair()
 		addPair()
 		start := time.Now()
-		target := hybridPilot(t, pool, n, size, scenario == "paced", count)
+		target := hybridPilot(t, pool, n, size, scenario == "paced", count, peers, scenario == "upload" || scenario == "uploadSingle")
 		pilotTime = time.Since(start)
 		if pool[0].auto[0] != nil {
 			count = target
