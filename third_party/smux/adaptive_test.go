@@ -101,6 +101,175 @@ type hybridTestConn struct{ net.Conn }
 func (c hybridTestConn) WriteFrameBatch(parts [][]byte) (int, error) {
 	return c.Write(bytes.Join(parts, nil))
 }
+func TestHybridBulkStart(t *testing.T) {
+	for _, tc := range []struct {
+		read, cap, free, want int
+	}{
+		{64, 32 << 20, 32 << 20, initialPeerWindow},
+		{batchBytes - 1, 32 << 20, 32 << 20, initialPeerWindow},
+		{batchBytes, 32 << 20, 32 << 20, 2 << 20},
+		{65535, 1 << 20, 32 << 20, 1 << 20},
+		{65535, 32 << 20, 1, initialPeerWindow},
+		{65535, 65536, 32 << 20, 65536},
+	} {
+		sess := stripedTestSession()
+		sess.config.Version = 2
+		sess.config.GrowReceiveWindow = true
+		sess.config.MaxReceiveBuffer = 32 << 20
+		sess.config.MaxStreamBuffer = tc.cap
+		sess.bucket = int32(tc.free)
+		s := newStream(3, 65535, sess)
+		s.incr = uint32(tc.read)
+		s.advanceCredit()
+		if s.receiveCredit() != uint32(tc.want) || s.windowUpdateThreshold != uint32(tc.want/2) || s.incr != 0 {
+			t.Fatalf("%+v got window %d threshold %d", tc, s.receiveCredit(), s.windowUpdateThreshold)
+		}
+	}
+}
+
+func TestHybridTinyBatch(t *testing.T) {
+	s := stripedTestSession()
+	var dst [vectorLimit]writeRequest
+	var results []chan writeResult
+	for i := range vectorLimit {
+		f := Frame{2, cmdPSH, 1 + 2*uint32(i), bytes.Repeat([]byte{byte(i)}, smallFrameLimit)}
+		ch, err := queueWriteFrame[struct{}](s, f, nil, CLSDATA, writeCancellation{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		results = append(results, ch)
+		clear(f.data)
+	}
+	n := s.tinyBatch(<-s.shaper, dst[:])
+	if n != batchBytes/(headerSize+smallFrameLimit) || len(s.shaper) != vectorLimit-n || !s.sq.IsEmpty() {
+		t.Fatal("size", n)
+	}
+	for i, r := range dst[:n] {
+		if r.frame.sid != 1+uint32(i)*2 || !bytes.Equal(r.frame.data, bytes.Repeat([]byte{byte(i)}, smallFrameLimit)) {
+			t.Fatal("ownership", i)
+		}
+	}
+	if err := s.finishBatch(dst[:n], n*(smallFrameLimit+headerSize), headerSize+5, nil); err != io.ErrShortWrite {
+		t.Fatal(err)
+	}
+	s.discardPendingWrites(io.ErrClosedPipe)
+	for i, ch := range results {
+		want := io.ErrShortWrite
+		if i >= n {
+			want = io.ErrClosedPipe
+		}
+		select {
+		case r := <-ch:
+			if r.err != want || (i == 0 && r.n != 5) || (i != 0 && r.n != 0) {
+				t.Fatal(i, r)
+			}
+		default:
+			t.Fatal("missing completion", i)
+		}
+		if len(ch) != 0 || dst[i].payload != nil || dst[i].result != nil {
+			t.Fatal("retained", i)
+		}
+	}
+	for _, sh := range s.stripes {
+		if len(sh.small) != 0 {
+			t.Fatal("payload slot leaked")
+		}
+	}
+}
+
+func TestHybridTinyFallback(t *testing.T) {
+	for _, bad := range []Frame{
+		{2, cmdFIN, 3, nil}, {2, cmdUPD, 5, nil}, {2, cmdPSH, 3, []byte{2}},
+		{2, cmdPSH, 4097, []byte{2}}, {2, cmdPSH, 7, make([]byte, smallFrameLimit+1)},
+	} {
+		s := stripedTestSession()
+		var dst [vectorLimit]writeRequest
+		for i, f := range []Frame{{2, cmdPSH, 1, []byte{1}}, {2, cmdPSH, 3, []byte{1}}, bad} {
+			s.shaper <- writeRequest{class: CLSDATA, seq: uint32(i), frame: f}
+		}
+		if s.tinyBatch(<-s.shaper, dst[:]) != 0 || s.sq.Len() != 3 || len(s.shaper) != 0 {
+			t.Fatal("lost fallback", bad.sid)
+		}
+		for i := range 3 {
+			if dst[i].frame.data != nil {
+				t.Fatal("stale payload", i)
+			}
+			r, ok, _ := s.sq.pop()
+			if !ok || int(r.seq) != i {
+				t.Fatal("order", i, r.seq)
+			}
+		}
+	}
+}
+
+// Hold a real framed send in net.Pipe while Close wakes the remaining
+// producers. A queued write can still belong to the sender after timeout.
+func TestHybridTinyShutdown(t *testing.T) {
+	c, d := net.Pipe()
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	cfg.BatchWrites = true
+	cfg.PreferShortWrites = true
+	cfg.KeepAliveDisabled = true
+	s, err := Client(hybridTestConn{c}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer d.Close()
+	// Consume open frames only. Every data write will block until Close.
+	opened := make(chan error, 1)
+	go func() { _, e := io.CopyN(io.Discard, d, 256*headerSize); opened <- e }()
+	var streams []*Stream
+	for range 256 {
+		st, e := s.OpenStream()
+		if e != nil {
+			t.Fatal(e)
+		}
+		streams = append(streams, st)
+	}
+	if e := <-opened; e != nil {
+		t.Fatal(e)
+	}
+	if !s.fanout.Load() {
+		t.Fatal("fanout disabled")
+	}
+	done := make(chan error, len(streams))
+	for _, st := range streams {
+		go func() {
+			st.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_, e := st.Write([]byte("queued"))
+			done <- e
+		}()
+	}
+	end := time.Now().Add(3 * time.Second)
+	for len(s.shaper) < 32 && time.Now().Before(end) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(s.shaper) < 32 {
+		t.Fatal("no backlog")
+	}
+	s.Close()
+	for range streams {
+		select {
+		case e := <-done:
+			if e == nil {
+				t.Fatal("unexpected success")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("blocked writer")
+		}
+	}
+	if len(s.shaper) != 0 || !s.sq.IsEmpty() || s.fanout.Load() {
+		t.Fatal("pending after shutdown")
+	}
+	for _, sh := range s.stripes {
+		if len(sh.small) != 0 {
+			t.Fatal("reservation leaked")
+		}
+	}
+}
+
 func TestHybridAdaptiveFlow(t *testing.T) {
 	c, d := net.Pipe()
 	defer c.Close()

@@ -6,6 +6,62 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Follow-up on 50,000 streams, downloads and loss
+
+**Decision — retain both changes as lab opt-ins.** The short-frame optimization reduced kernel work and tail latency in the six-pair experiment. The bulk credit change shortened write stalls near the rate ceiling. For 5% loss, only the wider carrier configuration demonstrated a clear throughput gain in the main comparison. A matched three-carrier regression and occasional long stalls remain open. No merge or deployment.
+
+### Measurements against the previous experiment
+
+The control is be11236b with `BP_HYBRID_SHORT_WRITES=1` and `BP_HYBRID_GROW_WINDOW=1`. The candidate uses the same switches. Series C alternates six pairs at 50k. Series D rotates the order over five rounds. The 6-carrier row reuses the candidate binary. Rates are verified application Mbps. CPU cost is process cores per delivered Gbps. Times are milliseconds. Max is the median of each run's longest measured operation. RSS is MiB.
+
+| Workload | Version | Carriers | Passed | Mbps | CPU/Gbps | p99 | Max | RSS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 50k | Prior Hybrid | 64 | 6/6 | 131.61 | 46.709 | 1225.30 | 1895.88 | 910.1 |
+| 50k | Candidate | 64 | 6/6 | 164.83 | 37.588 | 792.39 | 1412.06 | 914.4 |
+| Download | Prior Hybrid | 3 | 5/5 | 447.43 | 0.687 | 128.25 | 301.39 | 37.2 |
+| Download | Candidate | 3 | 5/5 | 448.93 | 0.525 | 103.20 | 177.33 | 35.3 |
+| 5% loss | Prior Hybrid | 3 | 5/5 | 20.12 | 6.504 | 290.97 | 787.44 | 31.1 |
+| 5% loss | Candidate | 3 | 5/5 | 17.58 | 6.646 | 330.20 | 694.42 | 31.1 |
+| 5% loss | Candidate, wider pool | 6 | 5/5 | 30.38 | 5.713 | 263.46 | 926.28 | 39.3 |
+
+* **50k** — throughput rose 25.2%, CPU/Gbps fell 19.5% and p99 fell 35.3%. RSS grew about 4.4 MiB. Process write calls per echo fell from 1.021 to 0.036 and kernel CPU from 1.055 to 0.236 cores. These counters come from Linux process I/O accounting and getrusage. They include both endpoints and the driver. CPU/Gbps was measured at achieved rates. There was no fixed-throughput CPU test in this series.
+* **Bulk download** — throughput rose only 0.34%. CPU/Gbps fell about 24%, write p99 fell 19.5% and the median maximum fell 41.2%. Four of five controls and all five candidates delivered more than 440 Mbps. The 370.5 Mbps control remains included. The latency measure covers the sender's Write call, including flow control. It cannot measure end-to-end download latency.
+* **Loss** — at three carriers, Mbps fell 12.6% and p99 increased 13.5%. The 4 KiB echo at 16 streams triggers neither new fast path. Netem used random drops and jitter without a paired seed. These results rule out claiming a code-level fix for loss. Six carriers raised throughput by 51.0% over the previous three-carrier control and lowered p99 by 9.5%, with 26.4% more RSS and 17.6% longer median maximum. TCP retransmission counters were 586, 561 and 926 and timeout counters 9, 11 and 23 for control, candidate and wide. Each counter covers the client namespace over a run, and the wide case transferred more bytes. Independent carriers reduce the number of streams waiting behind a lost segment on one ordered connection. They share the same single path and cannot provide link redundancy.
+
+### Direct comparison with the original WSSMux
+
+Series E uses three rotated rounds with the original f7c84a5f WSSMux sources, verified against Git, and the same workload limits and TLS test fixture. It also repeats the 50k control. Only successful verified observations enter medians. Fewer than three successful attempts are labelled incomplete. Keep this series separate from C and D.
+
+| Workload | Version | Carriers | Passed | Mbps | CPU/Gbps | p99 | Max | RSS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 50k | Original WSSMux | 64 | 3/3 | 124.71 | 49.487 | 1226.21 | 2035.96 | 792.3 |
+| 50k | Prior Hybrid | 64 | 3/3 | 158.26 | 39.723 | 1245.84 | 1782.54 | 910.5 |
+| 50k | Candidate | 64 | 3/3 | 176.39 | 35.291 | 557.41 | 1567.81 | 914.1 |
+| Download | Original WSSMux | 3 | 3/3 | 457.01 | 0.645 | 98.34 | 139.40 | 29.1 |
+| Download | Candidate | 3 | 3/3 | 449.51 | 0.573 | 101.83 | 237.13 | 37.2 |
+| 5% loss | Original WSSMux | 3 | 3/3 | 28.54 | 6.334 | 120.81 | 691.89 | 24.9 |
+| 5% loss | Candidate | 3 | 3/3 | 25.34 | 5.826 | 126.72 | 325.06 | 31.3 |
+| 5% loss | Candidate | 4 | 3/3 | 29.91 | 5.545 | 144.47 | 323.08 | 35.2 |
+
+The 50k replication gave 11.5% more throughput and 55.3% lower p99 than prior Hybrid. Both paired series favored the new sender, with different effect sizes. Against original WSSMux, the candidate delivered 41.4% more 50k throughput at 28.7% lower CPU/Gbps, with 15.4% higher RSS. For bulk, WSSMux delivered 1.6% more throughput and a shorter maximum stall. With equal carrier counts, original WSSMux also led on loss throughput and p99. Four Hybrid carriers improved throughput in this round but raised p99. Three-carrier Hybrid loss results varied considerably between D and E. Avoid basing a general pool policy on these short trials.
+
+### Investigated causes and discarded variants
+
+1. **CPU profile** — three instrumented 50k trials including setup and shutdown showed 28.44% cumulative CPU under Go select, 13.84% under syscall.Write and 16.01% flat in the Linux syscall trampoline. The syscall categories overlap. No timed 50k GC cycle was observed in series C. The aggregate blocked profile includes idle readers and preparation. Its summed goroutine time cannot establish an active bottleneck by itself.
+2. **Trial A** — combining termination signals and probing completions made the 50k median worse, 154.24 to 140.76 Mbps over five rounds. That code was discarded. The reference 803ef3f5 scored 132.07 Mbps in this run. The separate bulk first-credit change lowered median maximum write time from 279.74 to 186.63 ms. D tested that change again without the termination changes.
+3. **Trial B** — one scheduler yield on a lightly filled high-fan-out sender reduced writes per echo from 1.011 to 0.048 but reduced throughput from 123.29 to 117.14 Mbps in four rounds. Yielding alone was insufficient.
+4. **Final sender** — on a v2 framed carrier with at least 256 registered streams, the short-write experiment gives ready producers one scheduling turn if fewer than four requests are waiting. An empty scheduler can then take up to 62 ready data frames of 256 bytes or less, one per distinct stream. A duplicate, hash collision, large frame or control transfers the entire inspected prefix to the normal scheduler. The same completion path handles errors and returns private buffers. There is no timer waiting for the batch to fill.
+5. **Final receiver** — the old first update advertised 256 KiB and required rapid half-window drains to grow. At 500 Mbps and 93 ms RTT the nominal bandwidth-delay product is 5.81 MB, about 363 kB per stream with an even 16-way split. If the first read drains at least 16 KiB and at least half the session budget is available, the first update now grants up to 2 MiB bounded by the configured stream limit. The initial peer limit, small reads, low-budget behavior and session token accounting remain in place. Advertised credit does not preallocate that amount per stream.
+6. **Carrier screens** — original experimental Hybrid at 8, 16, 32 and 64 carriers delivered 130.84, 130.94, 135.87 and 152.56 Mbps at 50k. The 32-carrier screen had the lowest p99 at 695 ms. Under loss, 3 and 6 carriers passed 3/3 each. Eight passed 2/3 and sixteen passed 1/3. Two setups ended in EOF and one reported unsupported SOL_MPTCP. The failed handshakes remain in the data. A larger pool raises startup exposure. The wider profile is for lab evaluation only.
+
+### Scope and reproducibility
+
+* QEMU WHPX, Linux 6.18.60, 8 virtual CPUs on an i7-11370H, Go 1.26.12, GOMAXPROCS 8, GOGC 100. No guest network adapter. Two namespaces communicate over one veth pair. Each Hybrid carrier requires an established MPTCP subflow. WSSMux uses regular TCP. The fixture uses smux v2, TLS, a 65,535-byte frame ceiling and 32 MiB session and stream limits. Stream placement is static. No backend sockets, live pool tuning or real servers were exercised.
+* 50k means 50,000 logical streams over 64 carriers with unshaped 64-byte echoes for 4 s. Downloads use 16 streams of verified 64 KiB blocks at 500 Mbps and 46.5 ms delay each way. Loss uses 16 streams of verified 4 KiB echoes with 4 ms delay, 2 ms jitter, 5% loss and a 60 Mbps ceiling in each direction including connection setup. Both shaped confirmation windows are 6 s. Echo throughput counts both directions, transfer throughput counts delivered bytes once and includes drain. Per-stream latency histories retain at most max(4, floor(65536 / workers)) recent samples. Go timeout 110 s, external kill 120 s for each benchmark.
+* This host emitted WHPX interrupt injection warnings and showed substantial variance. The measured changes are local evidence. Short tests cannot establish long-term reliability. Keep the defaults off. No operational configuration was changed.
+* 129/132 benchmark attempts passed including nine profiled attempts. All 61 runs in C, D and E passed. The longest TestHybridSample duration reported by Go was 9.93 seconds. A separate Linux race build ran the smux short suite, selected network tests and ten additional repetitions of four focused tests. There were 275 top-level passes including repeats, 9 skips and no failures or race reports. Coverage includes short writes, buffer ownership, fallback order, window caps, low session budget and shutdown with queued writers. Linux go vet passed for smux and the network package.
+* [Series medians and individual rates](lab3-summary.json) include profiles P, carrier screens F/S, trials A/B, comparisons C/D and replication E. The accompanying archive contains all raw observations including failures, guest and host logs, pprof files, SHA-256 hashes, scripts and the analyzer. Run `python analyze.py` from its extracted evidence directory to regenerate runs.json and summary.json.
+
 ## Adaptive Hybrid experiments in the isolated lab
 
 **Keep the experimental flags off by default.** The confirmation run found lower p99 at 25k with 64 carriers, but higher latency at 50k, higher CPU per Gbps under loss, and worse download write latency. These results do not qualify the changes for a production rollout or merge. This section uses lab data exclusively.

@@ -190,6 +190,7 @@ type Session struct {
 	bucket       int32         // token bucket
 	bucketNotify chan struct{} // used for waiting for tokens
 
+	fanout     atomic.Bool        // updated under streamLock for the framed sender
 	streams    map[uint32]*stream // all streams in this session
 	streamLock sync.Mutex         // locks streams
 
@@ -318,6 +319,7 @@ func (s *Session) OpenStream() (*Stream, error) {
 	// not discarded by recvLoop as belonging to an unknown stream.
 	s.streamLock.Lock()
 	s.streams[sid] = stream
+	s.fanout.Store(len(s.streams) >= 256)
 	s.streamLock.Unlock()
 
 	_, err := s.writeControlFrame(newFrame(byte(s.config.Version), cmdSYN, sid))
@@ -402,6 +404,7 @@ func (s *Session) closeStreams() {
 		}
 		delete(s.streams, k)
 	}
+	s.fanout.Store(len(s.streams) >= 256)
 }
 
 // Close is used to close the session and all streams.
@@ -587,6 +590,7 @@ func (s *Session) streamClosed(sid uint32) {
 		s.returnTokens(n)
 	}
 	delete(s.streams, sid)
+	s.fanout.Store(len(s.streams) >= 256)
 }
 
 // returnTokens returns receive-buffer capacity after a stream reads data.
@@ -664,6 +668,7 @@ func (s *Session) recvLoop() {
 				if _, ok := s.streams[sid]; !ok {
 					stream := newStream(sid, s.config.MaxFrameSize, s)
 					s.streams[sid] = stream
+					s.fanout.Store(len(s.streams) >= 256)
 					accepted = stream
 				}
 			}

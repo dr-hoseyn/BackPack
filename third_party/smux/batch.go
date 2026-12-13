@@ -3,6 +3,7 @@ package smux
 import (
 	"encoding/binary"
 	"io"
+	"runtime"
 )
 
 const (
@@ -212,6 +213,33 @@ func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []w
 	return s.finishBatch(requests, used, written, err)
 }
 
+// When the queue was empty, one tiny PSH per stream is already a fair
+// turn. On a repeated ID, hash collision, control or larger frame, return
+// the entire prefix to the normal scheduler, including the last request.
+// Only the sender reads shaper. It never waits for a new admission here.
+func (s *Session) tinyBatch(first writeRequest, dst []writeRequest) int {
+	var seen [32]uint64
+	n := min(len(dst), batchBytes/(headerSize+smallFrameLimit), 1+len(s.shaper))
+	r := first
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			r = <-s.shaper
+		}
+		dst[i] = r
+		slot := (r.frame.sid >> 1) % (64 * uint32(len(seen)))
+		mask := uint64(1) << (slot % 64)
+		if r.frame.cmd != cmdPSH || len(r.frame.data) > smallFrameLimit || seen[slot/64]&mask != 0 {
+			for j := 0; j <= i; j++ {
+				s.sq.pushLocked(dst[j])
+			}
+			clear(dst[:i+1])
+			return 0
+		}
+		seen[slot/64] |= mask
+	}
+	return n
+}
+
 // A single owner can schedule and send without waking another goroutine.
 func (s *Session) sendFramed(w frameBatchWriter) {
 	defer s.finishShaper()
@@ -232,15 +260,29 @@ func (s *Session) sendFramed(w frameBatchWriter) {
 			case <-s.die:
 				return
 			case r := <-s.shaper:
-				if len(s.shaper) == 0 {
+				// Give ready producers one scheduling turn on a busy carrier.
+				// Never sleep, spin or wait for a second request.
+				if q.preferShort && r.frame.cmd == cmdPSH && len(r.frame.data) <= smallFrameLimit && s.fanout.Load() {
+					if len(s.shaper) < 4 {
+						runtime.Gosched()
+					}
+					if n := s.tinyBatch(r, reqs[:]); n > 0 {
+						if err := s.writeVectors(w, &v, reqs[:n]); err != nil {
+							s.notifyWriteError(err)
+							return
+						}
+						continue
+					}
+				} else if len(s.shaper) == 0 {
 					reqs[0] = r
 					if err := s.writeVectors(w, &v, reqs[:1]); err != nil {
 						s.notifyWriteError(err)
 						return
 					}
 					continue
+				} else {
+					q.pushLocked(r)
 				}
-				q.pushLocked(r)
 			}
 		}
 		for range min(len(s.shaper), vectorLimit, maxShaperSize-q.Len()) {

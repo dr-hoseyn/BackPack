@@ -53,8 +53,16 @@ func (s *stream) receiveCredit() uint32 {
 // the v2 initial window. Never revoke advertised bytes. Keep independent
 // histories per direction and leave the session token budget in force.
 func (s *stream) advanceCredit() {
+	drained := s.incr
 	s.incr = 0
 	if w := s.receiveLimit.Load(); w != 0 && w < uint32(s.sess.config.MaxStreamBuffer) {
+		// A large first read identifies a bulk transfer before a long RTT
+		// can stall the next half-window. Small reads retain the v2 start.
+		if s.creditAt.IsZero() && drained >= batchBytes && atomic.LoadInt32(&s.sess.bucket) >= int32(s.sess.config.MaxReceiveBuffer/2) {
+			w = min(2<<20, uint32(s.sess.config.MaxStreamBuffer))
+			s.receiveLimit.Store(w)
+			s.windowUpdateThreshold = w / 2
+		}
 		s.growCredit(w, time.Now())
 	}
 }
