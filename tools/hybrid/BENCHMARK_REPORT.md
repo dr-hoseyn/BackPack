@@ -2,6 +2,83 @@
 
 14 December 2026 • original WSSMux f7c84a5f • primary matrix 8cb624e4 • admission, instrumentation and release comparison a3291480
 
+## Upload pacing checkpoint
+
+**NOT READY** · 14 December 2026 · code 6a62edde · fixtures c37f43d0 · original f7c84a5f.
+
+An optional client policy reduced the median 1 MiB upload after two downloads from 4.782 s to 1.222 s at 93 ms RTT and 5% loss. The original WSSMux still completed it in 0.899 s. Keep the current defaults and the PR open. This checkpoint ends at the user's request to pause the investigation.
+
+[Raw measurements and reproduction files](https://github.com/dr-hoseyn/BackPack/tree/1b42800f4ea0f3f848c20809ab6f11584e2683e6/pacing-audit) · [Per-run results](https://github.com/dr-hoseyn/BackPack/blob/1b42800f4ea0f3f848c20809ab6f11584e2683e6/pacing-audit/runs.csv) · [All medians](https://github.com/dr-hoseyn/BackPack/blob/1b42800f4ea0f3f848c20809ab6f11584e2683e6/pacing-audit/medians.csv) · [Pacing samples](https://github.com/dr-hoseyn/BackPack/blob/1b42800f4ea0f3f848c20809ab6f11584e2683e6/pacing-audit/pacing.csv) · [Failures](https://github.com/dr-hoseyn/BackPack/blob/1b42800f4ea0f3f848c20809ab6f11584e2683e6/pacing-audit/failed.json) · [Guest procedure](README.md#measuring-delivery-before-a-direction-change)
+
+### What slowed the upload
+
+On a persistent carrier at 93 ms without loss, exchanging downloads before uploads changed the client's initial subflow pacing rate. The diagnostic took samples every 50 ms. Values below are medians of three trials. The 1 MiB upload always followed the 64 KiB upload. The upload-first arm moved both ahead of both downloads.
+
+| Diagnostic arm | Initial B/s at 64 KiB | 64 KiB ms | 1 MiB ms |
+|---|---:|---:|---:|
+| Hybrid after downloads | 38343 | 984 | 1833 |
+| Without Hybrid record and sender optimizations | 30674 | 968 | 1799 |
+| Fixed receive window | 30930 | 994 | 1844 |
+| Hybrid uploads first | 223715 | 308 | 504 |
+| Optimized TCP after downloads | 220262 | 309 | 537 |
+
+Hybrid's 1 MiB upload had a median peak of 792376 bytes in the kernel send queue. Both receiver-window and send-buffer limited counters had zero median increase. Changing framing optimizations or window growth did little. At the start of the 64 KiB upload the follow-up trace showed the app-limited bit clear for Hybrid and set for optimized TCP in all three no-loss trials. The measured delay is consistent with low subflow pacing after small control writes. An [upstream Linux discussion](https://lore-kernel.gnuweeb.org/mptcp/5f81354d111a3c3dd5522afdbd674e6284dcb119.camel%40kernel.org/T/) describes how MPTCP can give BBR misleading rate samples when the application sends little data. Kernel causality remains unconfirmed. We did not compare patched kernels.
+
+A [test-only switch](https://github.com/dr-hoseyn/BackPack/blob/1b42800f4ea0f3f848c20809ab6f11584e2683e6/pacing-audit/probe.patch) just before upload reduced the median 1 MiB time from 1819 to 514 ms without loss and from 3766 to 1444 ms with loss. The implementation uses a different, observable trigger. On a new verified strict data dial with `BP_HYBRID_AUTO=1` and `BP_HYBRID_AUTO_CC=bulk-bbr`, start on CUBIC and request BBR once before the first encrypted write of at least 16 KiB. No new queue, timer, wire format, retry or fallback. Fragmentation, a large handshake or batching can shift the trigger. Later changes of direction do not rearm it. The request is best effort. The timed transfer fixture checked the client's effective algorithm after each transaction.
+
+### Timed comparison without tracing
+
+Eight virtual CPUs, isolated Linux 6.18.60-0-virt guest, one veth pair, 60 Mbit/s per direction, verified TLS 1.3, one persistent carrier and one verified subflow for strict arms. Server BBR throughout. The first three arms use matched BBR. The last two change only the automatic client's congestion policy. The fixture uses Go TLS and does not exercise production uTLS negotiation. WHPX reported interrupt injection warnings in guest stderr. Each arm ran three times with a 10 s transaction deadline and 230 s external test limit.
+
+**1020/1020 timed transfers verified by SHA-256 with zero digest timeouts.** Each high-delay trial ran 64 KiB and 1 MiB downloads then uploads. The four lower-delay trials per arm and repetition each covered 16, 32, 64, 256 and 1024 KiB in download, upload and duplex. The table shows median 1 MiB upload time and the median largest receiver gap for that upload in the short high-delay sequence. Loss applies independently to each direction.
+
+| Arm | 0% ms | 5% ms | 5% gap ms | 5% retransmissions |
+|---|---:|---:|---:|---:|
+| Original WSSMux | 512 | 899 | 244 | 53 |
+| Optimized TCP | 514 | 1072 | 240 | 52 |
+| Strict Hybrid | 1811 | 4766 | 875 | 56 |
+| Auto BBR | 1820 | 4782 | 857 | 54 |
+| Auto bulk-bbr | 518 | 1222 | 273 | 64 |
+
+The next table covers complete profiles. Rates count verified application bytes. CPU is combined process CPU for both endpoints at achieved throughput. RSS and heap are the highest transaction-end samples per run. Each cell is a median across runs. With 15 operations per run, p99 is the slowest transaction. It cannot characterize interactive tails.
+
+| RTT / loss | Arm | Mbps | Cores | Cores/Gbps | RSS MiB | Heap MiB | Allocs/op | p50 ms | p99 ms | Gap ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 / 0% | Original WSSMux | 56.21 | 0.1590 | 2.83 | 26.89 | 5.92 | 66.8 | 12.8 | 277.8 | 125.1 |
+| 2 / 0% | Optimized TCP | 59.99 | 0.1801 | 2.99 | 29.19 | 6.67 | 71.3 | 12.8 | 228.6 | 68.4 |
+| 2 / 0% | Strict Hybrid | 55.51 | 0.1591 | 2.84 | 27.32 | 6.52 | 71.5 | 18.3 | 236.2 | 69.5 |
+| 2 / 0% | Auto BBR | 53.01 | 0.2103 | 3.97 | 28.52 | 7.04 | 71.8 | 19.1 | 241.5 | 69.2 |
+| 2 / 0% | Auto bulk-bbr | 56.04 | 0.1707 | 3.05 | 26.93 | 6.46 | 68.1 | 13.7 | 230.6 | 59.4 |
+| 6 / 1% | Original WSSMux | 51.46 | 0.1560 | 3.19 | 26.80 | 6.11 | 70.2 | 17.5 | 283.8 | 128.4 |
+| 6 / 1% | Optimized TCP | 53.83 | 0.1691 | 3.15 | 28.91 | 7.01 | 71.9 | 16.6 | 231.8 | 71.3 |
+| 6 / 1% | Strict Hybrid | 43.75 | 0.1567 | 3.58 | 29.33 | 6.63 | 73.7 | 41.0 | 255.5 | 75.5 |
+| 6 / 1% | Auto BBR | 42.73 | 0.1516 | 3.37 | 27.51 | 6.60 | 71.5 | 40.2 | 248.2 | 77.7 |
+| 6 / 1% | Auto bulk-bbr | 48.83 | 0.1623 | 3.37 | 29.03 | 6.89 | 69.7 | 21.3 | 242.3 | 73.6 |
+| 10 / 3% | Original WSSMux | 33.25 | 0.0923 | 2.80 | 26.96 | 6.29 | 69.9 | 34.0 | 399.2 | 238.8 |
+| 10 / 3% | Optimized TCP | 38.55 | 0.1130 | 2.95 | 29.30 | 6.58 | 69.3 | 28.8 | 316.0 | 220.5 |
+| 10 / 3% | Strict Hybrid | 24.36 | 0.0949 | 3.68 | 27.43 | 6.71 | 65.0 | 71.5 | 410.1 | 150.7 |
+| 10 / 3% | Auto BBR | 27.00 | 0.0885 | 3.28 | 27.34 | 6.54 | 73.5 | 64.5 | 400.0 | 131.0 |
+| 10 / 3% | Auto bulk-bbr | 29.46 | 0.0877 | 2.98 | 28.68 | 6.59 | 73.0 | 52.6 | 582.8 | 276.9 |
+| 20 / 5% | Original WSSMux | 19.41 | 0.0592 | 3.10 | 26.27 | 6.32 | 69.3 | 74.4 | 593.4 | 424.4 |
+| 20 / 5% | Optimized TCP | 14.46 | 0.0596 | 3.34 | 29.46 | 6.90 | 67.9 | 87.0 | 828.8 | 557.4 |
+| 20 / 5% | Strict Hybrid | 11.33 | 0.0526 | 4.65 | 27.40 | 6.50 | 70.5 | 202.8 | 764.7 | 263.0 |
+| 20 / 5% | Auto BBR | 9.71 | 0.0466 | 4.81 | 27.28 | 6.47 | 75.9 | 200.8 | 916.9 | 348.3 |
+| 20 / 5% | Auto bulk-bbr | 14.25 | 0.0642 | 4.14 | 29.48 | 6.44 | 70.2 | 109.5 | 992.0 | 578.9 |
+
+### Stream pressure and remaining work
+
+All 30 cohorts passed. Each held 10000 or 25000 logical streams on one carrier with up to 64 exchanges in flight. Each stream carried 32 verified bytes. These small exchanges may never trigger the delayed hint. The 25000-stream result shows a modest cost against immediate BBR.
+
+| Arm | 10K s | 25K s | 25K RSS MiB | 25K heap MiB | 25K cores |
+|---|---:|---:|---:|---:|---:|
+| Original WSSMux | 0.966 | 3.663 | 133.12 | 98.01 | 1.859 |
+| Optimized TCP | 0.985 | 2.523 | 135.39 | 98.98 | 1.763 |
+| Strict Hybrid | 1.000 | 3.513 | 133.51 | 89.94 | 1.601 |
+| Auto BBR | 0.934 | 2.504 | 129.53 | 93.18 | 1.766 |
+| Auto bulk-bbr | 1.027 | 2.623 | 135.36 | 89.85 | 1.765 |
+
+No physical WAN or independent path test took place. Historical WAN upload failures, missing digest ACKs and the stop at 131040 bytes remain unresolved. The new policy still needs the full 93 ms matrix, raw socket control, sustained and short echo, path withdrawal and rejoin, and fresh race and leak checks. No previous results below count as passes on this build. The separate evidence branch contains the draft raw socket test and the planned race runner.
+
 ## Congestion and delivery follow-up
 
 **NOT READY** · 14 December 2026 · production changes through d24676b9 · audit fixtures through 849a2499.
