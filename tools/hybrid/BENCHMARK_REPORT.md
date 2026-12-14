@@ -6,6 +6,108 @@
 
 Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
 
+## Controlled follow-up on eight virtual CPUs
+
+**Decision.** Keep PR 317 open. This round changes test coverage and the presentation of measurements. No transport defaults changed. Real independent physical paths and resolution of the earlier WAN failures remain unverified. Only the disposable lab was used. The [earlier disruption tests](#reliability-under-disruption) used virtual links.
+
+### Separating congestion control from transport
+
+The [runner](controlled_lab.sh) uses two isolated namespaces in a local Linux 6.18.60 guest with eight vCPUs and no external NIC. Each attempt creates a fresh veth pair. The paths experiment below adds a second pair. Elsewhere each successful MPTCP socket had a single subflow. CUBIC was set in both namespaces and read back with TCP_CONGESTION on every connected and accepted data socket (591 pairs in successful invocations, including digest trials). A mismatch fails setup. This verifies socket-level settings, without attributing differences to MPTCP alone.
+
+The WSSMux on MPTCP control (hybrid-old in the logs) keeps the WSSMux sender and WebSocket framing and changes the underlying carrier to verified MPTCP. Hybrid auto additionally uses its record layer, sender and automatic sizing. All encrypted modes used TLS 1.3 with certificate verification. Native MPTCP used 16 independent plaintext connections in the performance trials. The four mux profiles shared a width of 14 for loss, 2 for paced and 3 for bulk. Auto began with two carriers and the profile width as its ceiling. All mux modes used two verified pilot windows and new timed streams. The production dial ramp and idle retirement were outside the timed interval.
+
+Three repetitions per profile and arm, with order varied. Group medians use successful attempts. Echo Mbps counts both directions, bulk counts verified bytes once. CPU/Gbps is process cores per delivered Gbps including both peers and generator. Max is the median run maximum, Worst the largest operation. Ready heap is sampled before the timed cohort starts transferring, RSS during the run. The two memory metrics include both endpoints and the driver.
+
+### Two simulated paths
+
+Separate one-way download trials limited each virtual link to 60 Mbps with 10 ms delay per direction. The second link doubles the available aggregate capacity. The MPTCP server advertised the second address to the client. Before and after the timed transfer the harness checked the number of established subflows per carrier. Hybrid auto below is the one-link comparison. The table shows guest performance on simulated links, without independent NICs or physical routing domains.
+
+| Mode | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Ready heap MiB | ≥500 ms per 10k | ≥1 s total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid two veth pairs | 3/3 | 110.97 | 1.608 | 92.607 | 1453.68 | 1458.44 | 25.26 | 3.48 | 31.93 | 10 |
+| Hybrid auto | 3/3 | 55.64 | 2.873 | 294.071 | 943.61 | 1178.68 | 25.24 | 3.15 | 20.58 | 4 |
+| WSSMux | 3/3 | 56.70 | 3.122 | 192.407 | 498.96 | 662.28 | 23.20 | 2.75 | 0.00 | 0 |
+
+The same 16-stream download with 4 KiB blocks reached 55.64 Mbps on one link and 110.97 Mbps on two. Each dual run used three carriers with two established subflows each at both snapshots. The received-byte counters increased in all 18 subflow observations, by at least 1,556,334 bytes each. The counters are indexed by kernel enumeration order, without attributing individual slots to named interfaces. The median Write p99 fell, but the count of writes lasting a second or longer rose from 4 to 10. This demonstrates use of additional virtual capacity, with a remaining long-tail risk.
+
+### Loss and stalls
+
+Sixteen closed-loop 4 KiB streams for seven seconds plus drain. Netem in each direction from setup applied 46.5 ms delay, 2 ms jitter, 5% loss and 60 Mbps. Both namespaces used a 10 ms route minimum RTO and tcp_recovery=3.
+
+| Mode | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Ready heap MiB | ≥500 ms per 10k | ≥1 s total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 3/3 | 6.06 | 8.211 | 512.345 | 757.72 | 793.65 | 29.89 | 6.94 | 103.24 | 0 |
+| WSSMux | 3/3 | 6.09 | 8.423 | 518.344 | 901.27 | 953.10 | 29.69 | 6.08 | 187.05 | 0 |
+| WSSMux on MPTCP | 3/3 | 6.26 | 8.364 | 509.179 | 874.87 | 4446.71 | 29.56 | 6.03 | 108.70 | 1 |
+| MPTCP TLS Mux | 3/3 | 6.39 | 7.972 | 510.425 | 825.44 | 1012.88 | 28.89 | 5.93 | 126.58 | 1 |
+| Native MPTCP | 3/3 | 6.49 | 4.487 | 548.011 | 1667.27 | 5842.43 | 19.00 | 1.11 | 167.60 | 5 |
+
+Hybrid versus WSSMux by group medians gave -0.5% speed and -1.2% p99. There were 23 half-second echoes for Hybrid and 38 for WSSMux across all three runs. Half-second pauses persist. Switching only the carrier to MPTCP also produced a 4.45 s outlier. Neither this run nor the earlier mixed-CC runs establish a consistent latency advantage.
+
+### Paced traffic
+
+Sixteen streams, 4 KiB echoes at 100 per stream per second for five seconds. The offered rate was about 105 Mbps. This is the matched-throughput CPU control.
+
+| Mode | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Ready heap MiB | ≥500 ms per 10k | ≥1 s total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 3/3 | 105.04 | 1.594 | 0.652 | 0.96 | 1.04 | 25.36 | 3.33 | 0.00 | 0 |
+| WSSMux | 3/3 | 105.04 | 1.715 | 0.642 | 0.95 | 1.92 | 24.84 | 2.65 | 0.00 | 0 |
+| WSSMux on MPTCP | 3/3 | 105.05 | 1.865 | 0.704 | 1.60 | 22.71 | 24.72 | 2.55 | 0.00 | 0 |
+| MPTCP TLS Mux | 3/3 | 105.04 | 1.626 | 0.591 | 2.52 | 2.66 | 23.90 | 2.37 | 0.00 | 0 |
+| Native MPTCP | 3/3 | 105.04 | 1.129 | 0.443 | 0.75 | 0.82 | 20.90 | 1.12 | 0.00 | 0 |
+
+At about 105 Mbps Hybrid used 1.594 CPU cores/Gbps versus 1.715 for WSSMux. Hybrid p99 was 0.652 ms versus 0.642 ms. The gap was much smaller than the earlier mixed-CC result, but these runs also differ in load timing and order. The change cannot be attributed solely to congestion control.
+
+### Bulk memory and throughput
+
+Sixteen streams, 64 KiB verified blocks, unshaped link, five seconds plus drain. Each bulk p99 measures local Write time using up to the last 4,096 observations per stream. Maxima and stalls cover every block. The additional Hybrid arm lowers only the maximum stream window to 256 KiB. This is a sensitivity test. Virtual rates do not predict WAN capacity.
+
+Download
+
+| Mode | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Ready heap MiB | ≥500 ms per 10k | ≥1 s total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 3/3 | 22815.92 | 0.251 | 4.448 | 30.13 | 200.19 | 47.55 | 6.96 | 0.00 | 0 |
+| WSSMux | 3/3 | 22423.40 | 0.241 | 0.765 | 37.14 | 67.71 | 43.52 | 6.86 | 0.00 | 0 |
+| WSSMux on MPTCP | 3/3 | 18589.04 | 0.286 | 4.150 | 26.20 | 89.58 | 43.58 | 5.81 | 0.00 | 0 |
+| Hybrid 256 KiB | 3/3 | 19804.14 | 0.263 | 3.595 | 24.73 | 28.66 | 39.48 | 7.42 | 0.00 | 0 |
+| MPTCP TLS Mux | 3/3 | 22019.99 | 0.246 | 1.033 | 27.63 | 207.58 | 38.76 | 5.51 | 0.00 | 0 |
+| Native MPTCP | 3/3 | 13044.59 | 0.069 | 0.155 | 2114.16 | 3531.75 | 20.95 | 2.93 | 1.62 | 41 |
+
+Upload
+
+| Mode | Valid | Mbps | CPU/Gbps | p99 ms | Max ms | Worst ms | RSS MiB | Ready heap MiB | ≥500 ms per 10k | ≥1 s total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid auto | 3/3 | 16043.96 | 0.353 | 6.421 | 51.19 | 51.75 | 43.57 | 10.58 | 0.00 | 0 |
+| WSSMux | 3/3 | 16355.15 | 0.347 | 5.334 | 24.58 | 83.80 | 41.42 | 5.71 | 0.00 | 0 |
+| WSSMux on MPTCP | 3/3 | 15961.90 | 0.323 | 7.459 | 50.15 | 64.56 | 43.55 | 6.03 | 0.00 | 0 |
+| Hybrid 256 KiB | 3/3 | 17979.44 | 0.306 | 4.147 | 18.13 | 20.06 | 37.52 | 10.15 | 0.00 | 0 |
+| MPTCP TLS Mux | 3/3 | 18713.48 | 0.275 | 2.232 | 205.89 | 208.78 | 38.73 | 5.66 | 0.00 | 0 |
+| Native MPTCP | 3/3 | 11107.29 | 0.070 | 0.210 | 1247.71 | 2490.98 | 22.86 | 2.93 | 1.80 | 21 |
+
+Hybrid RSS minus TLS Mux was +8.79 MiB for download and +4.84 MiB for upload. For download the window experiment gave +8.07 MiB of RSS (1 MiB arm minus 256 KiB arm), -13.2% speed and -19.2% write p99 when reducing the window. For upload it gave +6.05 MiB of RSS (1 MiB arm minus 256 KiB arm), +12.1% speed and -35.4% write p99 when reducing the window. A process RSS difference is not a leak measurement. See the [earlier flow-control and queue analysis](#why-download-p99-and-rss-increased). The test does not isolate all retained memory.
+
+### SHA-256 return path
+
+A fresh socket and stream for each size and direction. The receiver authorizes one deterministic pseudorandom write after synchronization. The sender must receive the entire 32-byte SHA-256 digest and verify it within ten seconds. Logs separate payload sent, payload received, digest written and digest received. Each direction used 46.5 ms delay, 2 ms jitter, 1% loss and 60 Mbps. Down and up are median milliseconds for verified transactions.
+
+| Mode | Valid bursts | 64 KiB ↓ / ↑ ms | 256 KiB ↓ / ↑ ms | 1 MiB ↓ / ↑ ms |
+|---|---:|---:|---:|---:|
+| Hybrid auto | 18/18 | 306.4 / 291.0 | 480.7 / 485.0 | 1558.8 / 3685.1 |
+| WSSMux | 18/18 | 290.9 / 287.4 | 480.9 / 479.8 | 1170.7 / 4150.3 |
+| WSSMux on MPTCP | 18/18 | 290.1 / 288.3 | 481.2 / 485.2 | 1453.5 / 1057.5 |
+| MPTCP TLS Mux | 18/18 | 289.5 / 291.0 | 478.4 / 483.8 | 1262.4 / 3790.6 |
+| Native MPTCP | 18/18 | 289.5 / 288.4 | 484.6 / 482.0 | 2821.4 / 3308.7 |
+
+All 90 bursts verified, including all 18 Hybrid bursts. The 1 MiB Hybrid medians were 1.559 s for download and 3.685 s for upload. No sender timed out waiting for the digest in this fixture. Both peers ran in a single guest. The hosts, kernel versions, route, packet treatment and independent endpoint scheduling of the [earlier WAN tests](#direct-single-interface-wan-follow-up) were absent. This test cannot clear those failures.
+
+### Sample accounting
+
+90 invocations, 90 successful. Each digest invocation contains six separate bursts. The longest invocation took 21.50 seconds including setup, below the 120-second external guard. All logs and failed attempts were retained.
+
+All test invocations passed.
+
+See the [controlled measurements and computation scripts](https://github.com/dr-hoseyn/BackPack/tree/4cdd66eb2c16b52af1876c9a515587e788727f8d/controlled) for run-level evidence. The twelve previous result exports remain pinned to [commit 115d6460](https://github.com/dr-hoseyn/BackPack/tree/115d6460f88ddf7217f0577521c4523a1d214839/tools/hybrid) with a [SHA-256 manifest](results.sha256). The original PR history retains the data. The current source diff omits the generated JSON files. See [reproduction instructions](README.md#matched-congestion-control-and-digest-verification).
+
 ## Carrier isolation and burst scheduling
 
 **Decision.** Leave PR 317 open. Keep automatic selection opt-in. The selected high-delay setting of 14 carriers improved median echo speed over the previous automatic choice of 10, with no one-second echoes in the four final runs. It still trailed WSSMux at the same width, cost more CPU and did not reliably reduce shorter stalls. A trial change to light-message scheduling was removed. The production defaults and active tunnels are untouched.
