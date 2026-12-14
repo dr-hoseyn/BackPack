@@ -67,7 +67,7 @@ links use the existing per-tunnel lifecycle. See [kernel tunnels](kernel-tunnels
 The Iran side listens and exposes ports; the kharej side dials out. A control
 channel plus a pool of data connections. The built-in transports include
 `tcp`, `tcpfwd`, `tcpfwd-xmpp`, `tcpmux`, `stealth`, `ws`, `wss`, `wsmux`,
-`wssmux`, `kcp`, `quic`, `udp`, TLS, gRPC, SSH and DNS-shaped KCP.
+`wssmux`, [`mptcpmux`](mptcp.md), `kcp`, `quic`, `udp`, TLS, gRPC, SSH and DNS-shaped KCP.
 `xdi` and `pck` ride the KCP stack over raw and packet sockets.
 
 - `internal/server` / `internal/client` — pick the transport, build its config

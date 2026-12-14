@@ -14,6 +14,7 @@ import (
 
 	"github.com/backpack/backpack/internal/app"
 	"github.com/backpack/backpack/internal/mptcpmux"
+	"github.com/backpack/backpack/internal/utils/network"
 
 	"github.com/xtaci/kcp-go/v5"
 	"golang.org/x/sys/cpu"
@@ -21,14 +22,15 @@ import (
 
 // Snapshot is one reading of a tunnel's counters.
 type Snapshot struct {
-	MPTCPMux     *mptcpmux.Stats    `json:"mptcpmux,omitempty"`
-	NativeUDP    *NativeUDPStats    `json:"native_udp,omitempty"`
-	ManagedPaths *ManagedPathsStats `json:"managed_paths,omitempty"`
-	Name         string             `json:"name"`
-	Transport    string             `json:"transport"`
-	Role         string             `json:"role"`
-	Taken        time.Time          `json:"taken"`
-	Uptime       string             `json:"uptime"`
+	MPTCP        *network.Negotiations `json:"mptcp,omitempty"`
+	MPTCPMux     *mptcpmux.Stats       `json:"mptcpmux,omitempty"`
+	NativeUDP    *NativeUDPStats       `json:"native_udp,omitempty"`
+	ManagedPaths *ManagedPathsStats    `json:"managed_paths,omitempty"`
+	Name         string                `json:"name"`
+	Transport    string                `json:"transport"`
+	Role         string                `json:"role"`
+	Taken        time.Time             `json:"taken"`
+	Uptime       string                `json:"uptime"`
 
 	// Legacy fields kept for callers; consumption is neither read nor written.
 	BytesIn  uint64 `json:"-"`
@@ -267,6 +269,7 @@ func (c *Collector) Snapshot() Snapshot {
 		Connected:    connected.Load(),
 	}
 	s.WSMuxAdmission = wsMuxAdmissionSnapshot()
+	s.MPTCP = network.MPTCPNegotiations()
 	if sample := currentPoolSample(); sample != nil {
 		s.WSMuxData = sample.data
 		if sample.stats.Configured > 0 {

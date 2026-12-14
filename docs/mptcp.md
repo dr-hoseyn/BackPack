@@ -7,7 +7,8 @@ ordinary TCP. Existing configurations do not request MPTCP.
 
 Both machines need a kernel supporting MPTCP for negotiation to succeed. Go
 falls back to ordinary TCP when the kernel or peer does not support it. The
-server's debug log records the actual negotiated result for each tunnel socket.
+client and server count negotiation results in the snapshot's `mptcp` section.
+Compatibility warnings include the first failure and powers of two thereafter.
 An MPTCP connection can still have only one subflow: additional independent
 interfaces, addresses and Linux path-manager configuration are required to
 gain path diversity. The MPTCP option does not configure routing, MPTCP sysctls
@@ -27,6 +28,9 @@ the primary interface, and verifies sustained bytes on the same connection.
 It does not alter the runner host's sysctls or routing.
 
 ## Experimental strict reverse transport
+
+See the [adaptive admission and deployment guide](mptcp-admission.md) and
+[engineering report](mptcp-validation.md) for the current changes and limits.
 
 Use `transport = "mptcpmux"` on both peers in manually managed TOML.
 This is an experimental engine option, excluded from transport fallback
@@ -73,7 +77,7 @@ no fallback flag and at least one established TCP subflow through
 [Linux socket diagnostics](https://www.mptcp.dev/mptcp-info.html).
 Unknown, truncated or unsupported diagnostics fail closed. The parser
 accepts up to 32 subflow records per socket. Verification runs before
-and after TLS and every five seconds thereafter. A kernel state change
+and after TLS and every two seconds thereafter. A kernel state change
 between probes can take up to one interval to detect.
 
 One crypto/tls session wraps each logical socket. Go selects TLS 1.3
@@ -127,7 +131,7 @@ retransmissions, streams, receive credit use, backpressure, process CPU
 seconds, negotiation and TLS failures, dial/monitor errors and control
 reconnections. The existing runtime section supplies heap, FD and goroutine
 counts. MP_JOIN error counters, when available, cover the whole network
-namespace. The kernel can reorder path records. Use `ss -nti` tuples and
+namespace. The kernel can reorder path records. On Linux 6.5+ the watcher pairs counters by socket-local ID. Use `ss -nti` tuples and
 interface counters for attribution across changes. ESTABLISHED alone
 cannot establish that a path is carrying traffic.
 
@@ -304,8 +308,8 @@ transport change or capacity recommendation follows from loopback.
 با `mptcp = true` در هر دو سر TCP، stealth یا tcpmux می‌توان MPTCP لینوکس را
 درخواست کرد. در نبود پشتیبانی کرنل یا طرف مقابل، اتصال TCP معمولی باقی می‌ماند.
 چندمسیره‌شدن واقعی نیاز به آدرس، مسیر و تنظیم endpoint مستقل در لینوکس دارد؛
-این گزینه آن تنظیمات را خودکار تغییر نمی‌دهد. نتیجهٔ مذاکره در لاگ debug سرور
-ثبت می‌شود و باید تداوم انتقال پس از قطع یک مسیر هم آزمایش شود.
+این گزینه آن تنظیمات را خودکار تغییر نمی‌دهد. نتیجهٔ مذاکره در سرور
+و کلاینت به‌صورت شمارنده در فایل سنجه‌ها ثبت می‌شود. هشدار بازگشت به TCP نیز محدود شده است.
 
 حالت آزمایشی `mptcpmux` را در دو سمت جداگانه تنظیم کنید. در این حالت
 گواهی معتبر، توکن خصوصی، TLS 1.3 و حداقل یک زیرجریان تأییدشده لازم است.

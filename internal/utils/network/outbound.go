@@ -52,6 +52,8 @@ type Outbound struct {
 	}
 	// MPTCP affects tunnel sockets only. Backend dials have no Outbound.
 	MPTCP bool
+	// StrictMPTCP leaves negotiation reporting to the TLS verification gate.
+	StrictMPTCP bool
 	// Proxy routes the connection through a SOCKS5 or HTTP proxy.
 	Proxy *ProxyConfig
 	// LocalAddr is the source address to bind, as host or host:port. A bare
@@ -171,7 +173,9 @@ func (o *Outbound) String() string {
 		return "direct"
 	}
 	var parts []string
-	if o.MPTCP {
+	if o.StrictMPTCP {
+		parts = append(parts, "MPTCP required")
+	} else if o.MPTCP {
 		parts = append(parts, "MPTCP requested (TCP fallback allowed)")
 	}
 	if o.Proxy != nil {
