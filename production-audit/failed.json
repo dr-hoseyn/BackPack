@@ -1,0 +1,668 @@
+[
+  {
+    "profile": "wanlab",
+    "rep": "1",
+    "arm": "original",
+    "allocs": 102,
+    "client": {
+      "Written": 720784,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10001121,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 26226000,
+    "dir": "upload",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 20,
+    "heap": 3995840,
+    "ns": 10001392864,
+    "paths": null,
+    "retrans": 37,
+    "rss_kb": 27516,
+    "server": {
+      "Written": 0,
+      "Received": 524224,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1640445,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "1",
+    "arm": "hybrid-tcp",
+    "allocs": 174,
+    "client": {
+      "Written": 0,
+      "Received": 983040,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1087522,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 42452000,
+    "dir": "download",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4247936,
+    "ns": 10000249004,
+    "paths": null,
+    "retrans": 26,
+    "rss_kb": 25668,
+    "server": {
+      "Written": 1048576,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000166,
+      "AckTimeout": true,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "1",
+    "arm": "hybrid-tcp",
+    "allocs": 90,
+    "client": {
+      "Written": 655360,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000569,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 21192000,
+    "dir": "upload",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4411112,
+    "ns": 10000623856,
+    "paths": null,
+    "retrans": 33,
+    "rss_kb": 29436,
+    "server": {
+      "Written": 0,
+      "Received": 524288,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1979483,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "1",
+    "arm": "hybrid",
+    "allocs": 188,
+    "client": {
+      "Written": 0,
+      "Received": 851968,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1227345,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 34347000,
+    "dir": "download",
+    "end_paths": [
+      {
+        "acked_bytes": 2238,
+        "received_bytes": 966009,
+        "retransmissions": 2,
+        "srtt_us": 126574,
+        "unacked": 0,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4352904,
+    "ns": 10001417565,
+    "paths": [
+      {
+        "acked_bytes": 1938,
+        "received_bytes": 68569,
+        "retransmissions": 1,
+        "srtt_us": 149113,
+        "unacked": 2,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "retrans": 32,
+    "rss_kb": 25812,
+    "server": {
+      "Written": 983039,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10001046,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "1",
+    "arm": "hybrid",
+    "allocs": 129,
+    "client": {
+      "Written": 655360,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000800,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 27464000,
+    "dir": "upload",
+    "end_paths": [
+      {
+        "acked_bytes": 640698,
+        "received_bytes": 1054034,
+        "retransmissions": 33,
+        "srtt_us": 102444,
+        "unacked": 7,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4652600,
+    "ns": 10000931377,
+    "paths": [
+      {
+        "acked_bytes": 67994,
+        "received_bytes": 1053962,
+        "retransmissions": 4,
+        "srtt_us": 103396,
+        "unacked": 2,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "retrans": 30,
+    "rss_kb": 27952,
+    "server": {
+      "Written": 0,
+      "Received": 524288,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1572481,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "2",
+    "arm": "hybrid-tcp",
+    "allocs": 138,
+    "client": {
+      "Written": 720896,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000382,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 24131000,
+    "dir": "upload",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4621192,
+    "ns": 10000389357,
+    "paths": null,
+    "retrans": 22,
+    "rss_kb": 28040,
+    "server": {
+      "Written": 0,
+      "Received": 524288,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1660228,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "2",
+    "arm": "hybrid",
+    "allocs": 154,
+    "client": {
+      "Written": 0,
+      "Received": 720896,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 2031344,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 28126000,
+    "dir": "download",
+    "end_paths": [
+      {
+        "acked_bytes": 2194,
+        "received_bytes": 842469,
+        "retransmissions": 0,
+        "srtt_us": 128208,
+        "unacked": 0,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4181304,
+    "ns": 10000701827,
+    "paths": [
+      {
+        "acked_bytes": 1938,
+        "received_bytes": 68569,
+        "retransmissions": 0,
+        "srtt_us": 153763,
+        "unacked": 2,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "retrans": 20,
+    "rss_kb": 23696,
+    "server": {
+      "Written": 851968,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000606,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "2",
+    "arm": "hybrid",
+    "allocs": 130,
+    "client": {
+      "Written": 655360,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10001121,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 22785000,
+    "dir": "upload",
+    "end_paths": [
+      {
+        "acked_bytes": 644550,
+        "received_bytes": 922691,
+        "retransmissions": 32,
+        "srtt_us": 121782,
+        "unacked": 4,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4569672,
+    "ns": 10001124849,
+    "paths": [
+      {
+        "acked_bytes": 67950,
+        "received_bytes": 922619,
+        "retransmissions": 3,
+        "srtt_us": 95581,
+        "unacked": 2,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "retrans": 29,
+    "rss_kb": 28320,
+    "server": {
+      "Written": 0,
+      "Received": 524288,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1728262,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "2",
+    "arm": "original",
+    "allocs": 88,
+    "client": {
+      "Written": 720784,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10001022,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 22478000,
+    "dir": "upload",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 20,
+    "heap": 6814104,
+    "ns": 10001047023,
+    "paths": null,
+    "retrans": 23,
+    "rss_kb": 25496,
+    "server": {
+      "Written": 0,
+      "Received": 589744,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1880886,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "3",
+    "arm": "hybrid",
+    "allocs": 142,
+    "client": {
+      "Written": 0,
+      "Received": 983040,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 983778,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 28715000,
+    "dir": "download",
+    "end_paths": [
+      {
+        "acked_bytes": 2326,
+        "received_bytes": 1095229,
+        "retransmissions": 0,
+        "srtt_us": 122167,
+        "unacked": 0,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4258800,
+    "ns": 10001160596,
+    "paths": [
+      {
+        "acked_bytes": 1938,
+        "received_bytes": 68569,
+        "retransmissions": 0,
+        "srtt_us": 155182,
+        "unacked": 2,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "retrans": 31,
+    "rss_kb": 25812,
+    "server": {
+      "Written": 1048576,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10001097,
+      "AckTimeout": true,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "3",
+    "arm": "hybrid",
+    "allocs": 148,
+    "client": {
+      "Written": 1048576,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000564,
+      "AckTimeout": true,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 33471000,
+    "dir": "upload",
+    "end_paths": [
+      {
+        "acked_bytes": 1097662,
+        "received_bytes": 1119715,
+        "retransmissions": 47,
+        "srtt_us": 104230,
+        "unacked": 13,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4475528,
+    "ns": 10000567634,
+    "paths": [
+      {
+        "acked_bytes": 68082,
+        "received_bytes": 1119603,
+        "retransmissions": 6,
+        "srtt_us": 96371,
+        "unacked": 2,
+        "lost": 0,
+        "rto_retries": 0
+      }
+    ],
+    "retrans": 41,
+    "rss_kb": 27968,
+    "server": {
+      "Written": 0,
+      "Received": 983040,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1169208,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "3",
+    "arm": "original",
+    "allocs": 105,
+    "client": {
+      "Written": 0,
+      "Received": 720783,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1472364,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 26850000,
+    "dir": "download",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 20,
+    "heap": 3816888,
+    "ns": 10001070009,
+    "paths": null,
+    "retrans": 26,
+    "rss_kb": 25352,
+    "server": {
+      "Written": 851823,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000927,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "3",
+    "arm": "original",
+    "allocs": 101,
+    "client": {
+      "Written": 786304,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000438,
+      "AckTimeout": true,
+      "WriteError": "timeout",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 31126000,
+    "dir": "upload",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 20,
+    "heap": 6713312,
+    "ns": 10000462148,
+    "paths": null,
+    "retrans": 34,
+    "rss_kb": 27556,
+    "server": {
+      "Written": 0,
+      "Received": 655264,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1665267,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  },
+  {
+    "profile": "wanlab",
+    "rep": "3",
+    "arm": "hybrid-tcp",
+    "allocs": 165,
+    "client": {
+      "Written": 0,
+      "Received": 917504,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 1137592,
+      "AckTimeout": false,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "cpu_ns": 34705000,
+    "dir": "download",
+    "end_paths": null,
+    "fds": 9,
+    "gc": 0,
+    "goroutines": 18,
+    "heap": 4280744,
+    "ns": 10000821699,
+    "paths": null,
+    "retrans": 31,
+    "rss_kb": 25808,
+    "server": {
+      "Written": 1048576,
+      "Received": 0,
+      "AckWritten": 0,
+      "AckRead": 0,
+      "StallUS": 10000781,
+      "AckTimeout": true,
+      "WriteError": "",
+      "ReadError": "timeout"
+    },
+    "size": 1048576,
+    "verified": false
+  }
+]

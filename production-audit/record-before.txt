@@ -1,0 +1,6 @@
+--- FAIL: TestHybridRecordPartialBoundary (0.00s)
+    hybrid_io_test.go:313: failed record 1: calls=2 n=3 err=short write
+    hybrid_io_test.go:319: error not sticky: calls=2 n=0 err=short write
+FAIL
+FAIL	github.com/backpack/backpack/internal/utils/network	0.192s
+FAIL

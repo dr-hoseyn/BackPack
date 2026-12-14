@@ -1,0 +1,232 @@
+EXTRA 1
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=false/false responder=false/false
+    hybrid_auto_linux_test.go:104: phase=initial target=2 delayed_peers=0 elapsed_ms=2001 ops=2787
+    hybrid_auto_linux_test.go:104: phase=delay target=14 delayed_peers=4 elapsed_ms=3001 ops=448
+    hybrid_auto_linux_test.go:104: phase=recover target=2 delayed_peers=0 elapsed_ms=3002 ops=3952
+--- PASS: TestHybridAutoTransition (8.16s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=3.586 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=5.912 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=11.530 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=17.546 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=38.473 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=64.729 verified=true
+--- PASS: TestHybridDigest (0.28s)
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":60,"client":{"Written":0,"Received":16384,"AckWritten":32,"AckRead":0,"StallUS":448,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":1533000,"dir":"download","end_paths":[{"acked_bytes":1938,"received_bytes":19220,"retransmissions":0,"srtt_us":266,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2118776,"ns":1398184,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":36,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92892,"server":{"Written":16384,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1159,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":40,"client":{"Written":0,"Received":32768,"AckWritten":32,"AckRead":0,"StallUS":364,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2196000,"dir":"download","end_paths":[{"acked_bytes":2086,"received_bytes":52179,"retransmissions":0,"srtt_us":365,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2728744,"ns":1952554,"paths":[{"acked_bytes":1974,"received_bytes":19293,"retransmissions":0,"srtt_us":250,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92732,"server":{"Written":32768,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1511,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":35,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":863,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4260000,"dir":"download","end_paths":[{"acked_bytes":2234,"received_bytes":117964,"retransmissions":0,"srtt_us":530,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3384224,"ns":4020423,"paths":[{"acked_bytes":2122,"received_bytes":52252,"retransmissions":0,"srtt_us":329,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90456,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":3108,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":71,"client":{"Written":0,"Received":262144,"AckWritten":32,"AckRead":0,"StallUS":1373,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":16180000,"dir":"download","end_paths":[{"acked_bytes":2426,"received_bytes":380765,"retransmissions":0,"srtt_us":2031,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2888912,"ns":14579819,"paths":[{"acked_bytes":2270,"received_bytes":118037,"retransmissions":0,"srtt_us":490,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90852,"server":{"Written":262144,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":11031,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":172,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":1758,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":65408000,"dir":"download","end_paths":[{"acked_bytes":2706,"received_bytes":1431630,"retransmissions":0,"srtt_us":6860,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4850688,"ns":55436634,"paths":[{"acked_bytes":2462,"received_bytes":380838,"retransmissions":0,"srtt_us":1795,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":93820,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":42347,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":64,"client":{"Written":16384,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":2387,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3697000,"dir":"upload","end_paths":[{"acked_bytes":19230,"received_bytes":1431807,"retransmissions":0,"srtt_us":5853,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2057416,"ns":2638621,"paths":[{"acked_bytes":2742,"received_bytes":1431703,"retransmissions":0,"srtt_us":6029,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91916,"server":{"Written":0,"Received":16384,"AckWritten":32,"AckRead":0,"StallUS":1469,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":40,"client":{"Written":32768,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":2666,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3263000,"dir":"upload","end_paths":[{"acked_bytes":52160,"received_bytes":1431984,"retransmissions":0,"srtt_us":3746,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2485064,"ns":3129145,"paths":[{"acked_bytes":19266,"received_bytes":1431880,"retransmissions":0,"srtt_us":5139,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91972,"server":{"Written":0,"Received":32768,"AckWritten":32,"AckRead":0,"StallUS":1516,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":38,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":5932,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":6833000,"dir":"upload","end_paths":[{"acked_bytes":117916,"received_bytes":1432161,"retransmissions":0,"srtt_us":3277,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3124376,"ns":6762009,"paths":[{"acked_bytes":52196,"received_bytes":1432057,"retransmissions":0,"srtt_us":3293,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92524,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":3356,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":58,"client":{"Written":262144,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":16441,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":24939000,"dir":"upload","end_paths":[{"acked_bytes":380700,"received_bytes":1432338,"retransmissions":0,"srtt_us":1510,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2782152,"ns":19670330,"paths":[{"acked_bytes":117952,"received_bytes":1432234,"retransmissions":0,"srtt_us":2879,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91732,"server":{"Written":0,"Received":262144,"AckWritten":32,"AckRead":0,"StallUS":3326,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":140,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":55176,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":97264000,"dir":"upload","end_paths":[{"acked_bytes":1431596,"received_bytes":1432555,"retransmissions":0,"srtt_us":165,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5207712,"ns":68178779,"paths":[{"acked_bytes":380736,"received_bytes":1432411,"retransmissions":0,"srtt_us":1336,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":94304,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":3700,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":53,"client":{"Written":16384,"Received":16384,"AckWritten":32,"AckRead":32,"StallUS":1674,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3410000,"dir":"duplex","end_paths":[{"acked_bytes":1448188,"received_bytes":1449172,"retransmissions":0,"srtt_us":267,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5728928,"ns":2271570,"paths":[{"acked_bytes":1431632,"received_bytes":1432628,"retransmissions":0,"srtt_us":159,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":94148,"server":{"Written":16384,"Received":16384,"AckWritten":32,"AckRead":32,"StallUS":1130,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":50,"client":{"Written":32768,"Received":32768,"AckWritten":32,"AckRead":32,"StallUS":2279,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":5563000,"dir":"duplex","end_paths":[{"acked_bytes":1481186,"received_bytes":1482195,"retransmissions":0,"srtt_us":432,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":6263784,"ns":3727761,"paths":[{"acked_bytes":1448224,"received_bytes":1449245,"retransmissions":0,"srtt_us":253,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":94428,"server":{"Written":32768,"Received":32768,"AckWritten":32,"AckRead":32,"StallUS":1396,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":46,"client":{"Written":65536,"Received":65536,"AckWritten":32,"AckRead":32,"StallUS":5990,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":13153000,"dir":"duplex","end_paths":[{"acked_bytes":1547010,"received_bytes":1548044,"retransmissions":0,"srtt_us":648,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":7061984,"ns":8232129,"paths":[{"acked_bytes":1481222,"received_bytes":1482268,"retransmissions":0,"srtt_us":398,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":94956,"server":{"Written":65536,"Received":65536,"AckWritten":32,"AckRead":32,"StallUS":4426,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":127,"client":{"Written":262144,"Received":262144,"AckWritten":32,"AckRead":32,"StallUS":14185,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":42916000,"dir":"duplex","end_paths":[{"acked_bytes":1809906,"received_bytes":1810909,"retransmissions":0,"srtt_us":1793,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4287136,"ns":20710961,"paths":[{"acked_bytes":1547046,"received_bytes":1548117,"retransmissions":0,"srtt_us":597,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":95684,"server":{"Written":262144,"Received":262144,"AckWritten":32,"AckRead":32,"StallUS":6785,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":289,"client":{"Written":1048576,"Received":1048576,"AckWritten":32,"AckRead":32,"StallUS":48110,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":193555000,"dir":"duplex","end_paths":[{"acked_bytes":2861002,"received_bytes":2861878,"retransmissions":0,"srtt_us":1938,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":6679184,"ns":82026607,"paths":[{"acked_bytes":1809942,"received_bytes":1810982,"retransmissions":0,"srtt_us":1599,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":96388,"server":{"Written":1048576,"Received":1048576,"AckWritten":32,"AckRead":32,"StallUS":29511,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (0.52s)
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=183104 drained_heap_delta_bytes=32576 fill_seconds=3.471 allocations=648658 allocated_bytes=2636472208 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (3.55s)
+PASS
+qdisc netem 8002: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 13843522718312563651
+qdisc netem 8003: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 18088199330126126625
+    mptcp_linux_test.go:111: before failure: [{Acked:1639 Received:1767 Retrans:0 RTTUS:184 Unacked:0 Lost:0 Retransmits:0} {Acked:1 Received:0 Retrans:0 RTTUS:40376 Unacked:0 Lost:0 Retransmits:0}]
+    mptcp_linux_test.go:142: same MPTCP connection verified for two seconds after primary-path removal
+    mptcp_linux_test.go:119: after outage: [{Acked:4507 Received:3013 Retrans:0 RTTUS:201 Unacked:1 Lost:1 Retransmits:4} {Acked:113955 Received:115614 Retrans:0 RTTUS:22688 Unacked:0 Lost:0 Retransmits:0}] <nil>
+--- PASS: TestMPTCPLiveNamespacePeer (4.29s)
+PASS
+--- PASS: TestMPTCPLiveNamespacePeer (4.35s)
+PASS
+EXTRA_END 1 0
+EXTRA 2
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=false/false responder=false/false
+    hybrid_auto_linux_test.go:104: phase=initial target=2 delayed_peers=0 elapsed_ms=2001 ops=2654
+    hybrid_auto_linux_test.go:104: phase=delay target=14 delayed_peers=4 elapsed_ms=3001 ops=432
+    hybrid_auto_linux_test.go:104: phase=recover target=2 delayed_peers=0 elapsed_ms=2001 ops=2742
+--- PASS: TestHybridAutoTransition (7.13s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=4.341 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=6.484 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=14.591 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=17.285 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=46.632 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=66.568 verified=true
+--- PASS: TestHybridDigest (0.31s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":49,"client":{"Written":0,"Received":16384,"AckWritten":32,"AckRead":0,"StallUS":455,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":1957000,"dir":"download","end_paths":[{"acked_bytes":1938,"received_bytes":19220,"retransmissions":0,"srtt_us":189,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2738336,"ns":1603096,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":49,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":87088,"server":{"Written":16384,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1182,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":48,"client":{"Written":0,"Received":32768,"AckWritten":32,"AckRead":0,"StallUS":699,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":11959000,"dir":"download","end_paths":[{"acked_bytes":2086,"received_bytes":52179,"retransmissions":0,"srtt_us":388,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3269464,"ns":9485449,"paths":[{"acked_bytes":1974,"received_bytes":19293,"retransmissions":0,"srtt_us":181,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":87664,"server":{"Written":32768,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":9036,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":55,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":1401,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":5720000,"dir":"download","end_paths":[{"acked_bytes":2234,"received_bytes":117964,"retransmissions":0,"srtt_us":841,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2207664,"ns":5340520,"paths":[{"acked_bytes":2122,"received_bytes":52252,"retransmissions":0,"srtt_us":358,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":87840,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":3828,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":68,"client":{"Written":0,"Received":262144,"AckWritten":32,"AckRead":0,"StallUS":3624,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":22103000,"dir":"download","end_paths":[{"acked_bytes":2426,"received_bytes":380765,"retransmissions":0,"srtt_us":1644,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3246304,"ns":19202963,"paths":[{"acked_bytes":2270,"received_bytes":118037,"retransmissions":0,"srtt_us":757,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":89040,"server":{"Written":262144,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":14558,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":141,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":1154,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":70472000,"dir":"download","end_paths":[{"acked_bytes":2706,"received_bytes":1431630,"retransmissions":0,"srtt_us":2459,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4768008,"ns":59807088,"paths":[{"acked_bytes":2462,"received_bytes":380838,"retransmissions":0,"srtt_us":1450,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91528,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":41815,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":42,"client":{"Written":16384,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":2128,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2585000,"dir":"upload","end_paths":[{"acked_bytes":19230,"received_bytes":1431807,"retransmissions":0,"srtt_us":1828,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5412336,"ns":2368316,"paths":[{"acked_bytes":2742,"received_bytes":1431703,"retransmissions":0,"srtt_us":2172,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91632,"server":{"Written":0,"Received":16384,"AckWritten":32,"AckRead":0,"StallUS":1299,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":60,"client":{"Written":32768,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":3539,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4665000,"dir":"upload","end_paths":[{"acked_bytes":52160,"received_bytes":1431984,"retransmissions":0,"srtt_us":1483,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2519448,"ns":4409910,"paths":[{"acked_bytes":19266,"received_bytes":1431880,"retransmissions":0,"srtt_us":1616,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90856,"server":{"Written":0,"Received":32768,"AckWritten":32,"AckRead":0,"StallUS":1922,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":45,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":8193,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":9605000,"dir":"upload","end_paths":[{"acked_bytes":117916,"received_bytes":1432161,"retransmissions":0,"srtt_us":1243,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3292808,"ns":9111019,"paths":[{"acked_bytes":52196,"received_bytes":1432057,"retransmissions":0,"srtt_us":1331,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90916,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":5077,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":75,"client":{"Written":262144,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":23212,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":33191000,"dir":"upload","end_paths":[{"acked_bytes":380700,"received_bytes":1432338,"retransmissions":0,"srtt_us":879,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":2991288,"ns":29801756,"paths":[{"acked_bytes":117952,"received_bytes":1432234,"retransmissions":0,"srtt_us":1105,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":89928,"server":{"Written":0,"Received":262144,"AckWritten":32,"AckRead":0,"StallUS":5062,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":149,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":82950,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":141124000,"dir":"upload","end_paths":[{"acked_bytes":1431596,"received_bytes":1432555,"retransmissions":0,"srtt_us":546,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5293784,"ns":99291127,"paths":[{"acked_bytes":380736,"received_bytes":1432411,"retransmissions":0,"srtt_us":799,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92388,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":5260,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":42,"client":{"Written":16384,"Received":16384,"AckWritten":32,"AckRead":32,"StallUS":1003,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4364000,"dir":"duplex","end_paths":[{"acked_bytes":1448120,"received_bytes":1449172,"retransmissions":0,"srtt_us":1621,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5743744,"ns":2270288,"paths":[{"acked_bytes":1431632,"received_bytes":1432628,"retransmissions":0,"srtt_us":505,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92308,"server":{"Written":16384,"Received":16384,"AckWritten":32,"AckRead":32,"StallUS":949,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":53,"client":{"Written":32768,"Received":32768,"AckWritten":32,"AckRead":32,"StallUS":3364,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":8057000,"dir":"duplex","end_paths":[{"acked_bytes":1481186,"received_bytes":1482195,"retransmissions":0,"srtt_us":1999,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":6231128,"ns":4732017,"paths":[{"acked_bytes":1448224,"received_bytes":1449245,"retransmissions":0,"srtt_us":1565,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92536,"server":{"Written":32768,"Received":32768,"AckWritten":32,"AckRead":32,"StallUS":2533,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":56,"client":{"Written":65536,"Received":65536,"AckWritten":32,"AckRead":32,"StallUS":6864,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":13017000,"dir":"duplex","end_paths":[{"acked_bytes":1547010,"received_bytes":1548044,"retransmissions":0,"srtt_us":1625,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":7066144,"ns":8849003,"paths":[{"acked_bytes":1481222,"received_bytes":1482268,"retransmissions":0,"srtt_us":1771,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92868,"server":{"Written":65536,"Received":65536,"AckWritten":32,"AckRead":32,"StallUS":4137,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":108,"client":{"Written":262144,"Received":262144,"AckWritten":32,"AckRead":32,"StallUS":19873,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":59232000,"dir":"duplex","end_paths":[{"acked_bytes":1809906,"received_bytes":1810909,"retransmissions":0,"srtt_us":2948,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3927352,"ns":28871697,"paths":[{"acked_bytes":1547046,"received_bytes":1548117,"retransmissions":0,"srtt_us":1456,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":95040,"server":{"Written":262144,"Received":262144,"AckWritten":32,"AckRead":32,"StallUS":9388,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":333,"client":{"Written":1048576,"Received":1048576,"AckWritten":32,"AckRead":32,"StallUS":66377,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":223437000,"dir":"duplex","end_paths":[{"acked_bytes":2861002,"received_bytes":2861878,"retransmissions":0,"srtt_us":3338,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":7486864,"ns":107568988,"paths":[{"acked_bytes":1809986,"received_bytes":1810982,"retransmissions":0,"srtt_us":7368,"unacked":0,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":99884,"server":{"Written":1048576,"Received":1048576,"AckWritten":32,"AckRead":32,"StallUS":34728,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (0.65s)
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=160032 drained_heap_delta_bytes=9504 fill_seconds=3.214 allocations=639779 allocated_bytes=2623767912 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (3.30s)
+PASS
+qdisc netem 8005: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 6218275740586717633
+qdisc netem 8006: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 6450071476885295689
+    mptcp_linux_test.go:111: before failure: [{Acked:1639 Received:1767 Retrans:0 RTTUS:159 Unacked:0 Lost:0 Retransmits:0} {Acked:1 Received:0 Retrans:0 RTTUS:40379 Unacked:0 Lost:0 Retransmits:0}]
+    mptcp_linux_test.go:142: same MPTCP connection verified for two seconds after primary-path removal
+    mptcp_linux_test.go:119: after outage: [{Acked:4545 Received:3013 Retrans:0 RTTUS:5176 Unacked:0 Lost:0 Retransmits:0} {Acked:113955 Received:115614 Retrans:0 RTTUS:22664 Unacked:0 Lost:0 Retransmits:0}] <nil>
+--- PASS: TestMPTCPLiveNamespacePeer (4.45s)
+PASS
+--- PASS: TestMPTCPLiveNamespacePeer (4.52s)
+PASS
+EXTRA_END 2 0
+EXTRA 3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=false/false responder=false/false
+    hybrid_auto_linux_test.go:104: phase=initial target=2 delayed_peers=0 elapsed_ms=2001 ops=2716
+    hybrid_auto_linux_test.go:104: phase=delay target=14 delayed_peers=4 elapsed_ms=3001 ops=442
+    hybrid_auto_linux_test.go:104: phase=recover target=2 delayed_peers=0 elapsed_ms=3001 ops=4016
+--- PASS: TestHybridAutoTransition (8.08s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=3.771 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=5.315 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=11.341 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=18.965 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=41.968 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=63.491 verified=true
+--- PASS: TestHybridDigest (0.29s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":58,"client":{"Written":0,"Received":16384,"AckWritten":32,"AckRead":0,"StallUS":642,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":1803000,"dir":"download","end_paths":[{"acked_bytes":1938,"received_bytes":19220,"retransmissions":0,"srtt_us":474,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2221352,"ns":1694368,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":69,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90084,"server":{"Written":16384,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1438,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":43,"client":{"Written":0,"Received":32768,"AckWritten":32,"AckRead":0,"StallUS":764,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2594000,"dir":"download","end_paths":[{"acked_bytes":2086,"received_bytes":52179,"retransmissions":0,"srtt_us":1438,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2743112,"ns":2629116,"paths":[{"acked_bytes":1974,"received_bytes":19293,"retransmissions":0,"srtt_us":443,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90232,"server":{"Written":32768,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":2029,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":58,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":1738,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":5325000,"dir":"download","end_paths":[{"acked_bytes":2234,"received_bytes":117964,"retransmissions":0,"srtt_us":2239,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3406384,"ns":5082047,"paths":[{"acked_bytes":2122,"received_bytes":52252,"retransmissions":0,"srtt_us":1284,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90512,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":4064,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":75,"client":{"Written":0,"Received":262144,"AckWritten":32,"AckRead":0,"StallUS":1257,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":17155000,"dir":"download","end_paths":[{"acked_bytes":2426,"received_bytes":380765,"retransmissions":0,"srtt_us":3844,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2806040,"ns":14682298,"paths":[{"acked_bytes":2270,"received_bytes":118037,"retransmissions":0,"srtt_us":1969,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90908,"server":{"Written":262144,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":10683,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":149,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":1240,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":74804000,"dir":"download","end_paths":[{"acked_bytes":2706,"received_bytes":1431630,"retransmissions":0,"srtt_us":8643,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4479272,"ns":65551657,"paths":[{"acked_bytes":2462,"received_bytes":380838,"retransmissions":0,"srtt_us":3384,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91908,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":47123,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":81,"client":{"Written":16384,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":3368,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":7065000,"dir":"upload","end_paths":[{"acked_bytes":19230,"received_bytes":1431807,"retransmissions":0,"srtt_us":6932,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":1962528,"ns":3669379,"paths":[{"acked_bytes":2742,"received_bytes":1431703,"retransmissions":0,"srtt_us":7582,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90196,"server":{"Written":0,"Received":16384,"AckWritten":32,"AckRead":0,"StallUS":1264,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":37,"client":{"Written":32768,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":3057,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3781000,"dir":"upload","end_paths":[{"acked_bytes":52160,"received_bytes":1431984,"retransmissions":0,"srtt_us":4382,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2650256,"ns":3539794,"paths":[{"acked_bytes":19266,"received_bytes":1431880,"retransmissions":0,"srtt_us":6084,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":89752,"server":{"Written":0,"Received":32768,"AckWritten":32,"AckRead":0,"StallUS":1682,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":63,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":7159,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":10337000,"dir":"upload","end_paths":[{"acked_bytes":117916,"received_bytes":1432161,"retransmissions":0,"srtt_us":3576,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":2725048,"ns":8583438,"paths":[{"acked_bytes":52196,"received_bytes":1432057,"retransmissions":0,"srtt_us":3851,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90136,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":3978,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":59,"client":{"Written":262144,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":18510,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":30379000,"dir":"upload","end_paths":[{"acked_bytes":380700,"received_bytes":1432338,"retransmissions":0,"srtt_us":1721,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3163424,"ns":22967442,"paths":[{"acked_bytes":117952,"received_bytes":1432234,"retransmissions":0,"srtt_us":3150,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":90312,"server":{"Written":0,"Received":262144,"AckWritten":32,"AckRead":0,"StallUS":3653,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":138,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":77977,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":128864000,"dir":"upload","end_paths":[{"acked_bytes":1431596,"received_bytes":1432555,"retransmissions":0,"srtt_us":105,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5099560,"ns":97025078,"paths":[{"acked_bytes":380736,"received_bytes":1432411,"retransmissions":0,"srtt_us":1525,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92796,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":3572,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":86,"client":{"Written":16384,"Received":16384,"AckWritten":32,"AckRead":32,"StallUS":1375,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4923000,"dir":"duplex","end_paths":[{"acked_bytes":1448188,"received_bytes":1449172,"retransmissions":0,"srtt_us":1209,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2464632,"ns":2458828,"paths":[{"acked_bytes":1431632,"received_bytes":1432628,"retransmissions":0,"srtt_us":136,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92480,"server":{"Written":16384,"Received":16384,"AckWritten":32,"AckRead":32,"StallUS":1156,"AckTimeout":false,"WriteError":"","ReadError":""},"size":16384,"verified":true}
+AUDIT {"allocs":39,"client":{"Written":32768,"Received":32768,"AckWritten":32,"AckRead":32,"StallUS":3591,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":8201000,"dir":"duplex","end_paths":[{"acked_bytes":1481186,"received_bytes":1482195,"retransmissions":0,"srtt_us":1104,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2982616,"ns":4907587,"paths":[{"acked_bytes":1448224,"received_bytes":1449245,"retransmissions":0,"srtt_us":1078,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":91372,"server":{"Written":32768,"Received":32768,"AckWritten":32,"AckRead":32,"StallUS":1905,"AckTimeout":false,"WriteError":"","ReadError":""},"size":32768,"verified":true}
+AUDIT {"allocs":50,"client":{"Written":65536,"Received":65536,"AckWritten":32,"AckRead":32,"StallUS":5309,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":13511000,"dir":"duplex","end_paths":[{"acked_bytes":1547010,"received_bytes":1548044,"retransmissions":0,"srtt_us":1129,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":3768288,"ns":8386931,"paths":[{"acked_bytes":1481222,"received_bytes":1482268,"retransmissions":0,"srtt_us":984,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92012,"server":{"Written":65536,"Received":65536,"AckWritten":32,"AckRead":32,"StallUS":4349,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":124,"client":{"Written":262144,"Received":262144,"AckWritten":32,"AckRead":32,"StallUS":21046,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":64777000,"dir":"duplex","end_paths":[{"acked_bytes":1809906,"received_bytes":1810909,"retransmissions":0,"srtt_us":2220,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4129000,"ns":29479356,"paths":[{"acked_bytes":1547046,"received_bytes":1548117,"retransmissions":0,"srtt_us":1003,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":92888,"server":{"Written":262144,"Received":262144,"AckWritten":32,"AckRead":32,"StallUS":7823,"AckTimeout":false,"WriteError":"","ReadError":""},"size":262144,"verified":true}
+AUDIT {"allocs":280,"client":{"Written":1048576,"Received":1048576,"AckWritten":32,"AckRead":32,"StallUS":60273,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":208924000,"dir":"duplex","end_paths":[{"acked_bytes":2861002,"received_bytes":2861878,"retransmissions":0,"srtt_us":2760,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":6769960,"ns":92074542,"paths":[{"acked_bytes":1809942,"received_bytes":1810982,"retransmissions":0,"srtt_us":1967,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":96612,"server":{"Written":1048576,"Received":1048576,"AckWritten":32,"AckRead":32,"StallUS":34815,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (0.62s)
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=166240 drained_heap_delta_bytes=15712 fill_seconds=2.281 allocations=665126 allocated_bytes=2646797784 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (2.34s)
+PASS
+qdisc netem 8008: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 7959684265286771580
+qdisc netem 8009: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 16743528530958849906
+    mptcp_linux_test.go:111: before failure: [{Acked:1639 Received:1766 Retrans:0 RTTUS:100 Unacked:0 Lost:0 Retransmits:0} {Acked:1 Received:0 Retrans:0 RTTUS:40292 Unacked:0 Lost:0 Retransmits:0}]
+    mptcp_linux_test.go:142: same MPTCP connection verified for two seconds after primary-path removal
+    mptcp_linux_test.go:119: after outage: [{Acked:4507 Received:3012 Retrans:0 RTTUS:143 Unacked:1 Lost:1 Retransmits:4} {Acked:113955 Received:115614 Retrans:0 RTTUS:23466 Unacked:0 Lost:0 Retransmits:0}] <nil>
+--- PASS: TestMPTCPLiveNamespacePeer (4.43s)
+PASS
+--- PASS: TestMPTCPLiveNamespacePeer (4.49s)
+PASS
+EXTRA_END 3 0
+GUEST_RESULT 0

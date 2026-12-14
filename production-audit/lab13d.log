@@ -1,0 +1,589 @@
+qdisc netem 8001: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 16929232789102096042
+qdisc netem 8002: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 2870051763467889235
+qdisc netem 8003: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 4042263190725237774
+qdisc netem 8004: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 6993148228039063111
+REGRESS 1
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+--- PASS: TestHybridCarrierFailure (0.72s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+HEALTH hybrid 0 152.758 392.968
+HEALTH tcp 0 153.116 394.964
+HEALTH tcp 1 152.724 396.186
+HEALTH hybrid 1 155.387 386.020
+HEALTH hybrid 2 152.796 388.289
+HEALTH tcp 2 154.787 394.902
+--- PASS: TestHybridHealthCost (1.07s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_audit_linux_test.go:200: fd 6 -> 6, goroutines 11 -> 11
+--- PASS: TestHybridCancelChurn (4.43s)
+    hybrid_rejoin_linux_test.go:27: rejoin transport hybrid
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 26.94ms
+    hybrid_rejoin_linux_test.go:90: phase 1 socket=10.221.0.1:16714 established=2 paths=[{Acked:520834 Received:700793 Retrans:0 RTTUS:22074 Unacked:1 Lost:0 Retransmits:0} {Acked:532597 Received:359374 Retrans:0 RTTUS:21461 Unacked:4 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 4 RTT 26.94ms
+    hybrid_rejoin_linux_test.go:90: phase 2 socket=10.221.0.1:16714 established=1 paths=[{Acked:1547488 Received:1758149 Retrans:0 RTTUS:21104 Unacked:24 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 26.94ms
+    hybrid_rejoin_linux_test.go:90: phase 3 socket=10.221.0.1:16714 established=2 paths=[{Acked:2432260 Received:2547023 Retrans:0 RTTUS:21046 Unacked:21 Lost:0 Retransmits:0} {Acked:172367 Received:268430 Retrans:0 RTTUS:22058 Unacked:4 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 26.94ms
+    hybrid_rejoin_linux_test.go:90: phase 4 socket=10.221.0.1:16714 established=2 paths=[{Acked:3304346 Received:3335871 Retrans:0 RTTUS:21385 Unacked:21 Lost:0 Retransmits:0} {Acked:358353 Received:536860 Retrans:0 RTTUS:22771 Unacked:4 Lost:0 Retransmits:0}]
+--- PASS: TestHybridRejoin (3.28s)
+PASS
+REGRESS_END 1 0
+qdisc netem 8005: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 12420150595083535849
+qdisc netem 8006: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 16946619011761381607
+qdisc netem 8007: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 4227404545417214759
+qdisc netem 8008: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 13454625983116559000
+REGRESS 2
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+--- PASS: TestHybridCarrierFailure (0.74s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+HEALTH hybrid 0 166.145 412.390
+HEALTH tcp 0 157.750 396.669
+HEALTH tcp 1 163.863 409.975
+HEALTH hybrid 1 169.385 401.300
+HEALTH hybrid 2 167.660 402.566
+HEALTH tcp 2 167.303 399.696
+--- PASS: TestHybridHealthCost (1.14s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_audit_linux_test.go:200: fd 6 -> 6, goroutines 11 -> 11
+--- PASS: TestHybridCancelChurn (4.35s)
+    hybrid_rejoin_linux_test.go:27: rejoin transport hybrid
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 25.981ms
+    hybrid_rejoin_linux_test.go:90: phase 1 socket=10.221.0.1:47496 established=2 paths=[{Acked:542304 Received:680121 Retrans:0 RTTUS:21862 Unacked:1 Lost:0 Retransmits:0} {Acked:511357 Received:380024 Retrans:0 RTTUS:23701 Unacked:4 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 4 RTT 25.981ms
+    hybrid_rejoin_linux_test.go:90: phase 2 socket=10.221.0.1:47496 established=1 paths=[{Acked:1568466 Received:1737373 Retrans:0 RTTUS:21487 Unacked:24 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 25.981ms
+    hybrid_rejoin_linux_test.go:90: phase 3 socket=10.221.0.1:47496 established=2 paths=[{Acked:2328708 Received:2493103 Retrans:0 RTTUS:20935 Unacked:9 Lost:0 Retransmits:0} {Acked:316817 Received:301418 Retrans:0 RTTUS:21952 Unacked:1 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 25.981ms
+    hybrid_rejoin_linux_test.go:90: phase 4 socket=10.221.0.1:47496 established=2 paths=[{Acked:2985958 Received:3199299 Retrans:0 RTTUS:21219 Unacked:15 Lost:0 Retransmits:0} {Acked:698323 Received:652448 Retrans:0 RTTUS:21132 Unacked:9 Lost:0 Retransmits:0}]
+--- PASS: TestHybridRejoin (3.33s)
+PASS
+REGRESS_END 2 0
+qdisc netem 8009: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 17842358328066958007
+qdisc netem 800a: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 8387493005593995113
+qdisc netem 800b: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 7941060351165748374
+qdisc netem 800c: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 9511231085673305621
+REGRESS 3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+--- PASS: TestHybridCarrierFailure (0.72s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+HEALTH hybrid 0 172.454 387.267
+HEALTH tcp 0 184.481 385.450
+HEALTH tcp 1 171.582 371.653
+HEALTH hybrid 1 163.982 381.705
+HEALTH hybrid 2 171.287 365.411
+HEALTH tcp 2 175.080 349.761
+--- PASS: TestHybridHealthCost (1.18s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_audit_linux_test.go:200: fd 6 -> 6, goroutines 12 -> 11
+--- PASS: TestHybridCancelChurn (4.98s)
+    hybrid_rejoin_linux_test.go:27: rejoin transport hybrid
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 27.357ms
+    hybrid_rejoin_linux_test.go:90: phase 1 socket=10.221.0.1:44382 established=2 paths=[{Acked:545572 Received:659393 Retrans:0 RTTUS:22471 Unacked:1 Lost:0 Retransmits:0} {Acked:506817 Received:400466 Retrans:0 RTTUS:22671 Unacked:4 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 4 RTT 27.357ms
+    hybrid_rejoin_linux_test.go:90: phase 2 socket=10.221.0.1:44382 established=1 paths=[{Acked:1572166 Received:1716697 Retrans:0 RTTUS:21662 Unacked:24 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 27.357ms
+    hybrid_rejoin_linux_test.go:90: phase 3 socket=10.221.0.1:44382 established=2 paths=[{Acked:2473444 Received:2505571 Retrans:0 RTTUS:21082 Unacked:21 Lost:0 Retransmits:0} {Acked:155831 Received:268430 Retrans:0 RTTUS:24041 Unacked:4 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 27.357ms
+    hybrid_rejoin_linux_test.go:90: phase 4 socket=10.221.0.1:44382 established=2 paths=[{Acked:3366498 Received:3294445 Retrans:0 RTTUS:21115 Unacked:18 Lost:0 Retransmits:0} {Acked:322501 Received:536860 Retrans:0 RTTUS:26551 Unacked:6 Lost:0 Retransmits:0}]
+--- PASS: TestHybridRejoin (3.32s)
+PASS
+REGRESS_END 3 0
+MATRIX wanlab 1 original
+qdisc netem 800d: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 165
+qdisc netem 800e: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 688
+LAB_CC client cubic
+LAB_CC server cubic
+AUDIT {"allocs":83,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":330300,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3926000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":1962288,"ns":377387501,"paths":null,"retrans":2,"rss_kb":22508,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":377080,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":151,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":1145633,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":56186000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4109424,"ns":8907615896,"paths":null,"retrans":28,"rss_kb":25372,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":8900814,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":50,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":701232,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":6202000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4631912,"ns":701701922,"paths":null,"retrans":2,"rss_kb":25424,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":654378,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":102,"client":{"Written":720784,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10001121,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":26226000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":3995840,"ns":10001392864,"paths":null,"retrans":37,"rss_kb":27516,"server":{"Written":0,"Received":524224,"AckWritten":0,"AckRead":0,"StallUS":1640445,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[] err=<nil>
+--- FAIL: TestTransportAudit (21.74s)
+FAIL
+RESULT wanlab 1 original 1
+MATRIX wanlab 1 hybrid-tcp
+qdisc netem 800f: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 165
+qdisc netem 8010: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 688
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":90,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":461932,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4533000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":2018000,"ns":510818668,"paths":null,"retrans":7,"rss_kb":22864,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":510356,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":174,"client":{"Written":0,"Received":983040,"AckWritten":0,"AckRead":0,"StallUS":1087522,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"cpu_ns":42452000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4247936,"ns":10000249004,"paths":null,"retrans":26,"rss_kb":25668,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000166,"AckTimeout":true,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: download/1048576 verified=false counters=true/true paths=[] err=<nil>
+AUDIT {"allocs":52,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":838909,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":5077000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4935720,"ns":839224736,"paths":null,"retrans":0,"rss_kb":25704,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":790124,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":90,"client":{"Written":655360,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000569,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":21192000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4411112,"ns":10000623856,"paths":null,"retrans":33,"rss_kb":29436,"server":{"Written":0,"Received":524288,"AckWritten":0,"AckRead":0,"StallUS":1979483,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[] err=<nil>
+--- FAIL: TestTransportAudit (23.34s)
+FAIL
+RESULT wanlab 1 hybrid-tcp 1
+MATRIX wanlab 1 hybrid
+qdisc netem 8011: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 165
+qdisc netem 8012: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 688
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":81,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":422186,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3401000,"dir":"download","end_paths":[{"acked_bytes":1870,"received_bytes":68456,"retransmissions":1,"srtt_us":157112,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2019368,"ns":470557951,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":1,"srtt_us":160185,"unacked":1,"lost":0,"rto_retries":0}],"retrans":6,"rss_kb":22996,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":470163,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":188,"client":{"Written":0,"Received":851968,"AckWritten":0,"AckRead":0,"StallUS":1227345,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"cpu_ns":34347000,"dir":"download","end_paths":[{"acked_bytes":2238,"received_bytes":966009,"retransmissions":2,"srtt_us":126574,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4352904,"ns":10001417565,"paths":[{"acked_bytes":1938,"received_bytes":68569,"retransmissions":1,"srtt_us":149113,"unacked":2,"lost":0,"rto_retries":0}],"retrans":32,"rss_kb":25812,"server":{"Written":983039,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10001046,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: download/1048576 verified=false counters=true/true paths=[{2238 966009 2 126574 0 0 0}] err=<nil>
+AUDIT {"allocs":43,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1339505,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4776000,"dir":"upload","end_paths":[{"acked_bytes":67994,"received_bytes":1053889,"retransmissions":4,"srtt_us":103396,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4978200,"ns":1340152615,"paths":[{"acked_bytes":2274,"received_bytes":1053785,"retransmissions":2,"srtt_us":122672,"unacked":1,"lost":0,"rto_retries":0}],"retrans":2,"rss_kb":25836,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":1290824,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":129,"client":{"Written":655360,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000800,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":27464000,"dir":"upload","end_paths":[{"acked_bytes":640698,"received_bytes":1054034,"retransmissions":33,"srtt_us":102444,"unacked":7,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4652600,"ns":10000931377,"paths":[{"acked_bytes":67994,"received_bytes":1053962,"retransmissions":4,"srtt_us":103396,"unacked":2,"lost":0,"rto_retries":0}],"retrans":30,"rss_kb":27952,"server":{"Written":0,"Received":524288,"AckWritten":0,"AckRead":0,"StallUS":1572481,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[{640698 1054034 33 102444 7 0 0}] err=<nil>
+--- FAIL: TestTransportAudit (24.52s)
+FAIL
+RESULT wanlab 1 hybrid 1
+MATRIX wanlab 2 hybrid-tcp
+qdisc netem 8013: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 278
+qdisc netem 8014: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 801
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":80,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":281806,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3670000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":2017200,"ns":882854804,"paths":null,"retrans":3,"rss_kb":23060,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":882365,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":175,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":1242938,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":46676000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4131424,"ns":8692443932,"paths":null,"retrans":30,"rss_kb":25880,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":8688100,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":61,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":2114566,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":5081000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4858816,"ns":2114918337,"paths":null,"retrans":6,"rss_kb":25920,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":2065265,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":138,"client":{"Written":720896,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000382,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":24131000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4621192,"ns":10000389357,"paths":null,"retrans":22,"rss_kb":28040,"server":{"Written":0,"Received":524288,"AckWritten":0,"AckRead":0,"StallUS":1660228,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[] err=<nil>
+--- FAIL: TestTransportAudit (23.26s)
+FAIL
+RESULT wanlab 2 hybrid-tcp 1
+MATRIX wanlab 2 hybrid
+qdisc netem 8015: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 278
+qdisc netem 8016: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 801
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":88,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":1222889,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4853000,"dir":"download","end_paths":[{"acked_bytes":1870,"received_bytes":68456,"retransmissions":0,"srtt_us":162363,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2031008,"ns":1271617617,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":166652,"unacked":1,"lost":0,"rto_retries":0}],"retrans":3,"rss_kb":20864,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1271143,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":154,"client":{"Written":0,"Received":720896,"AckWritten":0,"AckRead":0,"StallUS":2031344,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"cpu_ns":28126000,"dir":"download","end_paths":[{"acked_bytes":2194,"received_bytes":842469,"retransmissions":0,"srtt_us":128208,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4181304,"ns":10000701827,"paths":[{"acked_bytes":1938,"received_bytes":68569,"retransmissions":0,"srtt_us":153763,"unacked":2,"lost":0,"rto_retries":0}],"retrans":20,"rss_kb":23696,"server":{"Written":851968,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000606,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: download/1048576 verified=false counters=true/true paths=[{2194 842469 0 128208 0 0 0}] err=<nil>
+AUDIT {"allocs":61,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":576474,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3119000,"dir":"upload","end_paths":[{"acked_bytes":67950,"received_bytes":922546,"retransmissions":3,"srtt_us":95581,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4793192,"ns":576747128,"paths":[{"acked_bytes":2230,"received_bytes":922442,"retransmissions":0,"srtt_us":129241,"unacked":1,"lost":0,"rto_retries":0}],"retrans":3,"rss_kb":23728,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":528573,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":130,"client":{"Written":655360,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10001121,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":22785000,"dir":"upload","end_paths":[{"acked_bytes":644550,"received_bytes":922691,"retransmissions":32,"srtt_us":121782,"unacked":4,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4569672,"ns":10001124849,"paths":[{"acked_bytes":67950,"received_bytes":922619,"retransmissions":3,"srtt_us":95581,"unacked":2,"lost":0,"rto_retries":0}],"retrans":29,"rss_kb":28320,"server":{"Written":0,"Received":524288,"AckWritten":0,"AckRead":0,"StallUS":1728262,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[{644550 922691 32 121782 4 0 0}] err=<nil>
+--- FAIL: TestTransportAudit (24.14s)
+FAIL
+RESULT wanlab 2 hybrid 1
+MATRIX wanlab 2 original
+qdisc netem 8017: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 278
+qdisc netem 8018: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 801
+LAB_CC client cubic
+LAB_CC server cubic
+AUDIT {"allocs":76,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":277319,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2698000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":1955272,"ns":325616580,"paths":null,"retrans":2,"rss_kb":20492,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":325250,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":153,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":883887,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":48168000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4043056,"ns":8931313731,"paths":null,"retrans":34,"rss_kb":23344,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":8926176,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":46,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":1034450,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4224000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4462104,"ns":1034732361,"paths":null,"retrans":4,"rss_kb":23400,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":986082,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":88,"client":{"Written":720784,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10001022,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":22478000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":6814104,"ns":10001047023,"paths":null,"retrans":23,"rss_kb":25496,"server":{"Written":0,"Received":589744,"AckWritten":0,"AckRead":0,"StallUS":1880886,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[] err=<nil>
+--- FAIL: TestTransportAudit (21.30s)
+FAIL
+RESULT wanlab 2 original 1
+MATRIX wanlab 3 hybrid
+qdisc netem 8019: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 391
+qdisc netem 801a: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 914
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":84,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":420634,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4746000,"dir":"download","end_paths":[{"acked_bytes":1870,"received_bytes":68456,"retransmissions":0,"srtt_us":164038,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2022472,"ns":470226370,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":168399,"unacked":1,"lost":0,"rto_retries":0}],"retrans":4,"rss_kb":22992,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":469828,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":142,"client":{"Written":0,"Received":983040,"AckWritten":0,"AckRead":0,"StallUS":983778,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"cpu_ns":28715000,"dir":"download","end_paths":[{"acked_bytes":2326,"received_bytes":1095229,"retransmissions":0,"srtt_us":122167,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4258800,"ns":10001160596,"paths":[{"acked_bytes":1938,"received_bytes":68569,"retransmissions":0,"srtt_us":155182,"unacked":2,"lost":0,"rto_retries":0}],"retrans":31,"rss_kb":25812,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10001097,"AckTimeout":true,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: download/1048576 verified=false counters=true/true paths=[{2326 1095229 0 122167 0 0 0}] err=<nil>
+AUDIT {"allocs":53,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":378449,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3109000,"dir":"upload","end_paths":[{"acked_bytes":68082,"received_bytes":1119530,"retransmissions":6,"srtt_us":96371,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":5006848,"ns":378831263,"paths":[{"acked_bytes":2362,"received_bytes":1119426,"retransmissions":0,"srtt_us":118275,"unacked":1,"lost":0,"rto_retries":0}],"retrans":6,"rss_kb":25852,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":329701,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":148,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000564,"AckTimeout":true,"WriteError":"","ReadError":"timeout"},"cpu_ns":33471000,"dir":"upload","end_paths":[{"acked_bytes":1097662,"received_bytes":1119715,"retransmissions":47,"srtt_us":104230,"unacked":13,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4475528,"ns":10000567634,"paths":[{"acked_bytes":68082,"received_bytes":1119603,"retransmissions":6,"srtt_us":96371,"unacked":2,"lost":0,"rto_retries":0}],"retrans":41,"rss_kb":27968,"server":{"Written":0,"Received":983040,"AckWritten":0,"AckRead":0,"StallUS":1169208,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[{1097662 1119715 47 104230 13 0 0}] err=<nil>
+--- FAIL: TestTransportAudit (21.84s)
+FAIL
+RESULT wanlab 3 hybrid 1
+MATRIX wanlab 3 original
+qdisc netem 801b: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 391
+qdisc netem 801c: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 914
+LAB_CC client cubic
+LAB_CC server cubic
+AUDIT {"allocs":88,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":755135,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4684000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":1973160,"ns":805225820,"paths":null,"retrans":4,"rss_kb":22564,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":804903,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":105,"client":{"Written":0,"Received":720783,"AckWritten":0,"AckRead":0,"StallUS":1472364,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"cpu_ns":26850000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":3816888,"ns":10001070009,"paths":null,"retrans":26,"rss_kb":25352,"server":{"Written":851823,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000927,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: download/1048576 verified=false counters=true/true paths=[] err=<nil>
+AUDIT {"allocs":62,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":379835,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3281000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4326488,"ns":380388314,"paths":null,"retrans":6,"rss_kb":25472,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":331611,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":101,"client":{"Written":786304,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000438,"AckTimeout":true,"WriteError":"timeout","ReadError":"timeout"},"cpu_ns":31126000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":6713312,"ns":10000462148,"paths":null,"retrans":34,"rss_kb":27556,"server":{"Written":0,"Received":655264,"AckWritten":0,"AckRead":0,"StallUS":1665267,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: upload/1048576 verified=false counters=true/true paths=[] err=<nil>
+--- FAIL: TestTransportAudit (24.27s)
+FAIL
+RESULT wanlab 3 original 1
+MATRIX wanlab 3 hybrid-tcp
+qdisc netem 801d: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 391
+qdisc netem 801e: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 5% rate 60Mbit seed 914
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":88,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":332772,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":5691000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":2025552,"ns":382443673,"paths":null,"retrans":4,"rss_kb":23000,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":382006,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":165,"client":{"Written":0,"Received":917504,"AckWritten":0,"AckRead":0,"StallUS":1137592,"AckTimeout":false,"WriteError":"","ReadError":"timeout"},"cpu_ns":34705000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4280744,"ns":10000821699,"paths":null,"retrans":31,"rss_kb":25808,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":0,"StallUS":10000781,"AckTimeout":true,"WriteError":"","ReadError":"timeout"},"size":1048576,"verified":false}
+    transport_audit_linux_test.go:247: download/1048576 verified=false counters=true/true paths=[] err=<nil>
+AUDIT {"allocs":34,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":670649,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4112000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4785592,"ns":670944486,"paths":null,"retrans":5,"rss_kb":25832,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":621852,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":122,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":7550071,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":45051000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":7141536,"ns":7554543648,"paths":null,"retrans":36,"rss_kb":29536,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":931627,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- FAIL: TestTransportAudit (21.21s)
+FAIL
+RESULT wanlab 3 hybrid-tcp 1
+MATRIX_DONE
+GUEST_RESULT 1

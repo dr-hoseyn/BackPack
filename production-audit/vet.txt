@@ -1,0 +1,1 @@
+go vet github.com/xtaci/smux ./internal/utils/network ./internal/client/transport exit 0

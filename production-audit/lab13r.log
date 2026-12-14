@@ -1,0 +1,1097 @@
+RUN smux ^Test
+--- PASS: TestHybridFairShortTurn (0.04s)
+--- PASS: TestHybridShortRingOrdering (0.00s)
+--- PASS: TestHybridCreditGrowth (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.04s)
+--- PASS: TestHybridAdaptiveFlow (0.11s)
+--- PASS: TestAllocGet (0.00s)
+--- PASS: TestAllocPut (0.00s)
+--- PASS: TestAllocPutThenGet (0.00s)
+--- PASS: TestDebrujin (0.00s)
+--- PASS: TestAllocPutSizeMismatch (0.00s)
+--- PASS: TestBatchReportsPartialPayloadAndReleasesEveryRequest (0.00s)
+--- PASS: TestBatchRespectsRoundRobinAndRecordBoundary (0.00s)
+--- PASS: TestBatchAndSingleDequeueReportFullTransition (0.01s)
+--- PASS: TestHybridVectorPayloads (0.00s)
+--- PASS: TestHybridPayloadBudget (0.00s)
+--- PASS: TestHybridFullVector (0.00s)
+--- PASS: TestHybridBulkProgressAndRelease (0.07s)
+--- PASS: TestHybridBulkDeadlineStillOwnsBytes (0.00s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.06s)
+--- PASS: TestHybridJoinedPayload (0.02s)
+--- PASS: TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked (0.00s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.05s)
+--- PASS: TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN (0.02s)
+--- PASS: TestCloseWriteCancelsBlockedDataAdmission (0.00s)
+--- PASS: TestCloseAfterHalfCloseWriteTimeout (0.15s)
+--- PASS: TestWriteDeadlineBeforeAdmissionRestoresV2Credit (0.00s)
+--- PASS: TestBufferedDataWakesBothReaders (0.00s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.03s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestCloseOwnsOneFINAfterCloseWrite (0.00s)
+--- PASS: TestCloseTakesOverBlockedFINAdmission (0.00s)
+--- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked (0.03s)
+--- PASS: TestKeepAliveWithFullReceiveBucket (3.01s)
+--- PASS: TestFullReceiveBucketSkipsDataForAClosedStream (0.02s)
+    mux_test.go:48: keep-alive interval must be positive
+    mux_test.go:58: keep-alive timeout must be larger than keep-alive interval
+    mux_test.go:67: max frame size must be positive
+    mux_test.go:76: max frame size must not be larger than 65535
+    mux_test.go:85: max receive buffer must be positive
+    mux_test.go:94: max receive buffer cannot be larger than 2147483647
+    mux_test.go:103: max stream buffer must be positive
+    mux_test.go:113: max stream buffer must not be larger than max receive buffer
+--- PASS: TestConfig (0.00s)
+--- PASS: TestConfigMaxReceiveBufferUpperBound (0.00s)
+--- PASS: TestConfigKeepAliveDisabled (0.00s)
+--- PASS: TestConfigUnsupportedVersion (0.00s)
+--- PASS: TestReadAfterDeadlineRestoresPeerCredit (0.24s)
+--- PASS: TestPendingAsyncWindowUpdateDoesNotBlockNewData (0.00s)
+--- PASS: TestReadCreditRetryStopsAtPeerFIN (0.00s)
+--- PASS: TestReadCreditRetryStopsOnLocalClose (0.00s)
+--- PASS: TestFullReceiveBucketResumesWhenStreamReturnsTokens (0.03s)
+--- PASS: TestPackedReceiveFramesPreserveOrderAndCredit (0.05s)
+--- PASS: TestEcho (0.01s)
+    session_test.go:232: &{0xc000110140}
+--- PASS: TestWriteTo (0.14s)
+    session_test.go:308: &{0xc00001c280}
+--- PASS: TestWriteToV2 (0.13s)
+--- PASS: TestGetDieCh (0.00s)
+    session_test.go:355: 127.0.0.1:46244 127.0.0.1:39395
+    session_test.go:376: time for 16MB rtt 205.052569ms
+--- PASS: TestSpeed (0.21s)
+    session_test.go:414: created 1000 streams
+--- PASS: TestParallel (5.21s)
+    session_test.go:448: created 1000 streams
+--- PASS: TestParallelV2 (4.08s)
+--- PASS: TestCloseThenOpen (0.00s)
+--- PASS: TestSessionDoubleClose (0.00s)
+--- PASS: TestStreamDoubleClose (0.00s)
+--- PASS: TestConcurrentClose (0.02s)
+--- PASS: TestTinyReadBuffer (0.01s)
+--- PASS: TestIsClose (0.00s)
+--- PASS: TestKeepAliveTimeout (3.00s)
+--- PASS: TestKeepAliveBlockWriteTimeout (3.00s)
+--- PASS: TestServerEcho (0.01s)
+--- PASS: TestSendWithoutRecv (0.01s)
+--- PASS: TestWriteAfterClose (0.00s)
+    session_test.go:743: io: read/write on closed pipe
+--- PASS: TestReadStreamAfterSessionClose (0.00s)
+--- PASS: TestWriteStreamAfterConnectionClose (0.00s)
+--- PASS: TestNumStreamAfterClose (0.00s)
+--- PASS: TestRandomFrame (0.01s)
+--- PASS: TestWriteFrameInternal (1.00s)
+--- PASS: TestSessionDiscardsDataAfterPeerFIN (0.00s)
+--- PASS: TestReadDeadline (0.00s)
+--- PASS: TestWriteDeadline (0.00s)
+    session_test.go:1088: skipping 8GB transfer in short mode
+--- SKIP: Test8GBTransferV1 (0.00s)
+    session_test.go:1112: skipping 8GB transfer in short mode
+--- SKIP: Test8GBTransferV2 (0.00s)
+--- PASS: TestRandomLengthRandomDataTransferV1 (0.19s)
+--- PASS: TestRandomLengthRandomDataTransferV2 (0.29s)
+--- PASS: TestFrameString (0.00s)
+--- PASS: TestSessionAddr (0.00s)
+--- PASS: TestSessionSetDeadline (0.00s)
+--- PASS: TestStreamID (0.00s)
+--- PASS: TestStreamSetDeadline (0.00s)
+--- PASS: TestTimeoutError (0.00s)
+--- PASS: TestSessionOpenAccept (0.00s)
+--- PASS: TestStreamAddr (0.00s)
+--- PASS: TestSessionAddrNonNetConn (0.00s)
+--- PASS: TestStreamAddrNonNetConn (0.00s)
+--- PASS: TestSessionCloseChan (0.00s)
+--- PASS: TestAcceptStreamNoCloseFinalizer (0.04s)
+--- PASS: TestOpenStreamReceivesDataSentRightAfterAccept (0.00s)
+--- PASS: TestShaperQueueMatchesSchedulingModel (0.32s)
+--- PASS: TestShaperQueuePoolClearsDrainedStream (0.00s)
+--- PASS: TestFullShaperAdmitsControlBeforeDrainingData (0.01s)
+--- PASS: TestShaperWakesForEveryNewBurstAfterDraining (0.00s)
+--- PASS: TestShaper (0.00s)
+--- PASS: TestShaper2 (0.00s)
+--- PASS: TestShaperHeapSequenceWrap (0.00s)
+--- PASS: TestShaperQueueFairness (0.00s)
+--- PASS: TestShaperQueueInsertionDuringRoundRobin (0.00s)
+--- PASS: TestShaperQueueConcurrentStress (0.04s)
+--- PASS: TestShaperQueue_PopBoundary (0.00s)
+--- PASS: TestShaperQueue_MultiStreamRemoval (0.00s)
+--- PASS: TestShaperHeap_MemoryLeak (0.00s)
+--- PASS: TestShaperIsEmpty (0.00s)
+--- PASS: TestConcurrentReadKeepsLatestWindowCredit (0.00s)
+--- PASS: TestStreamWriteToShortWrite (0.00s)
+--- PASS: TestStreamWriteToReturnsForcedClose (0.00s)
+--- PASS: TestStreamReadReturnsForcedClose (0.00s)
+--- PASS: TestSessionCloseRecyclesStreamBuffers (0.00s)
+--- PASS: TestSessionCloseReleasesCompletedReceiveBuffers (0.00s)
+--- PASS: TestSessionCloseDrainsPendingWriteRequests (0.00s)
+--- PASS: TestSocketWriteErrorDrainsPendingWriteRequests (0.00s)
+--- PASS: TestWriteFrameInternalShortWriteReturnsError (0.00s)
+--- PASS: TestWriteFrameInternalShortWriteFromWriteBuffersReturnsError (0.00s)
+--- PASS: TestWriteFrameInternalWriteBuffersErrorPreserved (0.00s)
+--- PASS: TestNotifyWriteErrorDoesNotWaitForWriteAdmissionLock (0.00s)
+--- PASS: TestDiscardPendingWritesSignalsWaitingWriters (0.00s)
+--- PASS: TestWriteFrameInternalDoesNotTimeoutWhenPendingWriteDiscarded (0.00s)
+--- PASS: TestRecvLoopDoesNotAddStreamAfterSessionClose (0.00s)
+--- PASS: TestStreamWaitReadTimeout (0.02s)
+--- PASS: TestStreamWaitReadFinWithBufferedData (0.00s)
+--- PASS: TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN (0.00s)
+--- PASS: TestStreamReadCoalescedLeavesShortSecondPieceQueued (0.00s)
+--- PASS: TestStreamReadCoalescedDoesNotWaitForAnotherBuffer (0.00s)
+--- PASS: TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate (0.00s)
+--- PASS: TestStreamWaitReadHalfCloseWithBufferedData (0.00s)
+--- PASS: TestStreamWaitReadHalfCloseDrainedEOF (0.00s)
+--- PASS: TestStreamRecycleTokens (0.00s)
+--- PASS: TestStreamRecycleTokensShrinksBufferRing (0.00s)
+--- PASS: TestStreamUpdateNotifiesWriter (0.00s)
+--- PASS: TestStreamSetDeadlineWakesUp (0.00s)
+--- PASS: TestStreamWaitReadClosed (0.00s)
+--- PASS: TestSendWindowUpdateTimeout (0.00s)
+--- PASS: TestStopTimer (0.00s)
+--- PASS: TestNewBufferRingMinCapacity (0.00s)
+--- PASS: TestWriteV2ClosedPipe (0.00s)
+--- PASS: TestWriteV2ConsumedError (0.00s)
+--- PASS: TestWriteV2TimeoutWhenWindowZero (0.00s)
+--- PASS: TestWriteV2CounterWraparound (0.06s)
+--- PASS: TestV2FullyConsumedWindowIsAcknowledgedAtRollover (0.00s)
+--- PASS: TestInvalidCreditPreservesWrittenPrefix (0.00s)
+--- PASS: TestBufferRingAllocatesOnFirstPush (0.00s)
+--- PASS: TestBufferRingPushPopOrder (0.00s)
+--- PASS: TestBufferRingGrow (0.00s)
+--- PASS: TestBufferRingPreservesPartialHeadAcrossWrappedGrowth (0.00s)
+--- PASS: TestBufferRingEmptyPop (0.00s)
+--- PASS: TestBufferRingShrinksWhenDrained (0.00s)
+--- PASS: TestHalfCloseBasic (0.00s)
+--- PASS: TestHalfCloseDoubleCloseWrite (0.00s)
+--- PASS: TestHalfCloseBidirectional (0.00s)
+--- PASS: TestHalfCloseWithFullClose (0.00s)
+--- PASS: TestHalfCloseAutoCleanup (0.01s)
+--- PASS: TestHalfClosePreservesUnreadData (0.03s)
+--- PASS: TestHalfCloseV2 (0.00s)
+--- PASS: TestWriteToV2WindowUpdateAfterDestinationError (0.00s)
+--- PASS: TestHybridStripeBudgetAndDrain (0.00s)
+--- PASS: TestHybridStripeSaturation (0.00s)
+--- PASS: TestHybridStripeTerminalWakeups (0.00s)
+--- PASS: TestStreamCloseWakesAdmittedWrite (0.07s)
+--- PASS: TestQueuedWritePayloadLimitPreservesControlAdmission (0.01s)
+--- PASS: TestWriteDeadlineReleasesCallerPayload (0.01s)
+--- PASS: TestHybridFirstCreditWakeup (0.01s)
+--- PASS: TestHybridCreditDeadline (0.01s)
+--- PASS: TestHybridQueueTurnLimit (0.00s)
+--- PASS: TestWritePayloadReleaseWakesAllWritersWithAvailableSlots (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+PASS
+STATUS smux 0
+RUN client ^Test(HybridAuto|MuxPoolTracks|WSSMuxGrowth|WSSMuxCPUHeadroom|WSSMuxPoolReady|WSSMuxRefills|ARetirement)
+--- PASS: TestARetirementTheClientAskedForAbsorbsTheNextRequest (0.06s)
+--- PASS: TestHybridAutoGrowth (0.00s)
+--- PASS: TestMuxPoolTracksRealStreamsAndLegacyRetirement (0.00s)
+--- PASS: TestWSSMuxPoolReadyRequiresAUsableDataSession (0.11s)
+--- PASS: TestWSSMuxGrowthRequiresSustainedLoadAndCPUHeadroom (0.00s)
+--- PASS: TestWSSMuxCPUHeadroomRequiresValidSamples (0.00s)
+--- PASS: TestWSSMuxRefillsTheWarmPoolAsReplacementCarriersBecomeReady (0.00s)
+PASS
+STATUS client 0
+RUN network ^Test(Hybrid|WSMux|WSSMux|MuxWrite|WatchedMux|StrictTransport|MPTCP|TcpDialer|TCPDialer|Congestion)
+--- PASS: TestHybridTrend (0.00s)
+--- PASS: TestHybridPoolLoss (0.00s)
+--- PASS: TestHybridCongestionScope (0.00s)
+--- PASS: TestHybridResponderPolicy (0.00s)
+--- PASS: TestHybridMediumPolicy (0.00s)
+--- PASS: TestHybridDirectNegotiation (0.00s)
+--- PASS: TestHybridAdaptiveNegotiation (0.00s)
+    hybrid_audit_linux_test.go:23: requires isolated MPTCP links
+--- SKIP: TestHybridCarrierFailure (0.00s)
+    hybrid_audit_linux_test.go:86: requires isolated MPTCP links
+--- SKIP: TestHybridHealthCost (0.00s)
+    hybrid_audit_linux_test.go:128: requires isolated MPTCP links
+--- SKIP: TestHybridCancelChurn (0.00s)
+    hybrid_auto_linux_test.go:16: requires disposable guest
+--- SKIP: TestHybridAutoTransition (0.00s)
+--- PASS: TestHybridAutoPolicy (0.00s)
+--- PASS: TestHybridAutoTrend (0.00s)
+--- PASS: TestHybridAutoPool (0.00s)
+--- PASS: TestHybridBatchProgress (0.00s)
+--- PASS: TestHybridBatchGate (0.00s)
+    hybrid_digest_linux_test.go:19: isolated digest fixture
+--- SKIP: TestHybridDigest (0.00s)
+--- PASS: TestHybridRecordReadAhead (0.00s)
+--- PASS: TestHybridRecordBurst (0.00s)
+--- PASS: TestHybridRecordBurstErrors (0.00s)
+--- PASS: TestHybridRecordTCPRead (0.00s)
+--- PASS: TestHybridOwnedWebSocket (0.03s)
+--- PASS: TestHybridRecordJoinedBurst (0.00s)
+--- PASS: TestHybridOwnedPairWebSocket (0.01s)
+--- PASS: TestHybridRecordPartialBoundary (0.00s)
+--- PASS: TestHybridPressureActivePaths (0.00s)
+    hybrid_rejoin_linux_test.go:18: requires tools/hybrid/suite.sh namespaces
+--- SKIP: TestHybridRejoin (0.00s)
+--- PASS: TestHybridStallLimits (0.00s)
+--- PASS: TestHybridRejectInvalidLabLoss (0.00s)
+    hybrid_sample_linux_test.go:572: run tools/hybrid/run.sh
+--- SKIP: TestHybridSample (0.00s)
+--- PASS: TestHybridTransferVerification (0.00s)
+--- PASS: TestHybridTransferPipe (0.01s)
+    mptcp_linux_test.go:26: run internal/e2e/testdata/mptcp-live.sh for the isolated two-path test
+--- SKIP: TestMPTCPLiveNamespacePeer (0.00s)
+--- PASS: TestMPTCPRequestStillTransfersToATCPOnlyPeer (0.00s)
+--- PASS: TestMPTCPListenerAndDialerNegotiateWhenKernelSupportsIt (0.00s)
+--- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns (0.00s)
+--- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish (0.01s)
+--- PASS: TestWSMuxRTTSampleIgnoresLossRecovery (0.00s)
+--- PASS: TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog (0.00s)
+--- PASS: TestWSMuxPressureIgnoresRetransOutsideFastRecovery (0.00s)
+--- PASS: TestWSMuxPressureDistinguishesModerateQueueDelayOnHighRTTPath (0.00s)
+--- PASS: TestWSMuxTCPSnapshotFindsTheSocketUnderClientUpgradeAndTLS (0.00s)
+--- PASS: TestWSMuxPressureReusesTheTCPHandleAndToleratesClose (0.25s)
+--- PASS: TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers (0.00s)
+--- PASS: TestWSMuxPressureWithUnavailableTCPInfo (0.00s)
+--- PASS: TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory (0.00s)
+--- PASS: TestWSMuxPressureFindsTheSocketUnderTLSAndDeadlineWrappers (0.00s)
+--- PASS: TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst (0.00s)
+--- PASS: TestWatchedMuxRetiresAfterAShortVectorWrite (0.00s)
+--- PASS: TestWatchedMuxTCPVectorPreservesFrames (0.00s)
+--- PASS: TestWatchedMuxTCPRoundTrip (0.03s)
+--- PASS: TestWatchedMuxRetiresAnIdleSessionOnPeerClose (0.00s)
+--- PASS: TestWatchedMuxInterruptsAStalledSocketWrite (0.03s)
+--- PASS: TestTcpDialerViaSocks5 (0.00s)
+--- PASS: TestTcpDialerViaHTTPConnect (0.00s)
+--- PASS: TestTcpDialerViaReportsARefusedConnect (0.00s)
+--- PASS: TestTcpDialerViaWithNoProxyDialsDirectly (0.00s)
+--- PASS: TestTcpDialerViaReportsAnUnreachableProxy (0.00s)
+--- PASS: TestTCPDialerMakesAtLeastOneAttempt (0.00s)
+--- PASS: TestStrictTransportRefusesDowngrade (0.18s)
+--- PASS: TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation (0.02s)
+--- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes (0.02s)
+--- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData (0.05s)
+--- PASS: TestWSMuxAnnouncementFailureCannotAcknowledgeAnotherOpen (0.00s)
+--- PASS: TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata (0.01s)
+--- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites (0.02s)
+--- PASS: TestWSMuxSmallAndBulkFramesKeepTheirBoundaries (0.01s)
+--- PASS: TestWSMuxClientControlFramesPreserveWireMessages (0.01s)
+--- PASS: TestWSSMuxRecentBulkObservesBothDirectionsAndExpires (0.01s)
+--- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection (0.02s)
+--- PASS: TestWSSMuxRecentBulkDoesNotAccumulateAcrossIdlePeriods (0.00s)
+--- PASS: TestWSMuxConcurrentCloseJoinsPhysicalClose (0.05s)
+--- PASS: TestWSMuxHeaderOnlyFailureClosesItsCarrier (0.00s)
+--- PASS: TestWSMuxWindowUpdateFailureClosesItsCarrier (0.00s)
+--- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes (0.02s)
+--- PASS: TestWSMuxKeepsTheTighterFrameAndStreamWriteDeadlines (0.00s)
+--- PASS: TestWSMuxReportsIncompleteWireWrites (0.00s)
+--- PASS: TestWSMuxFrameRefreshesDoNotReapplyUnchangedSocketDeadlines (0.00s)
+--- PASS: TestWSMuxFailedDeadlineChangesAreRetried (0.00s)
+--- PASS: TestWSMuxIncompleteThirdFrame (0.02s)
+--- PASS: TestWSMuxDigestTimeoutRecovery (0.05s)
+--- PASS: TestWSMuxSessionSettingsValidateTheEffectiveFallbackConfig (0.00s)
+--- PASS: TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears (0.06s)
+--- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed (0.22s)
+--- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe (0.13s)
+--- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility (0.31s)
+--- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame (0.31s)
+--- PASS: TestWSMuxScatterGatherPreservesCallerBuffers (0.00s)
+--- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders (0.04s)
+--- PASS: TestWSMuxNegotiationAndLegacyFallback (0.00s)
+--- PASS: TestWSMuxRejectsIncompatibleOrMalformedNegotiation (0.00s)
+--- PASS: TestWSMuxLocalIdleRequiresMutualSupport (0.00s)
+--- PASS: TestWSMuxAdmissionMessage (0.00s)
+--- PASS: TestWSMuxLoopbackBackendUsesBothPortParities (0.00s)
+--- PASS: TestWSMuxLoopbackWindowScope (0.00s)
+--- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers (0.00s)
+--- PASS: TestWSMuxBacklogAdaptsToPausedTCPReceiver (0.21s)
+--- PASS: TestWSMuxBacklogAdaptsDuringFramedBulkWrites (0.73s)
+--- PASS: TestWSMuxBacklogSlowLink (0.00s)
+    wssmux_buffered_frames_profile_test.go:19: set BP_WSSMUX_BUFFERED_SMALL_FRAMES=1
+--- SKIP: TestWSSMuxBufferedSmallFramesProfile (0.00s)
+    wssmux_control_window_test.go:34: delivered inbound probe in 93.152µs with the outbound writer held
+    wssmux_control_window_test.go:37: delivered inbound probe in 62.917µs with the outbound writer held
+--- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked (0.05s)
+--- PASS: TestWSMuxWindowUpdatesCrossFullReceiveBudget (0.04s)
+--- PASS: TestWSMuxReceivePressureAcrossStreams (0.25s)
+    wssmux_receive_pressure_test.go:174: released the silent WSSMux carrier after 300.494798ms
+--- PASS: TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket (0.31s)
+PASS
+STATUS network 0
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.03s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.02s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.02s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.03s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.03s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.03s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.02s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.02s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.03s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+--- PASS: TestHybridBulkStart (0.00s)
+--- PASS: TestHybridTinyBatch (0.00s)
+--- PASS: TestHybridTinyFallback (0.00s)
+--- PASS: TestHybridTinyShutdown (0.01s)
+--- PASS: TestHybridMediumOwnership (0.00s)
+--- PASS: TestHybridOwnedFrameIsolation (0.02s)
+--- PASS: TestHybridCompactQueue (0.01s)
+--- PASS: TestHybridCompactHandoff (0.00s)
+--- PASS: TestHybridCompactFanout (0.03s)
+--- PASS: TestHybridDirectBatch (0.00s)
+--- PASS: TestHybridDirectShortWrite (0.00s)
+--- PASS: TestHybridDirectFallback (0.00s)
+--- PASS: TestHybridAutoDelivery (0.01s)
+--- PASS: TestHybridDirectDelivery (0.01s)
+--- PASS: TestHybridDirectShutdown (0.00s)
+--- PASS: TestHybridYieldScope (0.00s)
+--- PASS: TestHybridYieldDelivery (0.01s)
+--- PASS: TestHybridYieldTimeout (0.00s)
+PASS
+qdisc netem 8001: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 14542924420027986365
+qdisc netem 8002: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 15377123060064989086
+qdisc netem 8003: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 16844534601900273496
+qdisc netem 8004: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 11934431987660570563
+REGRESS 1
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+--- PASS: TestHybridCarrierFailure (0.72s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+HEALTH hybrid 0 1303.475 2583.326
+HEALTH tcp 0 1134.398 2415.782
+HEALTH tcp 1 1129.276 2395.937
+HEALTH hybrid 1 1244.736 2536.697
+HEALTH hybrid 2 1560.962 2859.180
+HEALTH tcp 2 1398.219 2770.860
+--- PASS: TestHybridHealthCost (7.94s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_audit_linux_test.go:200: fd 6 -> 6, goroutines 11 -> 11
+--- PASS: TestHybridCancelChurn (5.10s)
+    hybrid_rejoin_linux_test.go:27: rejoin transport hybrid
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 26.305ms
+    hybrid_rejoin_linux_test.go:90: phase 1 socket=10.221.0.1:16874 established=2 paths=[{Acked:527066 Received:514693 Retrans:0 RTTUS:21064 Unacked:4 Lost:0 Retransmits:0} {Acked:510935 Received:545364 Retrans:0 RTTUS:21067 Unacked:12 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 4 RTT 26.305ms
+    hybrid_rejoin_linux_test.go:90: phase 2 socket=10.221.0.1:16874 established=1 paths=[{Acked:1557794 Received:1571971 Retrans:0 RTTUS:21284 Unacked:24 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 26.305ms
+    hybrid_rejoin_linux_test.go:90: phase 3 socket=10.221.0.1:16874 established=2 paths=[{Acked:2355422 Received:2360819 Retrans:0 RTTUS:20922 Unacked:18 Lost:0 Retransmits:0} {Acked:259151 Received:268404 Retrans:0 RTTUS:26694 Unacked:7 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 26.305ms
+    hybrid_rejoin_linux_test.go:90: phase 4 socket=10.221.0.1:16874 established=2 paths=[{Acked:3074024 Received:3087403 Retrans:1 RTTUS:21095 Unacked:12 Lost:0 Retransmits:0} {Acked:610213 Received:598626 Retrans:1 RTTUS:22315 Unacked:4 Lost:0 Retransmits:0}]
+--- PASS: TestHybridRejoin (3.48s)
+PASS
+REGRESS_END 1 0
+qdisc netem 8005: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 15730225731413007528
+qdisc netem 8006: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 17944987465464300599
+qdisc netem 8007: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 7837291790183130771
+qdisc netem 8008: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 17408415114139409293
+REGRESS 2
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+--- PASS: TestHybridCarrierFailure (0.71s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+HEALTH hybrid 0 1199.877 2527.149
+HEALTH tcp 0 1139.158 2402.563
+HEALTH tcp 1 1225.600 2528.441
+HEALTH hybrid 1 1130.095 2405.021
+HEALTH hybrid 2 1120.587 2428.493
+HEALTH tcp 2 1111.831 2393.606
+--- PASS: TestHybridHealthCost (7.08s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_audit_linux_test.go:200: fd 6 -> 6, goroutines 11 -> 11
+--- PASS: TestHybridCancelChurn (4.87s)
+    hybrid_rejoin_linux_test.go:27: rejoin transport hybrid
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 20.797ms
+    hybrid_rejoin_linux_test.go:90: phase 1 socket=10.221.0.1:32752 established=2 paths=[{Acked:465192 Received:531201 Retrans:0 RTTUS:21670 Unacked:1 Lost:0 Retransmits:0} {Acked:581167 Received:528856 Retrans:0 RTTUS:20795 Unacked:9 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 4 RTT 20.797ms
+    hybrid_rejoin_linux_test.go:90: phase 2 socket=10.221.0.1:32752 established=1 paths=[{Acked:1491756 Received:1588503 Retrans:0 RTTUS:21085 Unacked:24 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 20.797ms
+    hybrid_rejoin_linux_test.go:90: phase 3 socket=10.221.0.1:32752 established=2 paths=[{Acked:2289638 Received:2377425 Retrans:0 RTTUS:20806 Unacked:18 Lost:0 Retransmits:0} {Acked:259137 Received:268430 Retrans:0 RTTUS:23969 Unacked:7 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 20.797ms
+    hybrid_rejoin_linux_test.go:90: phase 4 socket=10.221.0.1:32752 established=2 paths=[{Acked:3075012 Received:3170377 Retrans:0 RTTUS:21026 Unacked:18 Lost:0 Retransmits:0} {Acked:533217 Received:532704 Retrans:0 RTTUS:22016 Unacked:6 Lost:0 Retransmits:0}]
+--- PASS: TestHybridRejoin (3.27s)
+PASS
+REGRESS_END 2 0
+qdisc netem 8009: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 6292206390567406915
+qdisc netem 800a: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 12480650792045670031
+qdisc netem 800b: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 11764867305766478719
+qdisc netem 800c: root refcnt 9 limit 1000 delay 10ms rate 60Mbit seed 9228741396358186205
+REGRESS 3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+--- PASS: TestHybridCarrierFailure (0.71s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+HEALTH hybrid 0 1182.739 2441.392
+HEALTH tcp 0 1170.643 2451.787
+HEALTH tcp 1 1276.755 2607.847
+HEALTH hybrid 1 1158.162 2436.663
+HEALTH hybrid 2 1433.857 2785.524
+HEALTH tcp 2 1221.539 2533.587
+--- PASS: TestHybridHealthCost (7.60s)
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_audit_linux_test.go:200: fd 6 -> 6, goroutines 11 -> 11
+--- PASS: TestHybridCancelChurn (4.87s)
+    hybrid_rejoin_linux_test.go:27: rejoin transport hybrid
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 27.996ms
+    hybrid_rejoin_linux_test.go:90: phase 1 socket=10.221.0.1:49054 established=2 paths=[{Acked:498370 Received:528995 Retrans:0 RTTUS:22020 Unacked:7 Lost:0 Retransmits:0} {Acked:538435 Received:531114 Retrans:0 RTTUS:21463 Unacked:10 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 4 RTT 27.996ms
+    hybrid_rejoin_linux_test.go:90: phase 2 socket=10.221.0.1:49054 established=1 paths=[{Acked:1533172 Received:1586221 Retrans:0 RTTUS:21008 Unacked:24 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 27.996ms
+    hybrid_rejoin_linux_test.go:90: phase 3 socket=10.221.0.1:49054 established=2 paths=[{Acked:2330962 Received:2375001 Retrans:0 RTTUS:20877 Unacked:18 Lost:0 Retransmits:0} {Acked:263303 Received:268446 Retrans:0 RTTUS:25272 Unacked:4 Lost:0 Retransmits:0}]
+    hybrid_rejoin_linux_test.go:89: pressure 0 RTT 27.996ms
+    hybrid_rejoin_linux_test.go:90: phase 4 socket=10.221.0.1:49054 established=2 paths=[{Acked:3132738 Received:3163821 Retrans:0 RTTUS:20952 Unacked:9 Lost:0 Retransmits:0} {Acked:529101 Received:536874 Retrans:0 RTTUS:22869 Unacked:6 Lost:0 Retransmits:0}]
+--- PASS: TestHybridRejoin (3.30s)
+PASS
+REGRESS_END 3 0
+MATRIX_DONE
+    churn_test.go:71: resources after first and eighth client: {goroutines:27 openFiles:8} -> {goroutines:27 openFiles:8}
+    churn_test.go:71: resources after first and eighth client: {goroutines:30 openFiles:8} -> {goroutines:30 openFiles:8}
+--- PASS: TestAServerOutlivesItsClientsWithoutLeaking (3.72s)
+    churn_test.go:71: resources after first and eighth client: {goroutines:29 openFiles:8} -> {goroutines:28 openFiles:8}
+    churn_test.go:71: resources after first and eighth client: {goroutines:31 openFiles:8} -> {goroutines:30 openFiles:8}
+--- PASS: TestAServerOutlivesItsClientsWithoutLeaking (3.47s)
+    churn_test.go:71: resources after first and eighth client: {goroutines:29 openFiles:8} -> {goroutines:28 openFiles:8}
+    churn_test.go:71: resources after first and eighth client: {goroutines:30 openFiles:8} -> {goroutines:30 openFiles:8}
+--- PASS: TestAServerOutlivesItsClientsWithoutLeaking (3.97s)
+PASS
+    session_test.go:1232: Sent: 268700869 bytes
+    session_test.go:1277: Received: 268460716 bytes
+    session_test.go:1277: Received: 536899252 bytes
+    session_test.go:1232: Sent: 537287040 bytes
+    session_test.go:1277: Received: 805363277 bytes
+    session_test.go:1232: Sent: 805815770 bytes
+    session_test.go:1277: Received: 1073801155 bytes
+    session_test.go:1232: Sent: 1074465088 bytes
+    session_test.go:1277: Received: 1342243308 bytes
+    session_test.go:1232: Sent: 1343362260 bytes
+    session_test.go:1277: Received: 1610685003 bytes
+    session_test.go:1232: Sent: 1612130821 bytes
+    session_test.go:1277: Received: 1879146443 bytes
+    session_test.go:1232: Sent: 1881265813 bytes
+    session_test.go:1277: Received: 2147585826 bytes
+    session_test.go:1232: Sent: 2150084004 bytes
+    session_test.go:1277: Received: 2416045604 bytes
+    session_test.go:1232: Sent: 2418673908 bytes
+    session_test.go:1277: Received: 2684487859 bytes
+    session_test.go:1232: Sent: 2687379682 bytes
+    session_test.go:1277: Received: 2952939091 bytes
+    session_test.go:1232: Sent: 2956140194 bytes
+    session_test.go:1277: Received: 3221384862 bytes
+    session_test.go:1232: Sent: 3224970402 bytes
+    session_test.go:1277: Received: 3489837049 bytes
+    session_test.go:1232: Sent: 3493631258 bytes
+    session_test.go:1277: Received: 3758298853 bytes
+    session_test.go:1232: Sent: 3762170134 bytes
+    session_test.go:1277: Received: 4026744482 bytes
+    session_test.go:1232: Sent: 4031480877 bytes
+    session_test.go:1277: Received: 4295209025 bytes
+    session_test.go:1232: Sent: 4300235145 bytes
+    session_test.go:1277: Received: 4563674060 bytes
+    session_test.go:1232: Sent: 4569583801 bytes
+    session_test.go:1277: Received: 4832133088 bytes
+    session_test.go:1232: Sent: 4838175062 bytes
+    session_test.go:1277: Received: 5100584002 bytes
+    session_test.go:1232: Sent: 5106778932 bytes
+    session_test.go:1277: Received: 5369028963 bytes
+    session_test.go:1232: Sent: 5375426349 bytes
+    session_test.go:1277: Received: 5637485777 bytes
+    session_test.go:1232: Sent: 5644129327 bytes
+    session_test.go:1277: Received: 5905935974 bytes
+    session_test.go:1232: Sent: 5912978829 bytes
+    session_test.go:1277: Received: 6174382018 bytes
+    session_test.go:1232: Sent: 6181877616 bytes
+    session_test.go:1277: Received: 6442821211 bytes
+    session_test.go:1232: Sent: 6451156386 bytes
+    session_test.go:1277: Received: 6711285240 bytes
+    session_test.go:1232: Sent: 6720227034 bytes
+    session_test.go:1277: Received: 6979723567 bytes
+    session_test.go:1232: Sent: 6989399023 bytes
+    session_test.go:1277: Received: 7248186203 bytes
+    session_test.go:1232: Sent: 7258318384 bytes
+    session_test.go:1277: Received: 7516644894 bytes
+    session_test.go:1232: Sent: 7526903337 bytes
+    session_test.go:1277: Received: 7785086992 bytes
+    session_test.go:1232: Sent: 7795398374 bytes
+    session_test.go:1277: Received: 8053534603 bytes
+    session_test.go:1232: Sent: 8064021002 bytes
+    session_test.go:1277: Received: 8321999023 bytes
+    session_test.go:1232: Sent: 8333010673 bytes
+--- PASS: Test8GBTransferV1 (19.86s)
+    session_test.go:1277: Received: 268455269 bytes
+    session_test.go:1232: Sent: 268647636 bytes
+    session_test.go:1277: Received: 536902877 bytes
+    session_test.go:1232: Sent: 537627884 bytes
+    session_test.go:1277: Received: 805357363 bytes
+    session_test.go:1232: Sent: 806446449 bytes
+    session_test.go:1277: Received: 1073811223 bytes
+    session_test.go:1232: Sent: 1075622099 bytes
+    session_test.go:1277: Received: 1342261518 bytes
+    session_test.go:1232: Sent: 1344345461 bytes
+    session_test.go:1277: Received: 1610701758 bytes
+    session_test.go:1232: Sent: 1613115237 bytes
+    session_test.go:1277: Received: 1879160256 bytes
+    session_test.go:1232: Sent: 1881717219 bytes
+    session_test.go:1277: Received: 2147603844 bytes
+    session_test.go:1232: Sent: 2150173254 bytes
+    session_test.go:1277: Received: 2416054996 bytes
+    session_test.go:1232: Sent: 2419076444 bytes
+    session_test.go:1277: Received: 2684505399 bytes
+    session_test.go:1232: Sent: 2687667368 bytes
+    session_test.go:1277: Received: 2952966436 bytes
+    session_test.go:1232: Sent: 2956217556 bytes
+    session_test.go:1277: Received: 3221408990 bytes
+    session_test.go:1232: Sent: 3224718129 bytes
+    session_test.go:1277: Received: 3489866625 bytes
+    session_test.go:1232: Sent: 3493295335 bytes
+    session_test.go:1277: Received: 3758308976 bytes
+    session_test.go:1232: Sent: 3761841793 bytes
+    session_test.go:1277: Received: 4026756714 bytes
+    session_test.go:1232: Sent: 4030680735 bytes
+    session_test.go:1277: Received: 4295210279 bytes
+    session_test.go:1232: Sent: 4299566638 bytes
+    session_test.go:1277: Received: 4563654357 bytes
+    session_test.go:1232: Sent: 4568966577 bytes
+    session_test.go:1277: Received: 4832097770 bytes
+    session_test.go:1232: Sent: 4837405038 bytes
+    session_test.go:1277: Received: 5100560481 bytes
+    session_test.go:1232: Sent: 5106261740 bytes
+    session_test.go:1277: Received: 5369015183 bytes
+    session_test.go:1232: Sent: 5374975174 bytes
+    session_test.go:1277: Received: 5637478069 bytes
+    session_test.go:1232: Sent: 5643823714 bytes
+    session_test.go:1277: Received: 5905945471 bytes
+    session_test.go:1232: Sent: 5912493393 bytes
+    session_test.go:1277: Received: 6174382086 bytes
+    session_test.go:1232: Sent: 6181538201 bytes
+    session_test.go:1277: Received: 6442822514 bytes
+    session_test.go:1232: Sent: 6450400985 bytes
+    session_test.go:1277: Received: 6711285292 bytes
+    session_test.go:1232: Sent: 6718838621 bytes
+    session_test.go:1277: Received: 6979736471 bytes
+    session_test.go:1232: Sent: 6987528358 bytes
+    session_test.go:1277: Received: 7248184579 bytes
+    session_test.go:1232: Sent: 7256283351 bytes
+    session_test.go:1277: Received: 7516640271 bytes
+    session_test.go:1232: Sent: 7524765231 bytes
+    session_test.go:1277: Received: 7785079979 bytes
+    session_test.go:1232: Sent: 7793947784 bytes
+    session_test.go:1277: Received: 8053533590 bytes
+    session_test.go:1232: Sent: 8062760647 bytes
+    session_test.go:1277: Received: 8321985183 bytes
+    session_test.go:1232: Sent: 8331540665 bytes
+--- PASS: Test8GBTransferV2 (32.32s)
+PASS
+GUEST_RESULT 0

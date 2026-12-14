@@ -1,0 +1,5 @@
+--- FAIL: TestInvalidCreditPreservesWrittenPrefix (0.00s)
+    stream_internal_test.go:1090: prefix=0 err=peer consumed more than sent
+FAIL
+FAIL	github.com/xtaci/smux	0.540s
+FAIL

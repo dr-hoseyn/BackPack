@@ -1,0 +1,122 @@
+MATRIX wancontrol 1 original
+qdisc netem 8001: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 165
+qdisc netem 8002: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 688
+LAB_CC client cubic
+LAB_CC server cubic
+AUDIT {"allocs":80,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":238429,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2983000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":1961336,"ns":286139560,"paths":null,"retrans":0,"rss_kb":20448,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":285849,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":124,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91631,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":25366000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":3805000,"ns":461237763,"paths":null,"retrans":0,"rss_kb":25300,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":457092,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":38,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":288449,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3045000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4249912,"ns":288755563,"paths":null,"retrans":0,"rss_kb":25348,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":239833,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":147,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":450759,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":29871000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":6841456,"ns":454537437,"paths":null,"retrans":0,"rss_kb":27444,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":92351,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.10s)
+PASS
+RESULT wancontrol 1 original 0
+MATRIX wancontrol 1 hybrid-tcp
+qdisc netem 8003: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 165
+qdisc netem 8004: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 688
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":90,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":238814,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3119000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":2017296,"ns":286447442,"paths":null,"retrans":0,"rss_kb":20956,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":286198,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":164,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":90990,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":26509000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4247280,"ns":545055919,"paths":null,"retrans":0,"rss_kb":23752,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":540891,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":47,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":285763,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2306000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4929104,"ns":286040207,"paths":null,"retrans":0,"rss_kb":23788,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":238556,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":112,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":464531,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":25181000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4335264,"ns":469097046,"paths":null,"retrans":0,"rss_kb":25904,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":92893,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.19s)
+PASS
+RESULT wancontrol 1 hybrid-tcp 0
+MATRIX wancontrol 1 hybrid
+qdisc netem 8005: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 165
+qdisc netem 8006: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 688
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":81,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":237785,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3844000,"dir":"download","end_paths":[{"acked_bytes":1870,"received_bytes":68456,"retransmissions":0,"srtt_us":161722,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":1942560,"ns":286764247,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":165392,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":20944,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":286441,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":175,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":90600,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":26282000,"dir":"download","end_paths":[{"acked_bytes":2194,"received_bytes":1119353,"retransmissions":0,"srtt_us":131833,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4094888,"ns":542239416,"paths":[{"acked_bytes":1938,"received_bytes":68569,"retransmissions":0,"srtt_us":153027,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":25868,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":537887,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":72,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":288323,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3249000,"dir":"upload","end_paths":[{"acked_bytes":68018,"received_bytes":1119570,"retransmissions":0,"srtt_us":95962,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4965576,"ns":288901008,"paths":[{"acked_bytes":2262,"received_bytes":1119466,"retransmissions":0,"srtt_us":126833,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":25900,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":239161,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":118,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":495969,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":26199000,"dir":"upload","end_paths":[{"acked_bytes":1118914,"received_bytes":1119787,"retransmissions":0,"srtt_us":101288,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4579680,"ns":500242499,"paths":[{"acked_bytes":68018,"received_bytes":1119643,"retransmissions":0,"srtt_us":95962,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":28008,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":93610,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.22s)
+PASS
+RESULT wancontrol 1 hybrid 0
+MATRIX wancontrol 2 hybrid-tcp
+qdisc netem 8007: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 278
+qdisc netem 8008: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 801
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":90,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":240941,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2916000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":2024376,"ns":289152169,"paths":null,"retrans":0,"rss_kb":20872,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":288896,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":154,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":92043,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":24280000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4098512,"ns":546399661,"paths":null,"retrans":0,"rss_kb":25724,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":542494,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":48,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":285135,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3817000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4715488,"ns":285613356,"paths":null,"retrans":0,"rss_kb":25744,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":236971,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":122,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":447361,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":29710000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4329976,"ns":453743805,"paths":null,"retrans":0,"rss_kb":27844,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":90487,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.17s)
+PASS
+RESULT wancontrol 2 hybrid-tcp 0
+MATRIX wancontrol 2 hybrid
+qdisc netem 8009: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 278
+qdisc netem 800a: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 801
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":89,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":239737,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2737000,"dir":"download","end_paths":[{"acked_bytes":1870,"received_bytes":68456,"retransmissions":0,"srtt_us":159775,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2020128,"ns":287890796,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":163367,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":22968,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":287636,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":163,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91324,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":25120000,"dir":"download","end_paths":[{"acked_bytes":2194,"received_bytes":1119353,"retransmissions":0,"srtt_us":130636,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4188000,"ns":540307734,"paths":[{"acked_bytes":1938,"received_bytes":68569,"retransmissions":0,"srtt_us":151601,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":25848,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":536333,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":36,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":290808,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2647000,"dir":"upload","end_paths":[{"acked_bytes":68018,"received_bytes":1119570,"retransmissions":0,"srtt_us":97279,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4720968,"ns":291153423,"paths":[{"acked_bytes":2262,"received_bytes":1119466,"retransmissions":0,"srtt_us":125943,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":25864,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":242666,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":136,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":446113,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":26583000,"dir":"upload","end_paths":[{"acked_bytes":1118914,"received_bytes":1119787,"retransmissions":0,"srtt_us":124076,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":1,"goroutines":18,"heap":4293632,"ns":451283194,"paths":[{"acked_bytes":68018,"received_bytes":1119643,"retransmissions":0,"srtt_us":97279,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":27984,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91883,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.17s)
+PASS
+RESULT wancontrol 2 hybrid 0
+MATRIX wancontrol 2 original
+qdisc netem 800b: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 278
+qdisc netem 800c: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 801
+LAB_CC client cubic
+LAB_CC server cubic
+AUDIT {"allocs":76,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":241424,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":2834000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":1888624,"ns":289322928,"paths":null,"retrans":0,"rss_kb":20452,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":289066,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":136,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":93037,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":24675000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":3811312,"ns":461527251,"paths":null,"retrans":0,"rss_kb":23256,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":457603,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":36,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":286396,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3067000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4236232,"ns":286717391,"paths":null,"retrans":0,"rss_kb":23300,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":237717,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":121,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":452900,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":31707000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":6689936,"ns":457409746,"paths":null,"retrans":0,"rss_kb":25372,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91380,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.08s)
+PASS
+RESULT wancontrol 2 original 0
+MATRIX wancontrol 3 hybrid
+qdisc netem 800d: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 391
+qdisc netem 800e: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 914
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":90,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":236980,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3986000,"dir":"download","end_paths":[{"acked_bytes":1870,"received_bytes":68456,"retransmissions":0,"srtt_us":161375,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":2017256,"ns":285015564,"paths":[{"acked_bytes":1826,"received_bytes":2696,"retransmissions":0,"srtt_us":165293,"unacked":1,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":20988,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":284499,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":167,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91827,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":32248000,"dir":"download","end_paths":[{"acked_bytes":2194,"received_bytes":1119353,"retransmissions":0,"srtt_us":130777,"unacked":1,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4174744,"ns":545691446,"paths":[{"acked_bytes":1938,"received_bytes":68569,"retransmissions":0,"srtt_us":152825,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":23804,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":540947,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":43,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":289442,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3407000,"dir":"upload","end_paths":[{"acked_bytes":68018,"received_bytes":1119570,"retransmissions":0,"srtt_us":97503,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4857496,"ns":289784637,"paths":[{"acked_bytes":2262,"received_bytes":1119466,"retransmissions":0,"srtt_us":126088,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":23860,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":241222,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":125,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":451868,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":32613000,"dir":"upload","end_paths":[{"acked_bytes":1118914,"received_bytes":1119787,"retransmissions":0,"srtt_us":120305,"unacked":0,"lost":0,"rto_retries":0}],"fds":9,"gc":0,"goroutines":18,"heap":4347216,"ns":456644321,"paths":[{"acked_bytes":68018,"received_bytes":1119643,"retransmissions":0,"srtt_us":97503,"unacked":2,"lost":0,"rto_retries":0}],"retrans":0,"rss_kb":25944,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":92434,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.19s)
+PASS
+RESULT wancontrol 3 hybrid 0
+MATRIX wancontrol 3 original
+qdisc netem 800f: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 391
+qdisc netem 8010: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 914
+LAB_CC client cubic
+LAB_CC server cubic
+AUDIT {"allocs":75,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":236317,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":10968000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":1816912,"ns":284871732,"paths":null,"retrans":0,"rss_kb":22528,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":284313,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":152,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91133,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":39234000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":3899632,"ns":471137195,"paths":null,"retrans":0,"rss_kb":25364,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":465284,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":64,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":284670,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4904000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4561224,"ns":285240435,"paths":null,"retrans":0,"rss_kb":25412,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":237219,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":125,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":454193,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":38958000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":20,"heap":4100872,"ns":461299152,"paths":null,"retrans":0,"rss_kb":27568,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":93068,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.10s)
+PASS
+RESULT wancontrol 3 original 0
+MATRIX wancontrol 3 hybrid-tcp
+qdisc netem 8011: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 391
+qdisc netem 8012: root refcnt 9 limit 1000 delay 46.5ms  2ms rate 60Mbit seed 914
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:149: yield opener=false responder=true
+    hybrid_sample_linux_test.go:150: sender opener=true/true responder=true/true
+AUDIT {"allocs":83,"client":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":235324,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":4148000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":2015368,"ns":283998557,"paths":null,"retrans":0,"rss_kb":20944,"server":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":283668,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":154,"client":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":91389,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":30241000,"dir":"download","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4390152,"ns":539737650,"paths":null,"retrans":0,"rss_kb":23752,"server":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":534920,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+AUDIT {"allocs":67,"client":{"Written":65536,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":291303,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":3223000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":5146944,"ns":291682094,"paths":null,"retrans":0,"rss_kb":23776,"server":{"Written":0,"Received":65536,"AckWritten":32,"AckRead":0,"StallUS":242356,"AckTimeout":false,"WriteError":"","ReadError":""},"size":65536,"verified":true}
+AUDIT {"allocs":134,"client":{"Written":1048576,"Received":0,"AckWritten":0,"AckRead":32,"StallUS":489584,"AckTimeout":false,"WriteError":"","ReadError":""},"cpu_ns":41429000,"dir":"upload","end_paths":null,"fds":9,"gc":0,"goroutines":18,"heap":4593928,"ns":496342639,"paths":null,"retrans":0,"rss_kb":25924,"server":{"Written":0,"Received":1048576,"AckWritten":32,"AckRead":0,"StallUS":93566,"AckTimeout":false,"WriteError":"","ReadError":""},"size":1048576,"verified":true}
+--- PASS: TestTransportAudit (2.21s)
+PASS
+RESULT wancontrol 3 hybrid-tcp 0
+MATRIX_DONE
+GUEST_RESULT 0
