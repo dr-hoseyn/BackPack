@@ -70,6 +70,7 @@ type stream struct {
 	// half-close support
 	chWriteClosed        chan struct{}
 	writeClosedOnce      sync.Once   // Ensures chWriteClosed is closed only once
+	writerReady          atomic.Bool // publishes a lazily created v2 wakeup channel
 	finAwaitingAdmission atomic.Bool // The write side is closed but FIN has not queued.
 	preservePeerTail     atomic.Bool
 
@@ -85,7 +86,9 @@ type stream struct {
 	// UPD command
 	peerConsumed          atomic.Uint32 // num of bytes the peer has consumed
 	peerWindow            uint32        // peer window, initialized to 256KB, updated by peer
-	windowUpdateThreshold uint32        // cached threshold for window update (MaxStreamBuffer/2)
+	windowUpdateThreshold uint32        // protected by bufferLock
+	receiveLimit          atomic.Uint32 // zero selects the configured constant
+	creditAt              time.Time     // protected by bufferLock
 }
 
 type bufferRing struct {
@@ -247,7 +250,10 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s := new(stream)
 	s.id = id
 	s.chReaderWakeup = make(chan struct{}, 1)
-	s.chWriterWakeup = make(chan struct{}, 1)
+	if sess.payloadSlots == nil || sess.config.Version != 2 {
+		s.chWriterWakeup = make(chan struct{}, 1)
+		s.writerReady.Store(true)
+	}
 	s.frameSize = frameSize
 	s.sess = sess
 	s.die = make(chan struct{})
@@ -256,6 +262,10 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s.chWriteClosed = make(chan struct{})                             // Signals local write-side closure.
 	s.peerWindow = initialPeerWindow                                  // Initial peer receive window.
 	s.windowUpdateThreshold = uint32(sess.config.MaxStreamBuffer / 2) // Cached update threshold.
+	if sess.config.GrowReceiveWindow && sess.payloadSlots != nil && sess.config.Version == 2 && sess.config.MaxStreamBuffer > initialPeerWindow {
+		s.receiveLimit.Store(initialPeerWindow)
+		s.windowUpdateThreshold = initialPeerWindow / 2
+	}
 	s.readDeadline = deadline.New()
 	s.writeDeadline = deadline.New()
 
@@ -369,6 +379,17 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 		updateAt = int(s.windowUpdateThreshold - s.incr)
 	}
 	n, first, second = s.bufferRing.consumeRead(b, coalesce, updateAt)
+	// A large Read may drain data already queued behind a full PSH.
+	// Limit lock hold time and never wait for the next frame.
+	if !coalesce && s.sess.payloadSlots != nil && s.sess.config.AsyncWindowUpdates && n >= batchBytes/2 {
+		for i := 0; i < 7 && n < len(b) && s.bufferRing.size > 0; i++ {
+			more, owner := s.bufferRing.consumeFront(b[n:])
+			n += more
+			if owner != nil {
+				defaultAllocator.Put(owner)
+			}
+		}
+	}
 	s.wakeupReaderIfBuffered()
 
 	// Track consumed bytes and send periodic window updates. Updating after
@@ -384,7 +405,7 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	// Zero is a valid acknowledgement when the wire counter wraps.
 	notify := n > 0 && (s.incr >= s.windowUpdateThreshold || consumed == uint32(n))
 	if notify {
-		s.incr = 0 // Start counting toward the next update.
+		s.advanceCredit()
 	}
 	s.bufferLock.Unlock()
 
@@ -511,7 +532,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		consumed := s.numRead
 		notify := bufLen > 0 && (s.incr >= s.windowUpdateThreshold || consumed == bufLen)
 		if notify {
-			s.incr = 0
+			s.advanceCredit()
 		}
 		s.bufferLock.Unlock()
 
@@ -594,7 +615,7 @@ func (s *stream) sendWindowUpdate(consumed uint32) error {
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
-	binary.LittleEndian.PutUint32(hdr[4:], uint32(s.sess.config.MaxStreamBuffer))
+	binary.LittleEndian.PutUint32(hdr[4:], s.receiveCredit())
 	frame.data = hdr[:]
 	stop := writeCancellation{local: s.die, peer: s.chFinEvent}
 	_, err := writeFrameUntilStop(s.sess, frame, s.readDeadline.Done(), CLSCTRL, stop)
@@ -645,15 +666,25 @@ func (s *stream) waitReadV2() error {
 
 // waitRead blocks until data, closure, an I/O error, or the read deadline.
 func (s *stream) waitRead() error {
+	if s.sess.payloadSlots != nil {
+		// A data notification can already be waiting after an earlier
+		// read consumed the payload before its notification.
+		select {
+		case <-s.chReaderWakeup:
+			return nil
+		default:
+		}
+	}
 	var carrierErr error
+	sh := s.sess.stripe(s.id)
 	select {
 	case <-s.chReaderWakeup: // A read condition may have changed.
 		return nil
 	case <-s.chFinEvent:
 		return s.readAfterPeerFIN()
-	case <-s.sess.chSocketReadError:
+	case <-sh.readErr:
 		carrierErr = s.sess.socketReadError
-	case <-s.sess.chProtoError:
+	case <-sh.protoErr:
 		carrierErr = s.sess.protoError
 	case <-s.readDeadline.Done():
 		return ErrTimeout
@@ -759,6 +790,12 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	s.v2WriteLock.Lock()
 	defer s.v2WriteLock.Unlock()
 
+	// A vector sender can split a bounded group after admission.
+	turn := s.frameSize
+	if s.sess.payloadSlots != nil && turn >= batchBytes/2 {
+		turn = 64 << 10
+	}
+
 	// Split the input into frames, respecting the peer's receive window.
 	sent := 0
 	frame := newFrame(byte(s.sess.config.Version), cmdPSH, s.id)
@@ -788,8 +825,10 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			// Split the batch into frames and send them in order.
 			bts := b[:n]
 			for len(bts) > 0 {
-				// Keep each frame within the configured maximum size.
-				size := min(len(bts), s.frameSize)
+				size := min(len(bts), turn)
+				if size <= batchBytes {
+					size = min(size, s.frameSize)
+				}
 				frame.data = bts[:size]
 
 				nw, err := s.writeDataFrame(frame)
@@ -809,6 +848,14 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 			return sent, nil
 		}
 
+		// Only the v2 writer creates this channel under v2WriteLock.
+		// Recheck credit after publication to cover a concurrent update
+		// that saw writerReady false and deliberately skipped the wakeup.
+		if s.chWriterWakeup == nil {
+			s.chWriterWakeup = make(chan struct{}, 1)
+			s.writerReady.Store(true)
+			continue
+		}
 		// Wait for more window space, closure, or the write deadline. Blocking
 		// here propagates flow control to the caller as backpressure.
 		select {
@@ -857,7 +904,7 @@ func (s *stream) writeDataFrame(frame Frame) (int, error) {
 	}
 	// A forced close releases the writer without taking the admitted frame
 	// out of the send queue. Graceful FIN must let that frame finish in order.
-	return waitWriteFrame(s.sess, result, deadline, int(size), writeCancellation{local: s.chWriteAborted})
+	return waitWriteFrame(s.sess, s.id, result, deadline, int(size), writeCancellation{local: s.chWriteAborted})
 }
 
 // waitDataAdmission runs after chWriteClosed is closed. New data admissions
@@ -906,7 +953,7 @@ func (s *stream) closeWrite(timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	_, err = waitWriteFrame(s.sess, result, timer.C, 0, stop)
+	_, err = waitWriteFrame(s.sess, s.id, result, timer.C, 0, stop)
 	s.tryHalfCloseCleanup()
 	return err
 }
@@ -1047,6 +1094,11 @@ func (s *stream) RemoteAddr() net.Addr {
 func (s *stream) pushBytes(pbuf *[]byte) {
 	s.bufferLock.Lock()
 	defer s.bufferLock.Unlock()
+	// Small request/reply streams usually need just one pending
+	// receive buffer. The ring still doubles on a sustained transfer.
+	if s.sess.payloadSlots != nil && s.bufferRing.bufs == nil && len(*pbuf) <= 256 {
+		s.bufferRing = newBufferRing(2)
+	}
 	if !s.sess.config.PackSmallReceiveFrames || !s.bufferRing.appendSmall(pbuf) {
 		s.bufferRing.push(pbuf)
 	}
@@ -1082,6 +1134,9 @@ func (s *stream) wakeupReader() {
 
 // wakeupWriter signals a blocked writer that stream state may have changed.
 func (s *stream) wakeupWriter() {
+	if !s.writerReady.Load() {
+		return
+	}
 	select {
 	case s.chWriterWakeup <- struct{}{}:
 	default:

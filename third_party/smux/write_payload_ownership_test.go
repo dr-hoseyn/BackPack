@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -33,6 +35,10 @@ func (w *heldPayloadWire) WriteBuffers(frame [][]byte) (int, error) {
 		}
 	}
 	return written, nil
+}
+
+func (w *heldPayloadWire) WriteFrameBatch(parts [][]byte) (int, error) {
+	return w.WriteBuffers(parts)
 }
 
 func TestQueuedWritePayloadLimitPreservesControlAdmission(t *testing.T) {
@@ -63,7 +69,7 @@ func TestQueuedWritePayloadLimitPreservesControlAdmission(t *testing.T) {
 }
 
 func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
-	for name, version := range map[string]int{"v1": 1, "v2": 2} {
+	for name, version := range map[string]int{"v1": 1, "v2": 2, "hybrid": 2} {
 		t.Run(name, func(t *testing.T) {
 			a, b := net.Pipe()
 			t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
@@ -72,6 +78,7 @@ func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
 			t.Cleanup(release)
 			cfg := DefaultConfig()
 			cfg.Version = version
+			cfg.BatchWrites = name == "hybrid"
 			cfg.KeepAliveDisabled = true
 			client, err := Client(wire, cfg)
 			if err != nil {
@@ -147,5 +154,83 @@ func TestWriteDeadlineReleasesCallerPayload(t *testing.T) {
 				t.Fatalf("remaining bytes = (%q, %v), want (%q, nil)", got, err, tail)
 			}
 		})
+	}
+}
+
+// Race first publication against returning credit. A missed notification
+// would strand the writer when the peer has no further updates to send.
+func TestHybridFirstCreditWakeup(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	sess := &Session{config: cfg, payloadSlots: make(chan struct{}, 2), shaper: make(chan writeRequest, 2), die: make(chan struct{})}
+	for i := range 128 {
+		st := newStream(uint32(2*i+1), 1024, sess)
+		atomic.StoreUint32(&st.peerWindow, 0)
+		if st.writerReady.Load() {
+			t.Fatal("unexpected initial waiter")
+		}
+		done := make(chan error, 1)
+		go func() { _, err := st.Write([]byte("x")); done <- err }()
+		if i%2 == 0 {
+			deadline := time.Now().Add(time.Second)
+			for !st.writerReady.Load() {
+				if time.Now().After(deadline) {
+					t.Fatal("no credit waiter")
+				}
+				time.Sleep(time.Microsecond)
+			}
+		}
+		st.update(0, 1024)
+		select {
+		case r := <-sess.shaper:
+			sess.releaseWritePayload(r.payload, r.frame.sid)
+			r.result <- writeResult{n: 1}
+		case <-time.After(time.Second):
+			t.Fatal("missed first credit")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHybridCreditDeadline(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	sess := &Session{config: cfg, payloadSlots: make(chan struct{}, 2)}
+	st := newStream(1, 1024, sess)
+	atomic.StoreUint32(&st.peerWindow, 0)
+	if err := st.SetWriteDeadline(time.Now().Add(5 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.Write([]byte("x")); n != 0 || !errors.Is(err, ErrTimeout) {
+		t.Fatal(n, err)
+	}
+}
+
+func TestHybridQueueTurnLimit(t *testing.T) {
+	original := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(original)
+	for _, procs := range []int{2, 4, 8} {
+		runtime.GOMAXPROCS(procs)
+		a, b := net.Pipe()
+		wire := &heldPayloadWire{Conn: a}
+		cfg := DefaultConfig()
+		cfg.Version = 2
+		cfg.BatchWrites = true
+		cfg.KeepAliveDisabled = true
+		session, err := Client(wire, cfg)
+		if err != nil {
+			a.Close()
+			b.Close()
+			t.Fatal(err)
+		}
+		if session.payloadSlots == nil || (len(session.stripes) > 0) != (procs > 2) ||
+			(procs > 2 && cap(session.shaper) != smallFrameSlots+maxWritePayloads) ||
+			(procs == 2 && cap(session.shaper) != maxShaperSize) {
+			t.Errorf("unexpected turn limit for %d", procs)
+		}
+		session.Close()
+		b.Close()
 	}
 }

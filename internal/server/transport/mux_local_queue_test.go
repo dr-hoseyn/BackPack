@@ -230,3 +230,24 @@ func muxQueueWithWarmOpeners() (*muxLocalQueue, *muxQueueWaiter, *muxQueueWaiter
 	q.waiters[spare] = struct{}{}
 	return q, warm, spare
 }
+
+func TestMuxQueueHybridPathRecovery(t *testing.T) {
+	pressure := 4
+	first := &muxQueueWaiter{pressure: func() int { return pressure }}
+	healthy := &muxQueueWaiter{pressure: func() int { return 0 }}
+	ready := []*muxQueueWaiter{first, healthy}
+	for _, score := range []int{4, 8, 16, 2} {
+		pressure = score
+		if choice := chooseReadyCarrier(ready, nil); choice.waiter != healthy {
+			t.Fatalf("did not yield to healthy carrier at score %d", score)
+		}
+	}
+	pressure = 0
+	if choice := chooseReadyCarrier(ready, nil); choice.waiter != first {
+		t.Fatal("recovered carrier skipped")
+	}
+	pressure = 4
+	if choice := chooseReadyCarrier(ready[:1], nil); choice.waiter != first {
+		t.Fatal("penalty blocked only available carrier")
+	}
+}

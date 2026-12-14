@@ -28,6 +28,32 @@ func TestOnlyEstablishedAndCompleteSubflowsCount(t *testing.T) {
 	}
 }
 
+func TestPathPressureRecordsAndScratch(t *testing.T) {
+	var b [headerSize + 2*recordSize]byte
+	o := binary.NativeEndian
+	o.PutUint32(b[:], headerSize)
+	o.PutUint32(b[4:], 2)
+	o.PutUint32(b[12:], recordSize)
+	entry := b[headerSize+recordSize:]
+	entry[0], entry[2] = 1, 3
+	o.PutUint32(entry[24:], 13)
+	o.PutUint32(entry[32:], 2)
+	o.PutUint32(entry[68:], 22500)
+	o.PutUint32(entry[100:], 88)
+	scratch := make([]Path, 2)
+	scratch[0].Received = 44
+	paths, err := parsePathsInto(b[:], scratch)
+	if err != nil || len(paths) != 1 || &paths[0] != &scratch[0] ||
+		paths[0] != (Path{RTT: 22500, Lost: 2, InFlight: 13, Retransmits: 3, Retrans: 88}) {
+		t.Fatal(paths, err)
+	}
+	b[headerSize] = 1
+	paths, err = parsePathsInto(b[:], scratch[:0:1])
+	if err != nil || len(paths) != 2 || paths[0] != (Path{}) {
+		t.Fatal(paths, err)
+	}
+}
+
 func TestMPTCPMuxFullInfoOnLoopback(t *testing.T) {
 	if os.Getenv("BP_REQUIRE_MPTCP") != "1" {
 		t.Skip("requires MPTCP and Linux >=6.5")

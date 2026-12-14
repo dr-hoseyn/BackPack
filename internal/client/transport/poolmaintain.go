@@ -8,6 +8,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/backpack/backpack/internal/metrics"
+	"github.com/backpack/backpack/internal/utils/network"
 )
 
 // How big the connection pool should be, decided once.
@@ -88,6 +89,8 @@ type poolSizer struct {
 	sessions     *muxPoolSessions
 	dataStats    func(idle int) *metrics.WSMuxDataStats
 	adaptiveWS   bool
+	hybridHealth bool
+	hybridAuto   bool
 	canDial      func() bool
 	routeRetryAt func(time.Time) time.Time
 }
@@ -132,6 +135,7 @@ func (p poolSizer) maintain() {
 	reporter := metrics.RegisterPool(p.ctx)
 	var quietSince time.Time
 	var wsGrowth wssMuxPoolGrowth
+	var auto network.HybridPool
 	if p.adaptiveWS {
 		wsGrowth.cpu.hasHeadroom(p.ctx)
 	}
@@ -338,6 +342,7 @@ func (p poolSizer) maintain() {
 			grow := newPoolSize < ceiling && (demand || (!spareSession && throughput))
 
 			next := newPoolSize
+			preferred := p.size
 			if p.adaptiveWS {
 				headroom := wsGrowth.cpu.hasHeadroom(p.ctx)
 				// Explicit server requests already launch carriers in the
@@ -347,11 +352,26 @@ func (p poolSizer) maintain() {
 					openAvg >= newPoolSize && openAvg > 0 && mbps > 0 && headroom
 				var sampled, pressured bool
 				if eligible {
-					sampled, pressured = p.sessions.tcpPressure()
+					sampled, pressured = p.sessions.tcpPressure(p.hybridHealth && (demand || throughput))
 				}
 				grow = wsGrowth.sustained(eligible, sampled, pressured, throughput, demand)
 				if grow {
 					next = min(ceiling, max(openAvg, newPoolSize+max(newPoolSize/4, 1)))
+				}
+				if p.hybridAuto && p.sessions != nil {
+					if target, valid := auto.Target(now, p.sessions.hybridWindow(), mbps, p.size, ceiling); valid {
+						preferred = target
+						// Explicit admission pressure still takes priority. Do not
+						// expand on byte rate alone when the selected pool suffices.
+						if !demand && !pressured {
+							grow = false
+							next = newPoolSize
+						}
+						if step := hybridGrowth(newPoolSize, target, active, tracked, openAvg, headroom); step > newPoolSize {
+							next = max(next, step)
+							grow = true
+						}
+					}
 				}
 			} else if grow {
 				next = poolGrowthTarget(newPoolSize, ceiling, taken, b, mbps, p.mux)
@@ -369,11 +389,11 @@ func (p poolSizer) maintain() {
 				}
 				newPoolSize = next
 
-			case canRetire && quiet && time.Since(quietSince) >= 30*time.Second && newPoolSize > max(p.size, active):
+			case canRetire && quiet && time.Since(quietSince) >= 30*time.Second && newPoolSize > max(preferred, active):
 				// The server owns stream admission and closes only idle excess
 				// sessions after 60 seconds. Lower the repair target first so
 				// those deliberate closures do not cause replacement handshakes.
-				newPoolSize = max(p.size, active)
+				newPoolSize = max(preferred, active)
 				quietSince = time.Now()
 
 			case !p.mux && quiet && time.Since(quietSince) >= 30*time.Second && newPoolSize > p.size:
@@ -419,6 +439,15 @@ func (p poolSizer) maintain() {
 			repairPending = !repairedEarly
 		}
 	}
+}
+
+// Hold the existing target through repairs. A policy change alone can
+// at most double the reservation count in a single sizing interval.
+func hybridGrowth(current, target, active, tracked, open int, headroom bool) int {
+	if !headroom || active == 0 || tracked != open || open < current || target <= current {
+		return current
+	}
+	return min(target, max(1, 2*current))
 }
 
 // A burst earns a batch of capacity, bounded by the same connection ceiling

@@ -257,6 +257,8 @@ func (c *WsMuxTransport) poolMaintainer() {
 	}
 	if c.config.Mode == config.WSSMUX {
 		p.adaptiveWS = true
+		p.hybridAuto = c.config.Outbound != nil && c.config.Outbound.MPTCPRequired && os.Getenv("BP_HYBRID_AUTO") == "1"
+		p.hybridHealth = c.config.Outbound != nil && c.config.Outbound.MPTCPRequired && os.Getenv("BP_HYBRID_HEALTH") == "1"
 		p.startReservedDial = c.startPoolDial
 		p.dialSlotReleased = c.poolDialReleased
 		p.dialFailed = c.poolDialFailed
@@ -863,6 +865,9 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 	secure := c.config.Mode == config.WSSMUX
 	if secure {
 		carrier = tunnelConn.NetConn()
+		if out := c.config.Outbound; out != nil && out.MPTCPRequired {
+			network.EnableHybridBatching(&cfg, wire)
+		}
 	}
 	var muxProgress *network.MuxWriteProgress
 	if c.config.HalfClose > 0 {
@@ -915,7 +920,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn, mux network.W
 			}
 		}
 	}()
-	defer c.sessions.add(session, mux.Retirement, mux.LocalIdle, carrier)()
+	defer c.sessions.register(session, muxRetirement{supported: mux.Retirement, localIdle: mux.LocalIdle, socket: carrier, auto: cfg.DelayedWrites != nil})()
 
 	// Keep the pending reservation through session setup. Publish the live
 	// carrier before clearing that reservation so the ceiling holds.

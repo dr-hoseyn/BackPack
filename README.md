@@ -513,6 +513,7 @@ BackPack currently provides **twelve reverse-tunnel transports**.
 | WS Mux              | WebSocket    |       —       |     ✓    | —                   |
 | WSS                 | WebSocket    |      TLS      |     —    | Certificate         |
 | WSS Mux             | WebSocket    |      TLS      |     ✓    | Certificate         |
+| [WSS Mux + MPTCP](tools/hybrid/README.md) | WebSocket over Linux MPTCP | TLS | ✓ | Certificate, direct peers (experimental) |
 | **xDi (ICMP)**      | Experimental | Token-derived |     ✓    | Linux + root + ICMP |
 
 ### TCP

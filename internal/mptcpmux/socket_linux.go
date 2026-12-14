@@ -75,6 +75,12 @@ func option(fd, name int, b []byte) (int, error) {
 }
 
 func Inspect(c *net.TCPConn) ([]Path, error) {
+	return InspectInto(c, nil)
+}
+
+// InspectInto reuses caller-owned scratch for admission sampling. The
+// returned records are invalidated by the next use of the same slice.
+func InspectInto(c *net.TCPConn, scratch []Path) ([]Path, error) {
 	var result []Path
 	err := socketControl(c, func(fd int) error {
 		if err := protocol(fd); err != nil {
@@ -82,7 +88,7 @@ func Inspect(c *net.TCPConn) ([]Path, error) {
 		}
 		// FULL_INFO (6.5+) returns both arrays under one socket lock.
 		// Older kernels retain strict verification without temporal estimates.
-		paths, err := fullPaths(fd)
+		paths, err := fullPaths(fd, scratch)
 		if !errors.Is(err, unix.ENOPROTOOPT) && !errors.Is(err, unix.EOPNOTSUPP) {
 			if err == nil {
 				result = paths
@@ -106,13 +112,17 @@ func Inspect(c *net.TCPConn) ([]Path, error) {
 		if err != nil {
 			return err
 		}
-		result, err = parsePaths(data[:n])
+		result, err = parsePathsInto(data[:n], scratch)
 		return err
 	})
 	return result, err
 }
 
 func parsePaths(b []byte) ([]Path, error) {
+	return parsePathsInto(b, nil)
+}
+
+func parsePathsInto(b []byte, scratch []Path) ([]Path, error) {
 	order := binary.NativeEndian
 	if len(b) < headerSize || order.Uint32(b) != headerSize || order.Uint32(b[12:]) != recordSize {
 		return nil, errors.New("invalid MPTCP_TCPINFO header")
@@ -121,7 +131,10 @@ func parsePaths(b []byte) ([]Path, error) {
 	if count > maxPaths || len(b) != headerSize+int(count)*recordSize {
 		return nil, errors.New("truncated MPTCP_TCPINFO")
 	}
-	paths := make([]Path, 0, count)
+	paths := scratch[:0]
+	if cap(paths) < int(count) {
+		paths = make([]Path, 0, count)
+	}
 	for b = b[headerSize:]; len(b) > 0; b = b[recordSize:] {
 		if b[0] != 1 { // TCP_ESTABLISHED
 			continue
@@ -161,7 +174,7 @@ func joinErrors() map[string]uint64 {
 		counters := make(map[string]uint64)
 		for j, name := range names {
 			switch name {
-			case "MPJoinNoTokenFound", "MPJoinSynAckHMacFailure", "MPJoinAckHMacFailure", "MPJoinRejected":
+			case "MPFallbackTokenInit", "MPJoinNoTokenFound", "MPJoinSynAckHMacFailure", "MPJoinAckHMacFailure", "MPJoinRejected":
 				if n, err := strconv.ParseUint(values[j], 10, 64); err == nil {
 					counters[name] = n
 				}
@@ -190,7 +203,7 @@ func verifyInfo(info []byte) error {
 // Pin the two arrays: the embedded UAPI pointers are integers, invisible
 // to the Go stack copier. Never retain kernel tokens or address tuples.
 const fullRecord = 232 // through tcpi_snd_wnd
-func fullPaths(fd int) ([]Path, error) {
+func fullPaths(fd int, scratch []Path) ([]Path, error) {
 	var header [40 + 16]byte
 	var ids [maxPaths]uint32
 	var records [maxPaths][fullRecord]byte
@@ -208,10 +221,13 @@ func fullPaths(fd int) ([]Path, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseFull(header[:n], &ids, &records)
+	return parseFullInto(header[:n], &ids, &records, scratch)
 }
 
 func parseFull(h []byte, ids *[maxPaths]uint32, records *[maxPaths][fullRecord]byte) ([]Path, error) {
+	return parseFullInto(h, ids, records, nil)
+}
+func parseFullInto(h []byte, ids *[maxPaths]uint32, records *[maxPaths][fullRecord]byte, scratch []Path) ([]Path, error) {
 	o := binary.NativeEndian
 	if len(h) < 52 || o.Uint32(h) < fullRecord || o.Uint32(h[4:]) != fullRecord || o.Uint32(h[8:]) < 4 || o.Uint32(h[12:]) != 4 || o.Uint32(h[16:]) > maxPaths {
 		return nil, errors.New("invalid MPTCP_FULL_INFO")
@@ -220,7 +236,10 @@ func parseFull(h []byte, ids *[maxPaths]uint32, records *[maxPaths][fullRecord]b
 		return nil, err
 	}
 	count := int(o.Uint32(h[16:]))
-	paths := make([]Path, 0, count)
+	paths := scratch[:0]
+	if cap(paths) < count {
+		paths = make([]Path, 0, count)
+	}
 	for i := range count {
 		if records[i][0] != 1 {
 			continue
@@ -242,7 +261,7 @@ func parseFull(h []byte, ids *[maxPaths]uint32, records *[maxPaths][fullRecord]b
 
 func readPath(b []byte) Path {
 	o := binary.NativeEndian
-	p := Path{CAState: b[1], InFlight: o.Uint32(b[24:]), Lost: o.Uint32(b[32:]), RTT: o.Uint32(b[68:]), RTTVar: o.Uint32(b[72:]), CWND: o.Uint32(b[80:]), Retrans: o.Uint32(b[100:]), Acked: o.Uint64(b[120:]), Received: o.Uint64(b[128:])}
+	p := Path{Retransmits: b[2], CAState: b[1], InFlight: o.Uint32(b[24:]), Lost: o.Uint32(b[32:]), RTT: o.Uint32(b[68:]), RTTVar: o.Uint32(b[72:]), CWND: o.Uint32(b[80:]), Retrans: o.Uint32(b[100:]), Acked: o.Uint64(b[120:]), Received: o.Uint64(b[128:])}
 	if len(b) >= fullRecord {
 		p.Queue = o.Uint32(b[144:])
 		p.Segments = o.Uint32(b[156:])

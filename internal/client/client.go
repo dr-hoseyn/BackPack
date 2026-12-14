@@ -201,11 +201,13 @@ func buildOutbound(cfg *config.ClientConfig) (*network.Outbound, error) {
 		return nil, err
 	}
 	out := &network.Outbound{
-		MPTCP:     cfg.MPTCP && cfg.Transport != config.MPTCPMUX,
-		Proxy:     proxy,
-		LocalAddr: cfg.LocalAddr,
-		Interface: cfg.Interface,
-		Mark:      cfg.SOMark,
+		MPTCPRequired:    cfg.Transport == config.WSSMUXMPTCP || cfg.MPTCPRequired,
+		MPTCPMinSubflows: cfg.MPTCPMinSubflows,
+		MPTCP:            cfg.Transport == config.WSSMUXMPTCP || (cfg.MPTCP && cfg.Transport != config.MPTCPMUX),
+		Proxy:            proxy,
+		LocalAddr:        cfg.LocalAddr,
+		Interface:        cfg.Interface,
+		Mark:             cfg.SOMark,
 	}
 	if !out.IsSet() {
 		return nil, nil
@@ -220,6 +222,10 @@ func buildOutbound(cfg *config.ClientConfig) (*network.Outbound, error) {
 // ctx tears it down; nothing else here reaches for c.ctx, so a chain can run
 // several of these one after another in the same process.
 func (c *Client) startTransport(ctx context.Context, tr config.TransportType, endpoints *network.Endpoints, outbound *network.Outbound) runner {
+	// Reuse the WSSMux wire protocol only after buildOutbound has selected strict sockets.
+	if tr == config.WSSMUXMPTCP {
+		tr = config.WSSMUX
+	}
 	var probe func(context.Context, string, int) network.EndpointScore
 	var dataOnly bool
 	wss := &network.WSSClientOptions{

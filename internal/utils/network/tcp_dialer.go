@@ -28,7 +28,7 @@ func DialWSMuxLoopbackBackend(ctx context.Context, address string, timeout, keep
 }
 
 func dialDirectTCP(ctx context.Context, remoteAddress string, timeout, keepAlive time.Duration, nodelay bool, retry, rcvBuf, sndBuf, mss int, fullLoopbackRange bool) (*net.TCPConn, error) {
-	conn, err := tcpDialerVia(ctx, nil, remoteAddress, timeout, keepAlive, nodelay, retry, rcvBuf, sndBuf, mss, fullLoopbackRange)
+	conn, err := tcpDialerVia(ctx, nil, remoteAddress, timeout, keepAlive, nodelay, retry, rcvBuf, sndBuf, mss, fullLoopbackRange, TCPCongestion)
 	if err != nil {
 		return nil, err
 	}
@@ -53,10 +53,10 @@ func dialDirectTCP(ctx context.Context, remoteAddress string, timeout, keepAlive
 // HTTP proxies may return a connection preserving prefetched tunnel bytes;
 // direct, SOCKS and header-only CONNECT dials retain their raw TCP connection.
 func TcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, timeout time.Duration, keepAlive time.Duration, nodelay bool, retry int, SO_RCVBUF int, SO_SNDBUF, mss int) (net.Conn, error) {
-	return tcpDialerVia(ctx, out, remoteAddress, timeout, keepAlive, nodelay, retry, SO_RCVBUF, SO_SNDBUF, mss, false)
+	return tcpDialerVia(ctx, out, remoteAddress, timeout, keepAlive, nodelay, retry, SO_RCVBUF, SO_SNDBUF, mss, false, TCPCongestion)
 }
 
-func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, timeout, keepAlive time.Duration, nodelay bool, retry, SO_RCVBUF, SO_SNDBUF, mss int, fullLoopbackRange bool) (net.Conn, error) {
+func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, timeout, keepAlive time.Duration, nodelay bool, retry, SO_RCVBUF, SO_SNDBUF, mss int, fullLoopbackRange bool, congestion string) (net.Conn, error) {
 	var tcpConn *net.TCPConn
 	var err error
 
@@ -64,6 +64,9 @@ func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 	// caller asked for becomes what the handshake asks the proxy to reach.
 	dialAddress := out.dialAddress(remoteAddress)
 	proxy := out.proxy()
+	if out != nil && out.MPTCPRequired && (!out.MPTCP || proxy != nil) {
+		return nil, fmt.Errorf("strict MPTCP requires a direct MPTCP dial")
+	}
 
 	retries := max(retry, 1)   // Always make at least one attempt
 	backoff := 1 * time.Second // Initial backoff duration
@@ -78,7 +81,10 @@ func tcpDialerVia(ctx context.Context, out *Outbound, remoteAddress string, time
 		if timeout > 0 {
 			attemptCtx, cancelAttempt = context.WithTimeout(ctx, timeout)
 		}
-		tcpConn, err = attemptTcpDialer(attemptCtx, dialAddress, out, timeout, keepAlive, nodelay, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange)
+		tcpConn, err = attemptTcpDialer(attemptCtx, dialAddress, out, timeout, keepAlive, nodelay, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange, congestion)
+		if err == nil && out != nil && out.MPTCPRequired {
+			err = WaitMPTCPSubflows(attemptCtx, tcpConn, out.MPTCPMinSubflows)
+		}
 		var result net.Conn = tcpConn
 		if err == nil && proxy != nil {
 			proxyConn := tcpConn
@@ -148,6 +154,7 @@ func attemptTcpDialer(
 	SO_SNDBUF int,
 	mss int,
 	fullLoopbackRange bool,
+	congestion string,
 ) (*net.TCPConn, error) {
 
 	// The address is deliberately not resolved here.
@@ -189,7 +196,7 @@ func attemptTcpDialer(
 				return err
 			}
 
-			return configureTCPDialSocket(s, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange, address)
+			return configureTCPDialSocket(s, SO_RCVBUF, SO_SNDBUF, mss, fullLoopbackRange, address, congestion)
 		},
 		Timeout:         timeout, // Set the connection timeout
 		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Interval: keepAlive, Count: 9, Idle: 0},

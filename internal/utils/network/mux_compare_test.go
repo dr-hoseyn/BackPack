@@ -23,13 +23,18 @@ import (
 // backend sockets. All modes run the same number of echo workers.
 func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux.Session, *smux.Session) {
 	t.Helper()
+	a, b, _ := comparisonPairWithSocket(t, mode, listen)
+	return a, b
+}
+func comparisonPairWithSocket(t *testing.T, mode string, listen comparisonListener) (*smux.Session, *smux.Session, *net.TCPConn) {
+	t.Helper()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	settings := MuxSettings{MaxFrameSize: 16384, MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}
+	settings := MuxSettings{MaxFrameSize: hybridFrameSize(t), MaxReceiveBuffer: 32 << 20, MaxStreamBuffer: 1 << 20}
 	if mode == "wssmux" {
 		l, addr := listen(t, false)
 		server, client, _ := announcementPairOn(t, true, true, l, addr)
@@ -38,7 +43,7 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 		check(err)
 		b, err := NewWatchedWSMuxSession(WSMuxStream(client), client.NetConn(), cfg, smux.Server, nil)
 		check(err)
-		return a, b
+		return a, b, nil
 	}
 	multi := mode == "mptcpmux" || mode == "mptcp-original"
 	l, addr := listen(t, multi)
@@ -46,7 +51,7 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 	// connection. With nonzero RTT these can arrive after this helper returns.
 	t.Cleanup(func() { l.Close() })
 	cert, key := writeTestPair(t, t.TempDir())
-	server, client := comparisonWire(t, l, addr, multi, cert, key)
+	server, client, raw := comparisonWireWithSocket(t, l, addr, multi, cert, key)
 	cfg := SmuxConfig(2, settings)
 	if mode == "mptcpmux" || mode == "tcp-tuned" {
 		cfg = SecureMuxConfig(settings)
@@ -59,7 +64,7 @@ func comparisonPair(t *testing.T, mode string, listen comparisonListener) (*smux
 		mptcpmux.TrackSession(server, a)
 		mptcpmux.TrackSession(client, b)
 	}
-	return a, b
+	return a, b, raw
 }
 
 type comparisonListener func(*testing.T, bool) (net.Listener, string)
@@ -226,7 +231,25 @@ func compareCarriers(t *testing.T, listen comparisonListener) {
 	}
 }
 
+func hybridFrameSize(t *testing.T) int {
+	t.Helper()
+	v := os.Getenv("HY_FRAME_SIZE")
+	if v == "" {
+		return 16384
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 65535 {
+		t.Fatalf("invalid HY_FRAME_SIZE %q", v)
+	}
+	return n
+}
+
 func comparisonWire(t *testing.T, l net.Listener, addr string, multi bool, cert, key string) (net.Conn, net.Conn) {
+	t.Helper()
+	server, client, _ := comparisonWireWithSocket(t, l, addr, multi, cert, key)
+	return server, client
+}
+func comparisonWireWithSocket(t *testing.T, l net.Listener, addr string, multi bool, cert, key string) (net.Conn, net.Conn, *net.TCPConn) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -238,6 +261,7 @@ func comparisonWire(t *testing.T, l net.Listener, addr string, multi bool, cert,
 	d.SetMultipathTCP(multi)
 	client, err := d.DialContext(t.Context(), "tcp", addr)
 	check(err)
+	raw := client.(*net.TCPConn)
 	server, err := l.Accept()
 	check(err)
 	done := make(chan error, 1)
@@ -269,5 +293,5 @@ func comparisonWire(t *testing.T, l net.Listener, addr string, multi bool, cert,
 		server, client = s, c
 	}
 
-	return server, client
+	return server, client, raw
 }

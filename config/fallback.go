@@ -58,8 +58,9 @@ var fallbackCapable = map[TransportType]bool{
 // reverseTransports are the transports the reverse engine runs. spoof is not
 // one: it is refused by name elsewhere, with what to build instead.
 var reverseTransports = map[TransportType]bool{
-	MPTCPMUX: true, // Strict transport, never a fallback candidate.
-	TLS:      true, GRPC: true, SSH: true, DNS: true,
+	WSSMUXMPTCP: true,
+	MPTCPMUX:    true, // Strict transport, never a fallback candidate.
+	TLS:         true, GRPC: true, SSH: true, DNS: true,
 	TCP: true, TCPFWD: true, TCPFWDXMPP: true, TCPMUX: true, STEALTH: true,
 	WS: true, WSS: true, WSMUX: true, WSSMUX: true,
 	KCP: true, QUIC: true, UDP: true, XDI: true, PCK: true,

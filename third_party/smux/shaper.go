@@ -83,11 +83,12 @@ type shaperStream struct {
 
 // shaperQueue schedules writeRequests from multiple streams in round-robin order.
 type shaperQueue struct {
-	count      atomic.Int64 // atomic counter for fast Len() and IsEmpty()
-	streams    map[uint32]*shaperStream
-	tail       *shaperStream // newly active streams are inserted after tail
-	beforeNext *shaperStream // predecessor of the next stream to schedule
-	mu         sync.Mutex
+	preferShort, servedShort bool         // owned by the framed sender
+	count                    atomic.Int64 // atomic counter for fast Len() and IsEmpty()
+	streams                  map[uint32]*shaperStream
+	tail                     *shaperStream // newly active streams are inserted after tail
+	beforeNext               *shaperStream // predecessor of the next stream to schedule
+	mu                       sync.Mutex
 }
 
 var shaperStreamPool = sync.Pool{
@@ -108,6 +109,10 @@ func (sq *shaperQueue) Push(req writeRequest) (wasEmpty bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
 
+	return sq.pushLocked(req)
+}
+
+func (sq *shaperQueue) pushLocked(req writeRequest) bool {
 	sid := req.frame.sid
 	stream := sq.streams[sid]
 	if stream == nil {

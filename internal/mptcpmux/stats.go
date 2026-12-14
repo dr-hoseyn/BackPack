@@ -10,22 +10,23 @@ import (
 // in the kernel list can change when another subflow exits.
 type Path struct {
 	Estimate
-	ID         uint32 `json:"id"`
-	Identified bool   `json:"identified"`
-	RTT        uint32 `json:"rtt_us"`
-	RTTVar     uint32 `json:"rtt_variation_us"`
-	CWND       uint32 `json:"cwnd_segments"`
-	InFlight   uint32 `json:"unacked_segments"`
-	Lost       uint32 `json:"lost_segments"`
-	Queue      uint32 `json:"notsent_bytes"`
-	Delivery   uint64 `json:"delivery_bytes_s"`
-	Reordered  uint32 `json:"reorder_events"`
-	Window     uint32 `json:"send_window_bytes"`
-	Segments   uint32 `json:"data_segments_out"`
-	CAState    uint8  `json:"ca_state"`
-	Acked      uint64 `json:"acked_bytes"`
-	Received   uint64 `json:"received_bytes"`
-	Retrans    uint32 `json:"retransmissions"`
+	ID          uint32 `json:"id"`
+	Identified  bool   `json:"identified"`
+	RTT         uint32 `json:"rtt_us"`
+	RTTVar      uint32 `json:"rtt_variation_us"`
+	CWND        uint32 `json:"cwnd_segments"`
+	InFlight    uint32 `json:"unacked_segments"`
+	Lost        uint32 `json:"lost_segments"`
+	Queue       uint32 `json:"notsent_bytes"`
+	Delivery    uint64 `json:"delivery_bytes_s"`
+	Reordered   uint32 `json:"reorder_events"`
+	Window      uint32 `json:"send_window_bytes"`
+	Segments    uint32 `json:"data_segments_out"`
+	CAState     uint8  `json:"ca_state"`
+	Acked       uint64 `json:"acked_bytes"`
+	Received    uint64 `json:"received_bytes"`
+	Retrans     uint32 `json:"retransmissions"`
+	Retransmits uint8  `json:"rto_retries"`
 }
 
 type Socket struct {

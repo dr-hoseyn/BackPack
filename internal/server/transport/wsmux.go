@@ -71,6 +71,8 @@ type WsMuxTransport struct {
 }
 
 type WsMuxConfig struct {
+	MPTCPRequired    bool
+	MPTCPMinSubflows int
 	BindAddr         string
 	Token            string
 	SimpleAuth       bool
@@ -400,8 +402,18 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 	// would be work an attacker could ask for.
 	decoy := newDecoyProfile(s.config.Token)
 
+	// Inspect authenticated upgrades before hijacking. The wait belongs to
+	// this request and never stalls the listener or another peer.
+	type admissionSocket struct{}
+	var remember func(context.Context, net.Conn) context.Context
+	if s.config.MPTCPRequired && s.config.MPTCPMinSubflows > 1 {
+		remember = func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, admissionSocket{}, c)
+		}
+	}
 	return &http.Server{
-		Addr: s.config.BindAddr,
+		ConnContext: remember,
+		Addr:        s.config.BindAddr,
 		// Bound idle public HTTP keepalives. Hijacked WebSocket tunnels are
 		// no longer managed by http.Server, so their lifetime is unchanged.
 		IdleTimeout:       75 * time.Second,
@@ -419,6 +431,19 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				return
 			}
 
+			if remember != nil {
+				c, _ := r.Context().Value(admissionSocket{}).(net.Conn)
+				ctx, cancel := context.WithCancel(r.Context())
+				stop := context.AfterFunc(g.ctx, cancel)
+				err := network.WaitMPTCPSubflows(ctx, c, s.config.MPTCPMinSubflows)
+				stop()
+				cancel()
+				if err != nil {
+					s.logger.Debugf("MPTCP admission failed: %v", err)
+					http.Error(w, "carrier unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			}
 			response := serverProof(r, s.config.Token, s.config.SimpleAuth)
 			if r.URL.Path == network.WSProbePath {
 				if s.config.Mode == config.WSSMUX {
@@ -580,6 +605,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				if s.config.HalfClose > 0 {
 					muxProgress = new(network.MuxWriteProgress)
 				}
+				if s.config.MPTCPRequired && s.config.Mode == config.WSSMUX {
+					network.EnableHybridBatching(&cfg, wire)
+				}
 				session, err := network.NewWatchedWSMuxSession(wire, carrier, &cfg, smux.Client, release, muxProgress)
 				if err != nil {
 					s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
@@ -603,7 +631,9 @@ func (s *WsMuxTransport) tunnelHTTPServer(g *wsMuxGen) *http.Server {
 				}
 				var pressure func() int
 				var rtt func(time.Time) time.Duration
-				if g.localChannel.rankRTT {
+				if s.config.Mode == config.WSSMUX && s.config.MPTCPRequired {
+					pressure, rtt = network.HybridPressure(conn.NetConn(), g.localChannel.rankRTT)
+				} else if g.localChannel.rankRTT {
 					pressure, rtt = network.WSMuxPressureWithRTT(conn.NetConn())
 				} else {
 					pressure = network.WSMuxPressure(conn.NetConn())
@@ -655,7 +685,15 @@ func (s *WsMuxTransport) listenTunnel() (net.Listener, error) {
 	cfg := s.config
 	// Bind before serving so the WebSocket listener applies TCP options
 	// before Accept and accepted HTTP, TLS and upgrade sockets inherit them.
-	return network.ListenWithBuffers("tcp", cfg.BindAddr, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.KeepAlive, !cfg.Nodelay)
+	l, err := network.ListenWithBuffers("tcp", cfg.BindAddr, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.KeepAlive, !cfg.Nodelay, cfg.MPTCPRequired)
+	if err != nil || !cfg.MPTCPRequired {
+		return l, err
+	}
+	verified, err := network.RequireMPTCP(l)
+	if err != nil || cfg.Mode != config.WSSMUX {
+		return verified, err
+	}
+	return network.HybridRecordListener{Listener: verified}, nil
 }
 
 func (s *WsMuxTransport) tunnelListener(g *wsMuxGen) {

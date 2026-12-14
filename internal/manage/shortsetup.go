@@ -5,7 +5,8 @@ import (
 )
 
 func configureShort(n *TunnelSpec, old TunnelSpec, public, host string) bool {
-	n.MPTCP = false
+	n.MPTCP, n.MPTCPRequired = false, false
+	n.MPTCPMinSubflows = 0
 	if n.Role == "client" {
 		x := old.ShortClient
 		x.Server = public

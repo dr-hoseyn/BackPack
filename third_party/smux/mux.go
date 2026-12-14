@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,8 +67,34 @@ type Config struct {
 	AsyncWindowUpdates bool
 
 	// BatchWrites combines already queued frames for a byte-stream carrier.
-	// Leave disabled for carriers with their own frame-aware vector writer.
+	// A WriteFrameBatch carrier can consume the frames without staging payloads.
 	BatchWrites bool
+
+	// Opt-in features for framed v2 sessions. Neither changes the wire format.
+	PreferShortWrites bool
+	GrowReceiveWindow bool
+
+	// CompactWrites starts the framed v2 queue at 1024 requests and restores
+	// the full capacity when the carrier reaches 1024 registered streams.
+	// Per-stripe payload budgets still bound copies held by blocked writers.
+	CompactWrites bool
+
+	// YieldForBatch gives concurrent writers one scheduling turn before
+	// sending a partially filled batch on a lightly shared v2 carrier.
+	YieldForBatch bool
+
+	// DirectBatch lets the framed v2 sender combine ready writes from
+	// distinct streams without building an intermediate round-robin queue.
+	DirectBatch bool
+
+	// OwnMediumWrites lets the framed v2 sender reserve header space in
+	// private payloads starting at 4 KiB, avoiding a second copy on solo writes.
+	OwnMediumWrites bool
+
+	// DelayedWrites, when provided, switches framed v2 sends between
+	// direct, owned medium writes and the normal queue. Only the latter
+	// may yield. Changes affect subsequent work, never payload ownership.
+	DelayedWrites *atomic.Bool
 
 	// MaxStreamBuffer is the receive-window size advertised for each stream in
 	// protocol version 2.

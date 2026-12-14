@@ -219,6 +219,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/BackPack/main/inst
 | **WS Mux** | همان، مالتی‌پلکس‌شده. | — | [→](tutorial/websocket.md) |
 | **WSS** | وب‌سوکت داخل TLS، با handshake واقعی **کروم**، و جواب هر کاوشگر یک **سایت تقلبی**. دقیقاً شبیه یک سایت HTTPS معمولی و از CDN رد می‌شود. | گواهی | [→](tutorial/websocket-tls.md) |
 | **WSS Mux** | همان، مالتی‌پلکس‌شده. | گواهی | [→](tutorial/websocket-tls.md) |
+| **WSS Mux + MPTCP** | گزینهٔ آزمایشی مستقل `wssmux-mptcp` برای اتصال مستقیم دو سرور لینوکسی با MPTCP | گواهی | [راهنما](tools/hybrid/README.md) |
 | **xDi (ICMP)** | تونل داخل پکت‌های پینگ، برای مسیری که TCP و UDP را می‌بندد ولی ICMP را نه. | لینوکس، root، ICMP باز | [→](tutorial/xdi-icmp.md) |
 
 **[← مقایسهٔ هر دوازده‌تا، تنظیم به تنظیم](docs/transports.md)** ·

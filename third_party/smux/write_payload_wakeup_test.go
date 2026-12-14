@@ -16,7 +16,7 @@ func TestWritePayloadReleaseWakesAllWritersWithAvailableSlots(t *testing.T) {
 		defer close(stop)
 		results := make(chan error, writers)
 		for range writers {
-			go func() { results <- reserveWritePayload[struct{}](sess, nil, stop) }()
+			go func() { results <- reserveWritePayload[struct{}](sess, 0, 1, nil, stop) }()
 		}
 		synctest.Wait()
 		if len(results) != 0 {

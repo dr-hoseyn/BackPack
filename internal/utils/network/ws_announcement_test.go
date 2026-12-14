@@ -2,6 +2,8 @@ package network
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,9 +24,19 @@ func announcementPair(tb testing.TB, secure, framed bool) (*websocket.Conn, *web
 }
 
 func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listener, addr string) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
+	return announcementPairWithDial(tb, secure, framed, listener, addr, nil)
+}
+
+func announcementPairWithDial(tb testing.TB, secure, framed bool, listener net.Listener, addr string, dialContext func(context.Context, string, string) (net.Conn, error)) (*websocket.Conn, *websocket.Conn, *wsTLSRecordConn) {
 	tb.Helper()
 	accepted := make(chan *websocket.Conn, 1)
-	up := websocket.Upgrader{WriteBufferSize: wsWriteBufferSize, WriteBufferPool: wsWriteBuffers}
+	// Match both production WSSMux peers for the isolated transport
+	// comparison. Ordinary protocol tests still use library defaults.
+	readSize := 0
+	if listener != nil && dialContext != nil {
+		readSize = wsReadBufferSize
+	}
+	up := websocket.Upgrader{ReadBufferSize: readSize, WriteBufferSize: wsWriteBufferSize, WriteBufferPool: wsWriteBuffers}
 	if framed {
 		up.Subprotocols = []string{WSMuxBinaryProtocol}
 	}
@@ -48,7 +60,7 @@ func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listene
 		srv.Start()
 	}
 	tb.Cleanup(srv.Close)
-	dial := websocket.Dialer{WriteBufferSize: wsWriteBufferSize}
+	dial := websocket.Dialer{NetDialContext: dialContext, ReadBufferSize: readSize, WriteBufferSize: wsWriteBufferSize}
 	if framed {
 		dial.Subprotocols = []string{WSMuxBinaryProtocol}
 	}
@@ -58,6 +70,12 @@ func announcementPairOn(tb testing.TB, secure, framed bool, listener net.Listene
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
 	if listener != nil {
 		dial.TLSClientConfig.ServerName = "127.0.0.1"
+		// The isolated carrier comparisons use the same verified TLS version
+		// as the strict TLS mux. Keep ordinary protocol tests unchanged.
+		if dialContext != nil {
+			dial.TLSClientConfig.MinVersion = tls.VersionTLS13
+			dial.TLSClientConfig.MaxVersion = tls.VersionTLS13
+		}
 		url = "wss://" + addr
 	}
 	client, _, err := dial.Dial(url, nil)

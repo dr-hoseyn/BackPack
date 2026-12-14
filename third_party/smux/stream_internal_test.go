@@ -1129,7 +1129,7 @@ func TestCompletedFrameWinsShutdown(t *testing.T) {
 			for range 64 {
 				ch := make(chan writeResult, 1)
 				ch <- writeResult{n: 3, err: cause}
-				if n, e := waitWriteFrame(s, ch, deadline, 7, stop); n != 3 || e != cause {
+				if n, e := waitWriteFrame(s, 1, ch, deadline, 7, stop); n != 3 || e != cause {
 					t.Fatalf("got (%d,%v), want (3,%v)", n, e, cause)
 				}
 			}
@@ -1141,7 +1141,7 @@ func TestPendingFrameDeadlineKeepsSenderOwnership(t *testing.T) {
 	ch := make(chan writeResult, 1)
 	deadline := make(chan struct{})
 	close(deadline)
-	if n, e := waitWriteFrame(&Session{}, ch, deadline, 7, writeCancellation{}); n != 7 || e != ErrTimeout {
+	if n, e := waitWriteFrame(&Session{}, 1, ch, deadline, 7, writeCancellation{}); n != 7 || e != ErrTimeout {
 		t.Fatal(n, e)
 	}
 	// The sender can still publish without blocking or racing a new user.

@@ -1,0 +1,80 @@
+package smux
+
+import (
+	"sync/atomic"
+	"time"
+)
+
+// Promote at most one small stream head ahead of a bulk turn. Splice
+// the whole stream so FIN, data and control ordering stay with its heap.
+// The displaced head goes next even under continuous small admissions.
+func (q *shaperQueue) promoteShort() {
+	if q.servedShort {
+		q.servedShort = false
+		return
+	}
+	prev := q.beforeNext
+	first := prev.next
+	if first == prev || first.requests[0].wireSize() <= batchBytes {
+		return
+	}
+	p := first
+	for range 16 {
+		item := p.next
+		if item == first {
+			return
+		}
+		if item.requests[0].wireSize() <= headerSize+4096 {
+			p.next = item.next
+			if q.tail == item {
+				q.tail = p
+			}
+			if item == prev {
+				prev = p
+				q.beforeNext = p
+			}
+			item.next = first
+			prev.next = item
+			q.servedShort = true
+			return
+		}
+		p = item
+	}
+}
+
+func (s *stream) receiveCredit() uint32 {
+	if w := s.receiveLimit.Load(); w != 0 {
+		return w
+	}
+	return uint32(s.sess.config.MaxStreamBuffer)
+}
+
+// Only the receiver that drains its credit quickly can expand beyond
+// the v2 initial window. Never revoke advertised bytes. Keep independent
+// histories per direction and leave the session token budget in force.
+func (s *stream) advanceCredit() {
+	drained := s.incr
+	s.incr = 0
+	if w := s.receiveLimit.Load(); w != 0 && w < uint32(s.sess.config.MaxStreamBuffer) {
+		// A large first read identifies a bulk transfer before a long RTT
+		// can stall the next half-window. Small reads retain the v2 start.
+		if s.creditAt.IsZero() && drained >= batchBytes && atomic.LoadInt32(&s.sess.bucket) >= int32(s.sess.config.MaxReceiveBuffer/2) {
+			w = min(2<<20, uint32(s.sess.config.MaxStreamBuffer))
+			s.receiveLimit.Store(w)
+			s.windowUpdateThreshold = w / 2
+		}
+		s.growCredit(w, time.Now())
+	}
+}
+
+func (s *stream) growCredit(w uint32, now time.Time) {
+	// Half a window within about one RTT on the measured single-link path.
+	// Avoid growing when other streams occupy most of the receive budget.
+	if !s.creditAt.IsZero() && now.Sub(s.creditAt) <= 100*time.Millisecond &&
+		atomic.LoadInt32(&s.sess.bucket) >= int32(s.sess.config.MaxReceiveBuffer/2) {
+		w = min(w*2, uint32(s.sess.config.MaxStreamBuffer))
+		s.receiveLimit.Store(w)
+		s.windowUpdateThreshold = w / 2
+	}
+	s.creditAt = now
+}

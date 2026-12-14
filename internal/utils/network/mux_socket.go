@@ -1,6 +1,7 @@
 package network
 
 import (
+	"encoding/binary"
 	"io"
 	"net"
 	"os"
@@ -38,7 +39,11 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 		copyCfg.BatchWrites = true
 		cfg = &copyCfg
 	}
-	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier), onClose, progress)
+	tune := newWSMuxBacklogTuner(carrier)
+	if cfg != nil && cfg.BatchWrites && cfg.Version == 2 && cfg.DelayedWrites != nil {
+		tune = tuneHybridSender(carrier, cfg.DelayedWrites, tune)
+	}
+	return newWatchedMuxSession(conn, cfg, start, tune, onClose, progress)
 }
 
 func newWatchedMuxSession(conn net.Conn, cfg *smux.Config, start func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error), tune func(time.Time), onClose func(), progress *MuxWriteProgress) (*smux.Session, error) {
@@ -223,4 +228,39 @@ func (c *muxTCPSocket) WriteBuffers(p [][]byte) (int, error) {
 	clear(saved)
 	c.buffers = saved[:0]
 	return c.writeResult(int(n), want, err, p[0])
+}
+
+// WriteOwnedFrame consumes one private smux buffer synchronously.
+func (c *muxVectorSocket) WriteOwnedFrame(header, storage []byte) (int, error) {
+	if len(header) != smuxHeaderSize || len(storage) < smux.FrameHeadroom {
+		return 0, io.ErrShortBuffer
+	}
+	ws, ok := c.writer.(*webSocketStream)
+	if !ok {
+		return c.WriteBuffers([][]byte{header, storage[smux.FrameHeadroom:]})
+	}
+	if err := c.prepareWrite(); err != nil {
+		return c.result(0, err)
+	}
+	n, err := ws.writeOwned(header, storage)
+	return c.writeResult(n, len(storage)-smux.FrameHeadroom+len(header), err, header)
+}
+
+// WriteOwnedPair writes two consecutive PSH frames in the same binary
+// message. smux has already inserted a copy of tail into the body. Client
+// masking may modify that copy, so progress uses the immutable headers.
+func (c *muxVectorSocket) WriteOwnedPair(first, tail, storage []byte) (int, error) {
+	if len(first) != smuxHeaderSize || len(tail) != smuxHeaderSize {
+		return 0, io.ErrShortBuffer
+	}
+	n1 := int(binary.LittleEndian.Uint16(first[2:]))
+	n2 := int(binary.LittleEndian.Uint16(tail[2:]))
+	if len(storage) != smux.FrameHeadroom+n1+smuxHeaderSize+n2 {
+		return 0, io.ErrShortBuffer
+	}
+	n, err := c.WriteOwnedFrame(first, storage)
+	if err == nil {
+		c.progress.wrote(tail, n2+smuxHeaderSize)
+	}
+	return n, err
 }

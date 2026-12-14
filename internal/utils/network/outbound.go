@@ -13,7 +13,7 @@ import (
 // A server with one uplink needs none of this: there is one route out and the
 // kernel takes it. A server with two is a different question, and it is a
 // question the tunnel could not answer. Which uplink the tunnel leaves by is
-// exactly the sort of thing an operator needs to decide — one link is metered
+// exactly the sort of thing an operator needs to decide â€” one link is metered
 // and the other is not, one is filtered and the other is not, one is the
 // business line and the other is the cheap one bought to route around a block.
 // Without a say in it the kernel's routing table decides, and the only way to
@@ -35,7 +35,7 @@ import (
 // control. Those are tuning nobody asked for by name, and a kernel that refuses
 // them leaves a connection that works. These were asked for by name, and a
 // tunnel that quietly ignored "leave by eth1" would send traffic out the wrong
-// link while reporting itself healthy — which is the failure this whole area of
+// link while reporting itself healthy â€” which is the failure this whole area of
 // the code has spent too long producing.
 //
 // And, as with the proxy, none of it reaches the dial to the local backend.
@@ -51,7 +51,9 @@ type Outbound struct {
 		Active(*net.TCPConn)
 	}
 	// MPTCP affects tunnel sockets only. Backend dials have no Outbound.
-	MPTCP bool
+	MPTCP            bool
+	MPTCPRequired    bool
+	MPTCPMinSubflows int
 	// StrictMPTCP leaves negotiation reporting to the TLS verification gate.
 	StrictMPTCP bool
 	// Proxy routes the connection through a SOCKS5 or HTTP proxy.
@@ -80,7 +82,7 @@ func (o *Outbound) localTCPAddrContext(ctx context.Context) (*net.TCPAddr, error
 	// to choose, so it is filled in rather than demanded.
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		// An IPv6 address may already be bracketed, and JoinHostPort brackets
-		// whatever it is given that contains a colon — so a written "[::1]"
+		// whatever it is given that contains a colon â€” so a written "[::1]"
 		// would come back as "[[::1]]:0" and resolve to nothing.
 		host := addr
 		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
@@ -164,7 +166,7 @@ func (o *Outbound) proxy() *ProxyConfig {
 // IsSet reports whether anything at all is configured, so a caller can skip
 // building one.
 func (o *Outbound) IsSet() bool {
-	return o != nil && (o.MPTCP || o.Proxy != nil || o.LocalAddr != "" || o.Interface != "" || o.Mark != 0)
+	return o != nil && (o.MPTCPRequired || o.MPTCP || o.Proxy != nil || o.LocalAddr != "" || o.Interface != "" || o.Mark != 0)
 }
 
 // String renders the binding for a log line.
@@ -173,7 +175,7 @@ func (o *Outbound) String() string {
 		return "direct"
 	}
 	var parts []string
-	if o.StrictMPTCP {
+	if o.MPTCPRequired || o.StrictMPTCP {
 		parts = append(parts, "MPTCP required")
 	} else if o.MPTCP {
 		parts = append(parts, "MPTCP requested (TCP fallback allowed)")

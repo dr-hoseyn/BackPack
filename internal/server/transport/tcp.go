@@ -57,22 +57,24 @@ type TcpConfig struct {
 	PathProbe bool
 	// DiagnosticProbe accepts authenticated standalone probes without enabling
 	// adaptive pool watching or assignment ACKs on ordinary managed clients.
-	DiagnosticProbe bool
-	MPTCP           bool
-	BindAddr        string
-	Token           string
-	SnifferLog      string
-	Ports           []string
-	Nodelay         bool
-	Sniffer         bool
-	KeepAlive       time.Duration
-	Heartbeat       time.Duration // in seconds
-	ChannelSize     int
-	AcceptUDP       bool
-	MSS             int
-	SO_RCVBUF       int
-	SO_SNDBUF       int
-	ProxyProtocol   bool
+	DiagnosticProbe  bool
+	MPTCP            bool
+	MPTCPRequired    bool
+	MPTCPMinSubflows int
+	BindAddr         string
+	Token            string
+	SnifferLog       string
+	Ports            []string
+	Nodelay          bool
+	Sniffer          bool
+	KeepAlive        time.Duration
+	Heartbeat        time.Duration // in seconds
+	ChannelSize      int
+	AcceptUDP        bool
+	MSS              int
+	SO_RCVBUF        int
+	SO_SNDBUF        int
+	ProxyProtocol    bool
 	// MaxConnections caps simultaneous forwarded connections (0 = unlimited).
 	MaxConnections int
 	// BandwidthMbps caps total tunnel throughput (0 = unlimited).
@@ -238,18 +240,20 @@ func (s *TcpTransport) control(g *tcpGen, ctx context.Context, lost func()) cont
 // tunnelPort is this generation's tunnel port; see tcpTunnelPort.
 func (s *TcpTransport) tunnelPort(g *tcpGen) tcpTunnelPort {
 	return tcpTunnelPort{
-		mptcp:     s.config.MPTCP,
-		ctx:       g.ctx,
-		addr:      s.config.BindAddr,
-		rcvBuf:    s.config.SO_RCVBUF,
-		sndBuf:    s.config.SO_SNDBUF,
-		mss:       s.config.MSS,
-		keepAlive: s.config.KeepAlive,
-		nodelay:   s.config.Nodelay,
-		listeners: &s.listeners,
-		log:       s.logger,
-		preauth:   &s.preauth,
-		admit:     func(c net.Conn) { s.admitTunnelConn(g, c) },
+		mptcp:       s.config.MPTCP,
+		verifyPeer:  s.config.MPTCPRequired,
+		minSubflows: s.config.MPTCPMinSubflows,
+		ctx:         g.ctx,
+		addr:        s.config.BindAddr,
+		rcvBuf:      s.config.SO_RCVBUF,
+		sndBuf:      s.config.SO_SNDBUF,
+		mss:         s.config.MSS,
+		keepAlive:   s.config.KeepAlive,
+		nodelay:     s.config.Nodelay,
+		listeners:   &s.listeners,
+		log:         s.logger,
+		preauth:     &s.preauth,
+		admit:       func(c net.Conn) { s.admitTunnelConn(g, c) },
 	}
 }
 

@@ -3,6 +3,8 @@
 
 package websocket
 
+import "io"
+
 // WriteUncompressedBinaryBuffers sends one uncompressed binary message.
 // It consumes prefix and the parts in order before returning. The count
 // includes bytes accepted from parts and excludes prefix.
@@ -26,4 +28,26 @@ func (c *Conn) WriteUncompressedBinaryBuffers(prefix []byte, parts [][]byte) (in
 		}
 	}
 	return n, w.Close()
+}
+
+// BinaryFrameHeadroom is the space required before an owned payload.
+const BinaryFrameHeadroom = maxFrameHeaderSize
+
+// WriteOwnedBinary sends a single uncompressed binary message. The first
+// BinaryFrameHeadroom bytes are scratch. Client masking alters the payload.
+// Only the sole writer may call this method. No storage is retained or
+// returned to the connection's write buffer pool.
+func (c *Conn) WriteOwnedBinary(frame []byte) error {
+	if len(frame) < BinaryFrameHeadroom {
+		return io.ErrShortBuffer
+	}
+	if c.writer != nil {
+		c.writer.Close()
+		c.writer = nil
+	}
+	previous := c.writeBuf
+	c.writeBuf = frame
+	defer func() { c.writeBuf = previous }()
+	w := messageWriter{c: c, frameType: BinaryMessage, pos: len(frame)}
+	return w.flushFrame(true, nil)
 }

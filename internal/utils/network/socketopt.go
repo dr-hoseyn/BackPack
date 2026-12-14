@@ -15,10 +15,10 @@ func controlSocket(s syscall.RawConn, configure func(uintptr) error) error {
 }
 
 func configureTCPSocket(s syscall.RawConn, rcvBuf, sndBuf, mss int) error {
-	return configureTCPDialSocket(s, rcvBuf, sndBuf, mss, false, "")
+	return configureTCPDialSocket(s, rcvBuf, sndBuf, mss, false, "", TCPCongestion)
 }
 
-func configureTCPDialSocket(s syscall.RawConn, rcvBuf, sndBuf, mss int, fullLoopbackRange bool, address string) error {
+func configureTCPDialSocket(s syscall.RawConn, rcvBuf, sndBuf, mss int, fullLoopbackRange bool, address, congestion string) error {
 	return controlSocket(s, func(fd uintptr) error {
 		if fullLoopbackRange {
 			configureWSMuxLoopback(fd, address)
@@ -34,7 +34,7 @@ func configureTCPDialSocket(s syscall.RawConn, rcvBuf, sndBuf, mss int, fullLoop
 			}
 		}
 		// Congestion control is a best-effort tuning hint.
-		setCongestion(fd, TCPCongestion)
+		setCongestion(fd, congestion)
 		if mss > 0 {
 			if err := setTCPMSS(fd, mss); err != nil {
 				return fmt.Errorf("failed to set MSS: %w", err)

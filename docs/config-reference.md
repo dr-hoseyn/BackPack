@@ -18,7 +18,7 @@ them both ends have to agree on. This says what exists.
 |---|---|---|
 | `awg` | `AWGConfig` | AWG is the exclusive independent AmneziaWG engine, managed like other tunnels. |
 | `client` | `ClientConfig` | Client is the reverse tunnel's kharej end: it dials the server and delivers each connection to the service behind it. |
-| `direct` | `DirectConfig` | Direct is a direct layer-4 tunnel — the same forwarded ports, dialled the other way round. Present only in a configuration that asks for one, on the same terms as L3 above. See config/direct.go. |
+| `direct` | `DirectConfig` | Direct is a direct layer-4 tunnel â€” the same forwarded ports, dialled the other way round. Present only in a configuration that asks for one, on the same terms as L3 above. See config/direct.go. |
 | `kernel` | `KernelConfig` | Kernel selects a standard Linux L3/L2 tunnel, exclusive with other engines. |
 | `l3` | `L3Config` | L3 is a direct layer-3 tunnel, and is present only in a configuration that asks for one. It shares nothing with Server and Client: a file without an [l3] table leaves this zero, L3.Enabled() reads false, and the reverse tunnel runs exactly as it always has. See config/l3.go. |
 | `server` | `ServerConfig` | Server is the reverse tunnel's Iran end: it listens for the client and exposes the forwarded ports. Present only in a configuration that asks for one; the three engines are mutually exclusive. |
@@ -42,9 +42,9 @@ them both ends have to agree on. This says what exists.
 
 | Key | Type | Description |
 |---|---|---|
-| `pck_flags` | `[]string` | PckFlags is the cycle of TCP flag combinations stamped on outgoing segments, one per packet, spelled as in tcpdump: ["PA"] is push+ack, the flags bulk data carries and the default. A longer cycle varies the pattern for a path that matches on it. Both ends may differ — each side only decides what it sends. |
-| `pck_gateway_mac` | `string` | PckGatewayMAC is the next hop's hardware address, used when frames are injected at the link layer. Empty means read it from the kernel's neighbour table, which is where it already is. Set it only where that lookup is wrong — some virtualised networks answer ARP with an address the hypervisor then rewrites. |
-| `pck_interface` | `string` | PckInterface pins the carrier to a named egress device. Empty — the normal case — lets the route to the peer choose, which is right on every host with one uplink and on most with several. |
+| `pck_flags` | `[]string` | PckFlags is the cycle of TCP flag combinations stamped on outgoing segments, one per packet, spelled as in tcpdump: ["PA"] is push+ack, the flags bulk data carries and the default. A longer cycle varies the pattern for a path that matches on it. Both ends may differ â€” each side only decides what it sends. |
+| `pck_gateway_mac` | `string` | PckGatewayMAC is the next hop's hardware address, used when frames are injected at the link layer. Empty means read it from the kernel's neighbour table, which is where it already is. Set it only where that lookup is wrong â€” some virtualised networks answer ARP with an address the hypervisor then rewrites. |
+| `pck_interface` | `string` | PckInterface pins the carrier to a named egress device. Empty â€” the normal case â€” lets the route to the peer choose, which is right on every host with one uplink and on most with several. |
 
 ## WSSMuxRoute
 
@@ -214,7 +214,7 @@ them both ends have to agree on. This says what exists.
 | `aggressive_pool` | `bool` | AggressivePool lets the pool grow faster under load, at the cost of holding more idle connections. Worth it on a path where a handshake is expensive. |
 | `connect` | `ConnectClientConfig` | Connect selects restricted TrustTunnel or WebTransport streams for Reverse. |
 | `connection_pool` | `int` | ConnectionPool is how many spare connections the client keeps warm, so a user's first request does not wait for a handshake. The pool grows past this under load; see aggressive_pool. |
-| `dial_timeout` | `int` | DialTimeout is how many seconds a single connection attempt may take. It is also what a filtered address costs before the next one is tried — see fallback_addrs. |
+| `dial_timeout` | `int` | DialTimeout is how many seconds a single connection attempt may take. It is also what a filtered address costs before the next one is tried â€” see fallback_addrs. |
 | `edge_ip` | `string` | EdgeIP dials a CDN edge address directly while still presenting the configured hostname, for the websocket transports behind a CDN. |
 | `fallback_addrs` | `[]string` | FallbackAddrs are additional server addresses tried in order whenever the primary cannot be reached (a filtered IP, a blocked port, a CDN edge). |
 | `fallback_dwell` | `int` | FallbackDwell is how many seconds one transport candidate is held before the next is tried. 0 uses DefaultFallbackDwell. |
@@ -222,14 +222,16 @@ them both ends have to agree on. This says what exists.
 | `half_close_timeout` | `int` | HalfCloseTimeout bounds how many seconds a half-closed mux relay may make no progress before both ends are closed. 0 (default) waits indefinitely, matching the previous behaviour. Set it where half-open streams whose far peer vanished without a FIN pile up and hold memory until a restart. |
 | `health_failover` | `bool` | HealthFailover scores the primary and backup addresses. WebSocket carriers steer new data dials and keep the active control channel and streams. Other supported TCP carriers reconnect the tunnel on a switch. It needs distinct backup addresses and overrides LoadBalance. Datagram carriers without a TCP control port keep dial-failure fallback. |
 | `interface` | `string` | Interface pins those connections to a named device, for when the source address alone does not settle the route. Linux, and needs CAP_NET_RAW. |
-| `keepalive_period` | `int` | Keepalive is how often, in seconds, an idle connection is probed. It also decides how long a dead peer takes to notice — too low tears down a tunnel that is merely slow, which on a bad path is the difference between a working tunnel and one that flaps. |
-| `load_balance` | `bool` | LoadBalance spreads the pool's data connections over every configured address instead of putting them all on the live one. All the addresses must reach the SAME server, since the control channel — and therefore the tunnel's identity — lives on one of them. |
+| `keepalive_period` | `int` | Keepalive is how often, in seconds, an idle connection is probed. It also decides how long a dead peer takes to notice â€” too low tears down a tunnel that is merely slow, which on a bad path is the difference between a working tunnel and one that flaps. |
+| `load_balance` | `bool` | LoadBalance spreads the pool's data connections over every configured address instead of putting them all on the live one. All the addresses must reach the SAME server, since the control channel â€” and therefore the tunnel's identity â€” lives on one of them. |
 | `local_addr` | `string` | LocalAddr binds the connections that reach the server to a chosen source address, which on a machine with more than one uplink is what decides which of them the tunnel leaves by. An address on its own is enough; the port is the kernel's to pick. Needs no privilege. |
 | `log_format` | `string` | LogFormat is "" for human-readable output or "json" for machine parsing. |
 | `log_level` | `string` | LogLevel is one of trace, debug, info, warn, error or fatal. info is the default; trace on a busy tunnel writes a line per connection. |
 | `mptcp` | `bool` | MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets. |
 | `mptcp_congestion` | `string` | MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice. |
+| `mptcp_min_subflows` | `int` | MPTCPMinSubflows counts the initial path. Zero preserves one-path admission. Values 2â€“32 wait up to five seconds for additional paths. |
 | `mptcp_receive_budget` | `int64` | MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits. |
+| `mptcp_required` | `bool` | MPTCPRequired rejects TCP fallback for direct tcp. The wssmux-mptcp transport always requires MPTCP. |
 | `mss` | `int` | MSS clamps the TCP maximum segment size on the tunnel's connections. Set it when the path cannot carry full-sized packets: that failure looks like a tunnel that connects and then stalls on the first real transfer. See docs/mss-clamp.md. |
 | `mux_framesize` | `int` | MaxFrameSize caps one smux frame, in bytes. Filled from a preset. |
 | `mux_recievebuffer` | `int` | MaxReceiveBuffer is the per-session receive window, in bytes. Filled from a preset. (The spelling is a typo that shipped; it cannot be corrected without breaking every existing config.) |
@@ -247,16 +249,16 @@ them both ends have to agree on. This says what exists.
 | `remote_addr` | `string` | RemoteAddr is the server's address and port, as the client dials it. The port must match the server's bind_addr. |
 | `retry_interval` | `int` | RetryInterval is how many seconds to wait before dialling again after a failed attempt. |
 | `short` | `ShortClientConfig` | Short selects bounded fresh HTTPS requests for TCP Reverse. |
-| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy — typically NGINX — in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. |
+| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy â€” typically NGINX â€” in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. |
 | `sing` | `SingClientConfig` | Sing selects a restricted managed Hysteria2, AnyTLS, ShadowTLS or TUIC carrier. |
 | `skip_optz` | `bool` | SkipOptz stops the engine applying its own socket and sysctl tuning at start, for a machine whose tuning is managed elsewhere. |
 | `sniffer` | `bool` | Sniffer is accepted for older configurations and has no runtime effect. |
 | `sniffer_log` | `string` | SnifferLog is a legacy compatibility field; no per-port usage log is written. |
-| `so_mark` | `int` | SOMark stamps an fwmark on their packets, which is what `ip rule` matches on — the way to put the tunnel on a routing table of its own without changing routing for the rest of the machine. Linux, and needs CAP_NET_ADMIN. Zero means none. |
+| `so_mark` | `int` | SOMark stamps an fwmark on their packets, which is what `ip rule` matches on â€” the way to put the tunnel on a routing table of its own without changing routing for the rest of the machine. Linux, and needs CAP_NET_ADMIN. Zero means none. |
 | `so_pin_tcp` | `bool` | SOPinTCP restores the old behaviour of pinning SO_RCVBUF/SO_SNDBUF on TCP sockets. Off by default: pinning them stops the kernel auto-tuning the window, which costs a large multiple of the throughput on a fast uplink. The datagram transports set their own buffers regardless. |
 | `so_rcvbuf` | `int` | SO_RCVBUF is the socket receive buffer in bytes. 0 leaves the kernel's default, which is right unless a measurement says otherwise. |
 | `so_sndbuf` | `int` | SO_SNDBUF is the socket send buffer in bytes. 0 leaves the kernel's default. |
-| `token` | `string` | Token is the shared secret. Both ends must hold exactly the same one, and a mismatch is refused without saying so — a peer without the token learns nothing, not even that something is listening. |
+| `token` | `string` | Token is the shared secret. Both ends must hold exactly the same one, and a mismatch is refused without saying so â€” a peer without the token learns nothing, not even that something is listening. |
 | `transport` | `TransportType` | Transport is the carrier this tunnel uses. Both ends must name the same one; see docs/transports.md for what each is for. |
 | `wsmux_max_sessions` | `int` | WSMuxMaxSessions bounds physical ws/wss mux sessions, including pending dials. Zero keeps demand-driven growth. A nonzero limit must be at least connection_pool. Receive windows are lazy; size this together with expected active streams and mux_recievebuffer, rather than treating idle windows as RSS. |
 | `wss_allow_legacy_server` | `bool` | WSSAllowLegacyServer permits a missing server proof only with verified TLS. Off by default; prefer upgrading the server before upgrading the client. |
@@ -389,7 +391,7 @@ them both ends have to agree on. This says what exists.
 | `spoof_mtu` | `int` | SpoofMTU is the largest IP packet the carrier emits before it fragments in userspace; a datagram whose headers push it over this is split into IP fragments the peer's kernel reassembles. 0 uses 1500. Lower it on a path with a smaller MTU so oversize packets fragment cleanly rather than being dropped. |
 | `spoof_padding` | `bool` | SpoofPadding appends 1..SpoofPaddingMax random bytes to every payload (self-describing, so the receiver strips them), defeating size fingerprints. Both ends must set it the same. |
 | `spoof_padding_max` | `int` | SpoofPaddingMax is the most random bytes appended to a datagram when padding is on. 0 uses the default. |
-| `spoof_peer_ip` | `string` | SpoofPeerIP is the peer's REAL IPv4 address — where the forged packets are actually routed. On the server it is REQUIRED: because the client forges its source, the server cannot learn where to send replies from the packets themselves and must be told the client's real address. On the client it is optional and defaults to the host of RemoteAddr. |
+| `spoof_peer_ip` | `string` | SpoofPeerIP is the peer's REAL IPv4 address â€” where the forged packets are actually routed. On the server it is REQUIRED: because the client forges its source, the server cannot learn where to send replies from the packets themselves and must be told the client's real address. On the client it is optional and defaults to the host of RemoteAddr. |
 | `spoof_peer_src_ip` | `string` | SpoofPeerSrcIP pins the forged source the peer stamps on its packets, so anything arriving with a different source is dropped before the encryption ever looks at it. Empty accepts any source and leaves the demux to the port and the encryption, which is safe but noisier. Set it to the peer's spoof_src_ip for a tighter, cheaper receive path. |
 | `spoof_port_max` | `int` | SpoofPortMax is the upper bound; see SpoofPortMin. |
 | `spoof_port_min` | `int` | SpoofPortMin and SpoofPortMax bound the port range the shim's cosmetic port is drawn from when shuffling is on. 0 uses the default range. |
@@ -400,8 +402,8 @@ them both ends have to agree on. This says what exists.
 | `spoof_src_ip` | `string` | SpoofSrcIP is the forged source address stamped on every outgoing packet. Empty leaves the host's real source in place, which spoofs nothing. |
 | `spoof_src_pool` | `[]string` | SpoofSrcPool is an optional list of forged sources to rotate through: each time the carrier (re)connects it picks one, so the tunnel is not pinned to a single address a firewall might rate-limit or block. SpoofSrcIP, if set, is always a member. Empty means use SpoofSrcIP alone. |
 | `spoof_ttl_jitter` | `bool` | SpoofTTLJitter varies the IP TTL per packet across a pool of realistic OS defaults {64,128,255} instead of a fixed 64, to blur TTL-based fingerprints. |
-| `spoof_uplink` | `string` | SpoofUplink and SpoofDownlink set the profile per direction, for a path whose filtering is not symmetric — e.g. ICMP survives client→server while UDP survives server→client. Uplink is client→server, downlink is server→client; both ends must set the same pair. Empty falls back to SpoofProfile, which is the symmetric case. |
-| `spoof_xdp_interface` | `string` | SpoofXDPInterface, when set to a NIC name (e.g. "eth0"), attaches an XDP/eBPF program to that device to receive the tunnel's forged-source packets in the kernel fast path, before the normal socket stack — higher throughput and lower CPU under load than the default raw-socket receive. Pure Go (no clang or libbpf), opt-in, and best-effort: if the kernel is too old or the attach or verifier fails, the carrier logs it and silently falls back to the ordinary raw/UDP receive, so a working tunnel is never lost to it. Empty disables it. Linux only; needs CAP_BPF/CAP_NET_ADMIN in addition to the carrier's CAP_NET_RAW. |
+| `spoof_uplink` | `string` | SpoofUplink and SpoofDownlink set the profile per direction, for a path whose filtering is not symmetric â€” e.g. ICMP survives clientâ†’server while UDP survives serverâ†’client. Uplink is clientâ†’server, downlink is serverâ†’client; both ends must set the same pair. Empty falls back to SpoofProfile, which is the symmetric case. |
+| `spoof_xdp_interface` | `string` | SpoofXDPInterface, when set to a NIC name (e.g. "eth0"), attaches an XDP/eBPF program to that device to receive the tunnel's forged-source packets in the kernel fast path, before the normal socket stack â€” higher throughput and lower CPU under load than the default raw-socket receive. Pure Go (no clang or libbpf), opt-in, and best-effort: if the kernel is too old or the attach or verifier fails, the carrier logs it and silently falls back to the ordinary raw/UDP receive, so a working tunnel is never lost to it. Empty disables it. Linux only; needs CAP_BPF/CAP_NET_ADMIN in addition to the carrier's CAP_NET_RAW. |
 
 ## [server.connect]
 
@@ -513,21 +515,23 @@ them both ends have to agree on. This says what exists.
 | `acme_domain` | `string` | ACMEDomain switches wss/wssmux to a Let's Encrypt certificate for this domain instead of the generated self-signed one. The domain must resolve to this server. Empty keeps the self-signed certificate. |
 | `acme_email` | `string` | ACMEEmail is where Let's Encrypt sends expiry warnings. Optional. |
 | `bandwidth_mbps` | `int` | BandwidthMbps caps total tunnel throughput in Mbit/s (0 = unlimited). |
-| `bind_addr` | `string` | BindAddr is the address and port this server listens on for the control channel — "0.0.0.0:443" for every interface, or one address to pin it to a single local IP. The client's remote_addr must name the same port. |
+| `bind_addr` | `string` | BindAddr is the address and port this server listens on for the control channel â€” "0.0.0.0:443" for every interface, or one address to pin it to a single local IP. The client's remote_addr must name the same port. |
 | `channel_size` | `int` | ChannelSize is how many connections may queue between the accept loop and the handlers before new ones are dropped. A larger queue absorbs a burst; it does not make the tunnel faster. |
 | `connect` | `ConnectServerConfig` | Connect selects authenticated TrustTunnel or WebTransport streams for Reverse. |
 | `fallback_dwell` | `int` | FallbackDwell is how many seconds the server holds one candidate before trying the next. 0 uses DefaultFallbackDwell. |
-| `fallback_transports` | `[]TransportType` | FallbackTransports are additional carriers this tunnel may fall back to when the configured one stops getting through. Both ends carry the same list and rotate through it — see internal/tunnel/chain for how they meet without negotiating — so a filtered carrier is recovered from without an operator. Empty (the default) means one transport, exactly as before. |
+| `fallback_transports` | `[]TransportType` | FallbackTransports are additional carriers this tunnel may fall back to when the configured one stops getting through. Both ends carry the same list and rotate through it â€” see internal/tunnel/chain for how they meet without negotiating â€” so a filtered carrier is recovered from without an operator. Empty (the default) means one transport, exactly as before. |
 | `half_close_timeout` | `int` | HalfCloseTimeout bounds how many seconds a half-closed mux relay may make no progress before both ends are closed. 0 (default) waits indefinitely, matching the previous behaviour. Set it where half-open streams whose far peer vanished without a FIN pile up and hold memory until a restart. |
 | `heartbeat` | `int` | Heartbeat is how often, in seconds, the server sends a liveness byte down the control channel. It is how a client notices a server that has gone away without closing the socket. The control channel beats at least every 10 seconds whatever is set here, so a client can give up on a crashed server in about 30 rather than waiting out its keepalive. The first beats on a new control channel come faster, starting a tenth of a second in, so this holds from the first moments of a connection too: 15 seconds until the steady rhythm is learnt. |
-| `keepalive_period` | `int` | Keepalive is how often, in seconds, an idle connection is probed. It also decides how long a dead peer takes to notice — too low tears down a tunnel that is merely slow, which on a bad path is the difference between a working tunnel and one that flaps. |
+| `keepalive_period` | `int` | Keepalive is how often, in seconds, an idle connection is probed. It also decides how long a dead peer takes to notice â€” too low tears down a tunnel that is merely slow, which on a bad path is the difference between a working tunnel and one that flaps. |
 | `log_format` | `string` | LogFormat is "" for human-readable output or "json" for machine parsing. |
 | `log_level` | `string` | LogLevel is one of trace, debug, info, warn, error or fatal. info is the default; trace on a busy tunnel writes a line per connection. |
 | `max_connections` | `int` | MaxConnections caps simultaneous forwarded connections (0 = unlimited). |
 | `mptcp` | `bool` | MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets. Unsupported kernels and peers fall back to TCP; host routing is unchanged. |
 | `mptcp_congestion` | `string` | MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice. |
 | `mptcp_interactive_port` | `int` | MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification. |
+| `mptcp_min_subflows` | `int` | MPTCPMinSubflows counts the initial path. Zero preserves one-path admission. Values 2â€“32 wait up to five seconds for additional paths. |
 | `mptcp_receive_budget` | `int64` | MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits. |
+| `mptcp_required` | `bool` | MPTCPRequired rejects TCP fallback for direct tcp. The wssmux-mptcp transport always requires MPTCP. |
 | `mptcp_scheduler` | `string` | MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux. |
 | `mss` | `int` | MSS clamps the TCP maximum segment size on the tunnel's connections. Set it when the path cannot carry full-sized packets: that failure looks like a tunnel that connects and then stalls on the first real transfer. See docs/mss-clamp.md. |
 | `mux_con` | `int` | MuxCon is how many concurrent streams one multiplexed session may carry before the next connection waits. |
@@ -546,7 +550,7 @@ them both ends have to agree on. This says what exists.
 | `preset` | `string` | Preset records the performance profile: balance, turbo, aggressive or throughput. On Linux, throughput also enables persistent high-concurrency host tuning at startup and reload unless skip_optz is true. Existing transport values are not re-expanded when the binary is updated. |
 | `proxy_protocol` | `bool` | ProxyProtocol prefixes each forwarded connection with a PROXY protocol header, so the service behind the tunnel sees the user's real address rather than the tunnel's. The service has to be configured to expect it. |
 | `short` | `ShortServerConfig` | Short selects bounded fresh HTTPS requests for TCP Reverse. |
-| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy — typically NGINX — in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. |
+| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy â€” typically NGINX â€” in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. |
 | `sing` | `SingServerConfig` | Sing selects a restricted managed Hysteria2, AnyTLS, ShadowTLS or TUIC carrier. |
 | `skip_optz` | `bool` | SkipOptz stops the engine applying its own socket and sysctl tuning at start. For a machine whose tuning is managed elsewhere. |
 | `sniffer` | `bool` | Sniffer is accepted for older configurations and has no runtime effect. |
@@ -556,7 +560,7 @@ them both ends have to agree on. This says what exists.
 | `so_sndbuf` | `int` | SO_SNDBUF is the socket send buffer in bytes. 0 leaves the kernel's default. |
 | `tls_cert` | `string` | TLSCertFile is a certificate to present, for the transports that terminate TLS. Empty generates a self-signed one. |
 | `tls_key` | `string` | TLSKeyFile is the private key for tls_cert. |
-| `token` | `string` | Token is the shared secret. Both ends must hold exactly the same one, and a mismatch is refused without saying so — a peer without the token learns nothing, not even that something is listening. |
+| `token` | `string` | Token is the shared secret. Both ends must hold exactly the same one, and a mismatch is refused without saying so â€” a peer without the token learns nothing, not even that something is listening. |
 | `transport` | `TransportType` | Transport is the carrier this tunnel uses. Both ends must name the same one; see docs/transports.md for what each is for. |
 | `wssmux_max_sessions` | `int` | WSSMuxMaxSessions bounds pending and live physical WSSMux sessions. Zero keeps the default. |
 | `xray` | `XrayServerConfig` | Xray optionally wraps the loopback reverse TCP listener in XHTTP/TLS or RAW/REALITY using a tunnel-owned official helper. |
@@ -600,4 +604,4 @@ them both ends have to agree on. This says what exists.
 
 ---
 
-*Generated from `config/` on 2026-12-13. Last verified against Backpack v1.29.1.*
+*Generated from `config/` on 2026-12-14. Last verified against Backpack v1.29.1.*

@@ -14,22 +14,36 @@ import (
 
 func checkMPTCP(c *config.Config) error {
 	for _, side := range []struct {
-		on        bool
-		transport config.TransportType
-		managed   bool
-		proxy     string
+		required, enabled bool
+		minimum           int
+		transport         config.TransportType
+		fallbacks         []config.TransportType
+		managed           bool
+		proxy             string
 	}{
-		{c.Server.MPTCP, c.Server.Transport, c.Server.Managed(), ""},
-		{c.Client.MPTCP, c.Client.Transport, c.Client.Managed(), c.Client.Proxy},
+		{c.Server.MPTCPRequired, c.Server.MPTCP, c.Server.MPTCPMinSubflows, c.Server.Transport, c.Server.FallbackTransports, c.Server.Managed(), ""},
+		{c.Client.MPTCPRequired, c.Client.MPTCP, c.Client.MPTCPMinSubflows, c.Client.Transport, c.Client.FallbackTransports, c.Client.Managed(), c.Client.Proxy},
 	} {
-		if !side.on && side.transport != config.MPTCPMUX {
+		if side.transport == config.WSSMUXMPTCP {
+			side.required, side.enabled = true, true
+		}
+		if side.transport == config.WSSMUX && (side.enabled || side.required) {
+			return fmt.Errorf("use transport = %q for MPTCP instead of enabling it on wssmux", config.WSSMUXMPTCP)
+		}
+		if side.minimum < 0 || side.minimum > 32 || (side.minimum != 0 && !side.required) {
+			return fmt.Errorf("mptcp_min_subflows requires mptcp_required and a value from 1 to 32, or zero to use the default")
+		}
+		if side.required && (!side.enabled || len(side.fallbacks) > 0 || (side.transport != config.TCP && side.transport != config.WSSMUXMPTCP)) {
+			return fmt.Errorf("strict MPTCP requires direct tcp with mptcp = true or wssmux-mptcp without fallback_transports")
+		}
+		if !side.enabled && side.transport != config.MPTCPMUX {
 			continue
 		}
 		if runtime.GOOS != "linux" || side.managed || side.proxy != "" {
 			return fmt.Errorf("mptcp requires native Linux TCP tunnel sockets without managed helpers or an outbound proxy")
 		}
-		if side.transport != config.MPTCPMUX && side.transport != config.TCP && side.transport != config.TCPMUX && side.transport != config.STEALTH {
-			return fmt.Errorf("mptcp applies only to tcp, stealth and tcpmux")
+		if side.transport != config.WSSMUXMPTCP && side.transport != config.MPTCPMUX && side.transport != config.TCP && side.transport != config.TCPMUX && side.transport != config.STEALTH {
+			return fmt.Errorf("mptcp applies only to tcp, stealth, tcpmux and wssmux-mptcp")
 		}
 	}
 	s, cl := c.Server, c.Client

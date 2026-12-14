@@ -32,7 +32,7 @@ func TestBatchReportsPartialPayloadAndReleasesEveryRequest(t *testing.T) {
 		s.writePayloads.Add(1)
 		req := []writeRequest{
 			{frame: Frame{2, cmdPSH, 1, *data}, result: a, payload: data},
-			s.windowUpdateRequest(3, 123),
+			s.windowUpdateRequest(3, 123, uint32(s.config.MaxStreamBuffer)),
 			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: b},
 		}
 		err := s.writeBatch(make([]byte, batchBytes), req)
@@ -111,6 +111,105 @@ func TestBatchAndSingleDequeueReportFullTransition(t *testing.T) {
 	}
 }
 
+func (w *batchSink) WriteFrameBatch(parts [][]byte) (int, error) {
+	return w.Write(bytes.Join(parts, nil))
+}
+
+func TestHybridVectorPayloads(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		sink := &batchSink{short: short}
+		s := &Session{config: DefaultConfig(), payloadSlots: make(chan struct{}, 1)}
+		s.payloadSlots <- struct{}{}
+		a, b := make(chan writeResult, 1), make(chan writeResult, 1)
+		data := defaultAllocator.Get(3)
+		copy(*data, "one")
+		req := []writeRequest{
+			{frame: Frame{2, cmdPSH, 1, *data}, result: a, payload: data},
+			s.windowUpdateRequest(3, 123, uint32(s.config.MaxStreamBuffer)),
+			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: b},
+		}
+		var v frameVectors
+		err := s.writeVectors(sink, &v, req)
+		if short != errors.Is(err, io.ErrShortWrite) || sink.calls != 1 || len(s.payloadSlots) != 0 {
+			t.Fatal(err, sink.calls, len(s.payloadSlots))
+		}
+		first, last := <-a, <-b
+		if first.n != 3 || first.err != err || last.err != err || last.n != map[bool]int{true: 1, false: 3}[short] {
+			t.Fatal(first, last)
+		}
+		raw := sink.Bytes()
+		if string(raw[8:11]) != "one" || raw[12] != cmdUPD || updHeader(raw[19:27]).Consumed() != 123 || rawHeader(raw[27:35]).StreamID() != 5 {
+			t.Fatal(raw)
+		}
+		for _, p := range v.parts {
+			if p != nil {
+				t.Fatal("retained slice")
+			}
+		}
+		for _, r := range req {
+			if r.result != nil || r.frame.data != nil || r.payload != nil {
+				t.Fatal("retained request")
+			}
+		}
+	}
+}
+
+func TestHybridPayloadBudget(t *testing.T) {
+	s := &Session{payloadSlots: make(chan struct{}, maxWritePayloads), die: make(chan struct{}), chSocketWriteError: make(chan struct{})}
+	for range maxWritePayloads {
+		if err := reserveWritePayload[struct{}](s, 0, 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := make(chan struct{})
+	close(closed)
+	if err := reserveWritePayload(s, 0, 1, closed, nil); err != ErrTimeout {
+		t.Fatal(err)
+	}
+	if err := reserveWritePayload[struct{}](s, 0, 1, nil, closed); err != io.ErrClosedPipe {
+		t.Fatal(err)
+	}
+	s.releaseWritePayload(defaultAllocator.Get(1), 0)
+	if err := reserveWritePayload[struct{}](s, 0, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.socketWriteError = io.ErrUnexpectedEOF
+	close(s.chSocketWriteError)
+	if err := reserveWritePayload[struct{}](s, 0, 1, nil, nil); err != io.ErrUnexpectedEOF {
+		t.Fatal(err)
+	}
+	if len(s.payloadSlots) != maxWritePayloads {
+		t.Fatal("budget changed")
+	}
+}
+
+func TestHybridFullVector(t *testing.T) {
+	var v frameVectors
+	sink := &batchSink{}
+	sess := &Session{config: DefaultConfig()}
+	requests := make([]writeRequest, vectorLimit)
+	for i := range requests {
+		requests[i].frame = Frame{2, cmdPSH, uint32(i*2 + 1), []byte{byte(i)}}
+	}
+	if err := sess.writeVectors(sink, &v, requests); err != nil {
+		t.Fatal(err)
+	}
+	if sink.calls != 1 || sink.Len() != vectorLimit*(headerSize+1) {
+		t.Fatal(sink.calls, sink.Len())
+	}
+	for i := range requests {
+		b := sink.Bytes()[i*(headerSize+1):]
+		if rawHeader(b[:headerSize]).StreamID() != uint32(2*i+1) || b[headerSize] != byte(i) {
+			t.Fatal(i)
+		}
+	}
+	for _, p := range v.parts {
+		if p != nil {
+			t.Fatal("retained payload")
+		}
+	}
+}
+
 type vectorBatchSink struct {
 	batchSink
 	cause error
@@ -139,7 +238,7 @@ func TestBatchVectorsAccountForPartialWrites(t *testing.T) {
 		s.writePayloads.Add(1)
 		req := []writeRequest{
 			{frame: Frame{2, cmdPSH, 1, *data}, result: first, payload: data},
-			s.windowUpdateRequest(3, 123),
+			s.windowUpdateRequest(3, 123, uint32(s.config.MaxStreamBuffer)),
 			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: last},
 		}
 		var v frameVectors

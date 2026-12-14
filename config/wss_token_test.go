@@ -4,7 +4,7 @@ import "testing"
 
 func TestWSSRefusesPublicCompatibilityToken(t *testing.T) {
 	for _, side := range []string{"server", "client"} {
-		for _, tr := range []TransportType{WSS, WSSMUX} {
+		for _, tr := range []TransportType{WSS, WSSMUX, WSSMUXMPTCP} {
 			for _, token := range []string{"", DefaultReverseToken, "  ", " " + DefaultReverseToken + "\t"} {
 				cfg := Config{}
 				if side == "server" {
