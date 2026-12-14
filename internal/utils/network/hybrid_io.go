@@ -77,6 +77,17 @@ func (c *hybridRecordConn) Write(b []byte) (int, error) {
 		return len(b), nil
 	}
 	if len(c.pending) > 0 {
+		// Only TCP is known to implement writev here. The generic
+		// net.Buffers loop advances to the tail on a short, nil-error
+		// write, leaving a gap in the TLS stream.
+		if _, ok := c.Conn.(*net.TCPConn); !ok {
+			_, err := c.writeNow(c.pending)
+			c.pending = c.pending[:0]
+			if err != nil {
+				return 0, err
+			}
+			return c.writeNow(b)
+		}
 		prev := len(c.pending)
 		c.vec[0], c.vec[1] = c.pending, b
 		c.buffers = c.vec[:]

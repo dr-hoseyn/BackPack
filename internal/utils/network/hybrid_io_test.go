@@ -281,3 +281,43 @@ func TestHybridOwnedPairWebSocket(t *testing.T) {
 		stop()
 	}
 }
+
+type partialRecordSink struct {
+	net.Conn
+	calls, failAt int
+	err           error
+}
+
+func (s *partialRecordSink) Write(p []byte) (int, error) {
+	s.calls++
+	if s.calls == s.failAt {
+		return len(p) - 1, s.err
+	}
+	return len(p), nil
+}
+func TestHybridRecordPartialBoundary(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		for _, cause := range []error{nil, net.ErrClosed} {
+			raw := &partialRecordSink{failAt: failAt, err: cause}
+			c := &hybridRecordConn{Conn: raw}
+			c.startMessage(2 * tlsRecordPlaintextSize)
+			if _, e := c.Write(make([]byte, tlsRecordPlaintextSize+22)); e != nil {
+				t.Fatal(e)
+			}
+			n, e := c.Write([]byte("tail"))
+			want := cause
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if raw.calls != failAt || e != want || n != 3*(failAt-1) {
+				t.Errorf("failed record %d: calls=%d n=%d err=%v", failAt, raw.calls, n, e)
+			}
+			if c.endBurst() != want || len(c.pending) != 0 {
+				t.Fatal("failed record was retried")
+			}
+			if n, e := c.Write([]byte("later")); n != 0 || e != want || raw.calls != failAt {
+				t.Errorf("error not sticky: calls=%d n=%d err=%v", raw.calls, n, e)
+			}
+		}
+	}
+}
