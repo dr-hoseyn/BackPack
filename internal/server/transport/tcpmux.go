@@ -60,6 +60,8 @@ type TcpMuxConfig struct {
 	HalfClose        time.Duration
 	MaxSessions      int
 	Secure           mptcpmux.Transport
+	Scheduler        string
+	InteractivePort  int
 	TCPFWD           bool
 	MPTCP            bool
 	BindAddr         string
@@ -244,6 +246,8 @@ func (s *TcpMuxTransport) newGen(ctx context.Context) *tcpMuxGen {
 	if s.config.Secure != nil {
 		localQueue = newBalancedMuxLocalQueue(s.config.ChannelSize)
 		localQueue.retrySlowOpen = true
+		localQueue.multipath = true
+		localQueue.latencyPort = s.config.InteractivePort
 		localQueue.nextRank = make(chan struct{}, 1)
 		go localQueue.rankReadyCarriers(ctx)
 		if s.config.MaxSessions > 0 {
@@ -502,6 +506,9 @@ func (s *TcpMuxTransport) deliverTunnelConn(g *tcpMuxGen, conn net.Conn, nonce s
 			}
 		}
 		entry := pooledMuxSession{Session: session, owner: ctx, pressure: pressure, muxProgress: progress, admissionReleased: released}
+		if s.config.Secure != nil {
+			entry.admission = mptcpmux.NewAdmission(dataConn, s.config.Scheduler)
+		}
 		if len(floor) > 0 {
 			entry.idleFloor = floor[0]
 		}
@@ -527,6 +534,7 @@ func (s *TcpMuxTransport) handleLoop(g *tcpMuxGen) {
 
 			loop := s.session(g, session.owner)
 			loop.pressure = session.pressure
+			loop.admission = session.admission
 			loop.repairPendingOnLoss = s.config.Secure != nil
 			loop.muxProgress = session.muxProgress
 			loop.admissionReleased = session.admissionReleased

@@ -1,5 +1,9 @@
 # dr-hoseyn fork
 
+**v1.29.1** improves WSSMux recovery after simultaneous carrier loss and
+adjusts stream admission and Linux buffering when bandwidth drops.
+[Release notes](CHANGELOG.md#v1291--2026-12-13).
+
 **v1.29.0** adds experimental [MPTCP with verified TLS 1.3 and smux v2](docs/mptcp.md)
 on Linux. Existing transport defaults are unchanged.
 [Release notes](CHANGELOG.md#v1290--2026-12-13).

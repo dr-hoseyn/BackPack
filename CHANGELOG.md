@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.29.1 — 2026-12-13
+
+- Improve WSSMux recovery when multiple carriers fail close together.
+  Keep pending replacements scheduled and cancel unfinished WebSocket
+  upgrades when the tunnel stops.
+- Spread new connections across equally busy carriers and account for
+  downloads that slow down or stall. Existing streams stay on their carrier.
+- Adjust Linux send queues and loopback backpressure during bandwidth
+  drops. Reduce smux writer wakeups and prevent duplicate FIN frames when
+  a stream closes concurrently.
+- Keep existing settings and smux v1/v2 wire compatibility. Applications
+  still need to reconnect if their carrier fails during a transfer.
+
+[Changes and test results](https://github.com/dr-hoseyn/BackPack/pull/314)
+
+<div dir="rtl">
+
+- در WSSMux اگر چند مسیر تقریباً هم‌زمان قطع شوند، درخواست‌های جایگزینی
+  مسیرها در صف می‌مانند. با توقف تونل، اتصال‌های WebSocket در حال برقراری هم لغو می‌شوند.
+- اتصال‌های جدید بین مسیرهای هم‌بار بهتر توزیع می‌شوند. هنگام افت پهنای باند،
+  لینوکس صف ارسال و جریان داده از سرویس محلی را تنظیم می‌کند.
+- تنظیمات فعلی و سازگاری با smux نسخه‌های ۱ و ۲ حفظ شده‌اند. اگر مسیر
+  یک انتقال در حال انجام قطع شود، برنامه همچنان باید دوباره متصل شود.
+
+</div>
+
 ## v1.29.0 — 2026-12-13
 
 - Add experimental `transport = "mptcpmux"` for Linux reverse tunnels.

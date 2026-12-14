@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,14 +29,25 @@ type asymmetricAdmission struct {
 
 func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 	t.Helper()
+	return readAdmissionsAfter(t, path, 0)
+}
+
+func readAdmissionsAfter(t *testing.T, path string, offset int64) []asymmetricAdmission {
+	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
 	var records []asymmetricAdmission
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
+		if !bytes.HasPrefix(scanner.Bytes(), []byte("WSSMUX_ADMISSION ")) {
+			continue
+		}
 		var a asymmetricAdmission
 		var stream, notSentStart, notSentEnd, retransStart, retransEnd, rttStart int
 		var tcpAvailable bool
@@ -54,29 +66,58 @@ func readAsymmetricAdmissions(t *testing.T, path string) []asymmetricAdmission {
 	return records
 }
 
+const wanProbeTimeout = 2 * time.Second
+
 var errWANProbeMismatch = errors.New("probe echo mismatch")
 
 type wanProbe struct {
-	port      int
-	at, ended time.Time
-	first     time.Duration
-	phase     string
-	err       error
+	port                     int
+	at, ended                time.Time
+	first, dial              time.Duration
+	readBytes, expectedBytes int
+	phase                    string
+	err                      error
 }
 
-func runWANProbe(entry string, request []byte) (p wanProbe) {
+func runWANProbe(entry string, request []byte) wanProbe {
+	return runWANProbeContext(context.Background(), entry, request)
+}
+
+func runWANProbeContext(ctx context.Context, entry string, request []byte) wanProbe {
+	return runWANProbeWithHandoff(ctx, entry, request, nil, nil)
+}
+
+func runWANProbeWithHandoff(ctx context.Context, entry string, request []byte, dialer *net.Dialer, retain func(net.Conn, time.Time) bool) (p wanProbe) {
 	p.at = time.Now()
 	defer func() { p.ended = time.Now() }()
 	p.phase = "dial"
-	conn, err := net.DialTimeout("tcp", entry, 2*time.Second)
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: wanProbeTimeout}
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", entry)
+	p.dial = time.Since(p.at)
 	if err != nil {
 		p.err = err
 		return
 	}
-	defer conn.Close()
+	var retained bool
+	defer func() {
+		if !retained {
+			conn.Close()
+		}
+	}()
+	if ctx.Done() != nil {
+		closed := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { conn.Close(); close(closed) })
+		defer func() {
+			if !stop() {
+				<-closed
+			}
+		}()
+	}
 	p.port = conn.LocalAddr().(*net.TCPAddr).Port
 	p.phase = "write"
-	if p.err = conn.SetDeadline(p.at.Add(2 * time.Second)); p.err != nil {
+	if p.err = conn.SetDeadline(p.at.Add(wanProbeTimeout)); p.err != nil {
 		return
 	}
 	if n, err := conn.Write(request); err != nil || n != len(request) {
@@ -87,16 +128,44 @@ func runWANProbe(entry string, request []byte) (p wanProbe) {
 		return
 	}
 	p.phase = "read"
-	reply := make([]byte, len(request))
-	_, p.err = io.ReadFull(conn, reply[:1])
-	p.first = time.Since(p.at)
-	if p.err == nil {
-		_, p.err = io.ReadFull(conn, reply[1:])
-	}
-	if p.err == nil && !bytes.Equal(reply, request) {
-		p.err = errWANProbeMismatch
+	p.readEcho(conn, request)
+	if p.err == nil && retain != nil {
+		retained = retain(conn, p.at)
 	}
 	return
+}
+
+func (p *wanProbe) readEcho(conn io.Reader, request []byte) {
+	reply := make([]byte, len(request))
+	// Timestamp the first successful read without forcing a second
+	// syscall when the entire reply is already in the socket.
+	// A partial read can carry its own error. ReadAtLeast with a one-byte
+	// minimum would discard that error even for an incomplete echo.
+	n, err := conn.Read(reply)
+	p.first = time.Since(p.at)
+	elapsed := p.first
+	if n == len(reply) {
+		err = nil // like ReadFull, a complete record satisfies this probe
+	} else if err == nil {
+		var rest int
+		rest, err = io.ReadFull(conn, reply[n:])
+		n += rest
+		elapsed = time.Since(p.at)
+	}
+	p.readBytes, p.expectedBytes = n, len(reply)
+	if n > 0 && err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	switch {
+	case err != nil:
+		p.err = err
+	case !bytes.Equal(reply, request):
+		p.err = errWANProbeMismatch
+	case elapsed > wanProbeTimeout:
+		// A reader can be scheduled after its socket deadline with
+		// bytes already buffered. Never score a late echo as success.
+		p.err = os.ErrDeadlineExceeded
+	}
 }
 
 type wanStage struct {
@@ -371,4 +440,72 @@ func warmWANPool(t *testing.T, tun *tunnel, trace *os.File, poolSize int) map[in
 		t.Fatalf("observed %d distinct data carriers, want %d", len(bulk), poolSize)
 	}
 	return bulk
+}
+
+// A complete echo should take a single read even when the probe records
+// time to first byte. Leave the next handoff record untouched.
+func TestWSSMuxStressProbeReads(t *testing.T) {
+	for _, tc := range []struct {
+		name, data   string
+		chunk, calls int
+		age          time.Duration
+		want         error
+	}{
+		{"whole", "pingnext", 8, 1, 0, nil},
+		{"fragmented", "pingnext", 2, 2, 0, nil},
+		{"truncated", "pin", 1, 4, 0, io.ErrUnexpectedEOF},
+		{"partial EOF", "p", 4, 2, 0, io.ErrUnexpectedEOF},
+		{"empty", "", 4, 1, 0, io.EOF},
+		{"mismatch", "pong", 4, 1, 0, errWANProbeMismatch},
+		{"late", "ping", 4, 1, 3 * time.Second, os.ErrDeadlineExceeded},
+		{"late mismatch", "pong", 4, 1, 3 * time.Second, errWANProbeMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &wanEchoReader{data: tc.data, chunk: tc.chunk}
+			probe := wanProbe{at: time.Now().Add(-tc.age)}
+			probe.readEcho(reader, []byte("ping"))
+			if probe.expectedBytes != 4 || probe.readBytes != min(len(tc.data), 4) || !errors.Is(probe.err, tc.want) || reader.calls != tc.calls || probe.first < tc.age {
+				t.Fatalf("read %d times, first=%v, error=%v, want %d reads and %v", reader.calls, probe.first, probe.err, tc.calls, tc.want)
+			}
+			if tc.want == nil && reader.data != "next" {
+				t.Fatalf("trailing bytes %q", reader.data)
+			}
+		})
+	}
+}
+
+type wanEchoReader struct {
+	data         string
+	chunk, calls int
+}
+
+func (r *wanEchoReader) Read(b []byte) (int, error) {
+	r.calls++
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b[:min(len(b), r.chunk)], r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+// A failing reader may return bytes and an error together. Never read past
+// the failure in search of a successful echo.
+type wanFailedRead struct{ calls int }
+
+func (r *wanFailedRead) Read(b []byte) (int, error) {
+	r.calls++
+	if r.calls == 1 {
+		return copy(b, "pi"), os.ErrDeadlineExceeded
+	}
+	return copy(b, "ng"), nil
+}
+
+func TestWSSMuxStressProbePartialTimeout(t *testing.T) {
+	r := new(wanFailedRead)
+	p := wanProbe{at: time.Now()}
+	p.readEcho(r, []byte("ping"))
+	if !os.IsTimeout(p.err) || r.calls != 1 || p.readBytes != 2 || p.expectedBytes != 4 {
+		t.Fatalf("calls=%d, bytes=%d/%d, err=%v", r.calls, p.readBytes, p.expectedBytes, p.err)
+	}
 }

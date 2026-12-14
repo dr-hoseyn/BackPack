@@ -1055,3 +1055,95 @@ func TestV2FullyConsumedWindowIsAcknowledgedAtRollover(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidCreditPreservesWrittenPrefix(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	a, b := net.Pipe()
+	defer b.Close()
+	client, e := Client(a, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer client.Close()
+	server, e := Server(b, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer server.Close()
+	out, e := client.OpenStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	in, e := server.AcceptStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Only the first three bytes fit. Inject invalid credit after receiving them.
+	atomic.StoreUint32(&out.peerWindow, 3)
+	out.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if n, err := out.Write([]byte("abcdef")); n != 3 || err != ErrConsumed {
+			t.Errorf("prefix=%d err=%v", n, err)
+		}
+	}()
+	// Wait for delivery without reading or issuing any real window update.
+	select {
+	case <-in.chReaderWakeup:
+	case <-timer.C:
+		t.Fatal("no prefix")
+	}
+	out.update(4, 3)
+	<-done
+}
+
+// The writer publishes its per-frame result before signaling a broken
+// carrier. If both events are ready, select may pick either notification.
+// Neither the whole admitted buffer nor zero is the partial byte count.
+func TestCompletedFrameWinsShutdown(t *testing.T) {
+	cause := errors.New("partial carrier write")
+	ready := make(chan struct{})
+	close(ready)
+	for _, event := range []string{"write-error", "session", "abort", "peer", "timeout"} {
+		t.Run(event, func(t *testing.T) {
+			s := &Session{}
+			var stop writeCancellation
+			var deadline <-chan struct{}
+			switch event {
+			case "write-error":
+				s.chSocketWriteError = ready
+				s.socketWriteError = cause
+			case "session":
+				s.die = ready
+			case "abort":
+				stop.local = ready
+			case "peer":
+				stop.peer = ready
+			case "timeout":
+				deadline = ready
+			}
+			for range 64 {
+				ch := make(chan writeResult, 1)
+				ch <- writeResult{n: 3, err: cause}
+				if n, e := waitWriteFrame(s, ch, deadline, 7, stop); n != 3 || e != cause {
+					t.Fatalf("got (%d,%v), want (3,%v)", n, e, cause)
+				}
+			}
+		})
+	}
+}
+
+func TestPendingFrameDeadlineKeepsSenderOwnership(t *testing.T) {
+	ch := make(chan writeResult, 1)
+	deadline := make(chan struct{})
+	close(deadline)
+	if n, e := waitWriteFrame(&Session{}, ch, deadline, 7, writeCancellation{}); n != 7 || e != ErrTimeout {
+		t.Fatal(n, e)
+	}
+	// The sender can still publish without blocking or racing a new user.
+	ch <- writeResult{n: 7}
+}

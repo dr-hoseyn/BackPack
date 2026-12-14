@@ -28,6 +28,9 @@ func TestMPTCPMuxConcurrentForwardingAndShutdown(t *testing.T) {
 	srv := baseServerConfig("mptcpmux", port, entry, backend.addr, "test-private-token-123456789")
 	cli := baseClientConfig("mptcpmux", fmt.Sprintf("127.0.0.1:%d", port), srv.Token, nil)
 	srv.TLSCertFile, srv.TLSKeyFile = testCert(t)
+	srv.MPTCPScheduler = "adaptive"
+	srv.MPTCPInteractivePort = entry
+	cli.MPTCPCongestion = "reno"
 	cli.WSSCAFile = srv.TLSCertFile
 	ctx, cancel := context.WithCancel(t.Context())
 	startServer := func() func() {
@@ -63,6 +66,19 @@ func TestMPTCPMuxConcurrentForwardingAndShutdown(t *testing.T) {
 	wg.Wait()
 	if s := mptcpmux.Snapshot(); s.Active < 4 {
 		t.Fatalf("missing verified control and pool sockets: %+v", s)
+	}
+	var decisions uint64
+	var applied bool
+	for _, socket := range mptcpmux.Snapshot().Sockets {
+		if socket.Scheduler == "adaptive" {
+			decisions += socket.Decisions
+		}
+		if socket.Congestion == "reno" {
+			applied = true
+		}
+	}
+	if decisions < 32 || !applied {
+		t.Fatalf("missing admission decisions (%d) or congestion policy (%v)", decisions, applied)
 	}
 	stop()
 	waitPortFree(t, port, 10*time.Second)

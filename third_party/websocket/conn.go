@@ -633,9 +633,13 @@ func (w *messageWriter) flushFrame(final bool, extra []byte) error {
 	}
 
 	if !c.isServer {
-		key := newMaskKey()
-		copy(c.writeBuf[maxFrameHeaderSize-4:], key[:])
-		maskBytes(key, 0, c.writeBuf[maxFrameHeaderSize:w.pos])
+		// The message writer already owns space for the mask in the
+		// frame header. Fill it directly so that passing it through the
+		// random reader does not allocate a separate key per frame.
+		key := (*[4]byte)(c.writeBuf[maxFrameHeaderSize-4 : maxFrameHeaderSize])
+		*key = [4]byte{}
+		_, _ = io.ReadFull(maskRand, key[:])
+		maskBytes(*key, 0, c.writeBuf[maxFrameHeaderSize:w.pos])
 		if len(extra) > 0 {
 			return w.endMessage(c.writeFatal(errors.New("websocket: internal error, extra used in client mode")))
 		}

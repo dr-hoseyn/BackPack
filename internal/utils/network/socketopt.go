@@ -15,7 +15,14 @@ func controlSocket(s syscall.RawConn, configure func(uintptr) error) error {
 }
 
 func configureTCPSocket(s syscall.RawConn, rcvBuf, sndBuf, mss int) error {
+	return configureTCPDialSocket(s, rcvBuf, sndBuf, mss, false, "")
+}
+
+func configureTCPDialSocket(s syscall.RawConn, rcvBuf, sndBuf, mss int, fullLoopbackRange bool, address string) error {
 	return controlSocket(s, func(fd uintptr) error {
+		if fullLoopbackRange {
+			configureWSMuxLoopback(fd, address)
+		}
 		if PinTCPBuffers() && rcvBuf > 0 {
 			if err := setSocketInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, rcvBuf); err != nil {
 				return fmt.Errorf("failed to set SO_RCVBUF: %w", err)

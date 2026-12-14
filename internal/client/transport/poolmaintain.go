@@ -105,10 +105,14 @@ func (p poolSizer) launch(target int) bool {
 }
 
 func (p poolSizer) repair(target int) bool {
+	return p.repairBatch(target, target)
+}
+
+func (p poolSizer) repairBatch(target, limit int) bool {
 	if p.pending == nil || (p.canDial != nil && !p.canDial()) {
 		return false
 	}
-	missing := target - poolOccupancy(p.pending, p.open)
+	missing := min(limit, target-poolOccupancy(p.pending, p.open))
 	if p.maxPending > 0 {
 		missing = min(missing, p.maxPending-int(atomic.LoadInt32(p.pending)))
 	}
@@ -165,21 +169,24 @@ func (p poolSizer) maintain() {
 	load.mbps() // establish a baseline before the first sizing decision
 	lastSample := time.Now()
 	repairedEarly := false
+	earlyFloor := -1 // lowest live WSSMux count in the current early repair
 	repairPending := false
 	warming := p.sessionReady != nil
 	lastRefillLive := -1 // live count when a WSSMux floor repair last scheduled dials
 
 	var routeTimer *time.Timer
 	var routeReady <-chan time.Time
+	var deferredLosses int // unused staggered-loss budget while a route is cooling
 	stopRouteRetry := func() {
+		deferredLosses = 0
 		if routeTimer != nil {
 			routeTimer.Stop()
 			routeReady = nil
 		}
 	}
 	defer stopRouteRetry()
-	repairOrWaitForRoute := func(target int) bool {
-		if p.repair(target) {
+	repairOrWaitForRoute := func(target, limit int) bool {
+		if p.repairBatch(target, limit) {
 			stopRouteRetry()
 			return true
 		}
@@ -192,7 +199,7 @@ func (p poolSizer) maintain() {
 		if !retryAt.After(now) {
 			stopRouteRetry()
 			// A route can reopen between the gate check and the retry lookup.
-			return retryAt.Equal(now) && p.repair(target)
+			return retryAt.Equal(now) && p.repairBatch(target, limit)
 		}
 		if routeTimer == nil {
 			routeTimer = time.NewTimer(retryAt.Sub(now))
@@ -204,7 +211,7 @@ func (p poolSizer) maintain() {
 	}
 	repairPool := func(target int) bool {
 		open := int(atomic.LoadInt32(p.open))
-		launched := repairOrWaitForRoute(target)
+		launched := repairOrWaitForRoute(target, target)
 		if p.adaptiveWS && launched && open < p.size {
 			lastRefillLive = open
 		}
@@ -222,17 +229,42 @@ func (p poolSizer) maintain() {
 			warming = warming && open < p.size
 			if warming {
 				p.repair(p.size)
-			} else if lastRefillLive >= 0 && open > lastRefillLive && open < p.size {
+			} else if open >= p.size {
+				lastRefillLive = -1
+			} else if lastRefillLive >= 0 && open > lastRefillLive {
 				// Successful repairs free pending slots to refill the warm
 				// floor. Failed dials and repeated ready notices do not.
 				lastRefillLive = open
-				p.repair(p.size)
+				if p.repair(p.size) && deferredLosses > 0 {
+					stopRouteRetry()
+				}
 			}
 
 		case <-p.sessionLost:
 			warming = false
-			// A loss stops the refill until the next permitted repair.
-			lastRefillLive = -1
+			// Several closes can decrement open before the first notice is
+			// processed. A late notice for an already counted loss must not
+			// disarm the next refill. A drop after a promotion still does.
+			live := int(atomic.LoadInt32(p.open))
+			if live < lastRefillLive {
+				lastRefillLive = -1
+			}
+			// Cover only a new net loss below the warm floor. Promotions
+			// and duplicate notices cannot renew this budget.
+			if repairedEarly && earlyFloor > 0 {
+				if live < earlyFloor {
+					if atomic.LoadInt32(p.pending) > 0 {
+						// Successful promotions can free slots if the batch
+						// is capped by maxPending. A failure cannot.
+						lastRefillLive = live
+						// A closed gate must not consume this loss. Share the
+						// route timer without renewing an earlier failed dial.
+						deferredLosses += earlyFloor - live
+						repairOrWaitForRoute(p.size, deferredLosses)
+					}
+					earlyFloor = live
+				}
+			}
 			repairPending = !repairedEarly
 
 		case <-p.dialSlotReleased:
@@ -246,11 +278,15 @@ func (p poolSizer) maintain() {
 
 		case <-routeReady:
 			routeReady = nil
+			if deferredLosses > 0 {
+				repairOrWaitForRoute(p.size, deferredLosses)
+			}
 			repairPending = !repairedEarly
 
 		case <-ticker.C:
 			stopRouteRetry()
 			repairedEarly = false
+			earlyFloor = -1
 			// Count the time between actual samples. The ticker can deliver
 			// an older timestamp after a scheduler or pool-loop delay.
 			now := time.Now()
@@ -375,6 +411,9 @@ func (p poolSizer) maintain() {
 			target := p.size
 			if p.adaptiveWS {
 				target = newPoolSize
+			}
+			if p.adaptiveWS {
+				earlyFloor = min(p.size, int(atomic.LoadInt32(p.open)))
 			}
 			repairedEarly = repairPool(target)
 			repairPending = !repairedEarly

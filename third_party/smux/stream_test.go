@@ -17,7 +17,7 @@ func TestBufferRingAllocatesOnFirstPush(t *testing.T) {
 		t.Fatal("idle stream has receive storage")
 	}
 	data := []byte{1, 2}
-	ring.push(data, &data)
+	ring.push(&data)
 
 	var first [1]byte
 	if n, recycled := ring.consumeFront(first[:]); n != 1 || first[0] != 1 || recycled != nil {
@@ -26,7 +26,7 @@ func TestBufferRingAllocatesOnFirstPush(t *testing.T) {
 	if remaining, owner, ok := ring.pop(); !ok || !bytes.Equal(remaining, []byte{2}) || owner != &data {
 		t.Fatalf("remaining piece: data=%v allocator handle=%p ok=%t", remaining, owner, ok)
 	}
-	if ring.bufs[0].buf != nil || ring.bufs[0].data != nil {
+	if ring.bufs[0] != nil {
 		t.Fatal("drained ring retained the allocator buffer")
 	}
 }
@@ -36,15 +36,15 @@ func TestBufferRingPushPopOrder(t *testing.T) {
 	b1 := []byte{1}
 	b2 := []byte{2}
 	b3 := []byte{3}
-	r.push(b1, &b1)
-	r.push(b2, &b2)
+	r.push(&b1)
+	r.push(&b2)
 
 	buf, head, ok := r.pop()
 	if !ok || buf[0] != 1 || head == nil || (*head)[0] != 1 {
 		t.Fatalf("unexpected pop result: ok=%v buf=%v head=%v", ok, buf, head)
 	}
 
-	r.push(b3, &b3)
+	r.push(&b3)
 
 	buf, head, ok = r.pop()
 	if !ok || buf[0] != 2 || head == nil || (*head)[0] != 2 {
@@ -64,9 +64,9 @@ func TestBufferRingGrow(t *testing.T) {
 	b1 := []byte{1}
 	b2 := []byte{2}
 	b3 := []byte{3}
-	r.push(b1, &b1)
-	r.push(b2, &b2)
-	r.push(b3, &b3) // trigger grow
+	r.push(&b1)
+	r.push(&b2)
+	r.push(&b3) // trigger grow
 
 	if len(r.bufs) < 3 {
 		t.Fatalf("expected ring to grow, capacity=%d", len(r.bufs))
@@ -89,6 +89,26 @@ func TestBufferRingGrow(t *testing.T) {
 	}
 }
 
+func TestBufferRingPreservesPartialHeadAcrossWrappedGrowth(t *testing.T) {
+	r := newBufferRing(2)
+	first, partial, last, overflow := []byte{1}, []byte{2, 3}, []byte{4}, []byte{5}
+	r.push(&first)
+	r.push(&partial)
+	r.pop()
+	var one [1]byte
+	if n, owner := r.consumeFront(one[:]); n != 1 || one[0] != 2 || owner != nil {
+		t.Fatalf("read %d bytes %v and returned owner %p", n, one, owner)
+	}
+	r.push(&last)
+	r.push(&overflow)
+	for i, owner := range []*[]byte{&partial, &last, &overflow} {
+		got, gotOwner, ok := r.pop()
+		if !ok || gotOwner != owner || !bytes.Equal(got, []byte{byte(i + 3)}) {
+			t.Fatalf("pop %d: data %v, owner %p, ok %t", i, got, gotOwner, ok)
+		}
+	}
+}
+
 func TestBufferRingEmptyPop(t *testing.T) {
 	r := newBufferRing(2)
 	if buf, head, ok := r.pop(); ok || buf != nil || head != nil {
@@ -102,7 +122,7 @@ func TestBufferRingShrinksWhenDrained(t *testing.T) {
 			r := newBufferRing(defaultBufferRingCapacity)
 			for i := range defaultBufferRingCapacity * 2 {
 				buf := []byte{byte(i)}
-				r.push(buf, nil)
+				r.push(&buf)
 			}
 			if len(r.bufs) <= defaultBufferRingCapacity {
 				t.Fatal("expected ring to grow")

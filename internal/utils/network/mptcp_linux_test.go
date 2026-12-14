@@ -121,7 +121,9 @@ func TestMPTCPLiveNamespacePeer(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(state, "negotiated"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	after := 0
+	after, restored := 0, 0
+	var last = time.Now()
+	var maxGap time.Duration
 	for n := 0; n < 600; n++ {
 		payload := bytes.Repeat([]byte(fmt.Sprintf("verified frame %06d;", n)), 128)
 		c.SetDeadline(time.Now().Add(12 * time.Second))
@@ -138,7 +140,22 @@ func TestMPTCPLiveNamespacePeer(t *testing.T) {
 		if _, err = os.Stat(filepath.Join(state, "primary-down")); err == nil {
 			after++
 		}
+		now := time.Now()
+		if now.Sub(last) > maxGap {
+			maxGap = now.Sub(last)
+		}
+		last = now
+		if os.Getenv("BP_RESTORE") == "1" {
+			if _, err := os.Stat(filepath.Join(state, "restored")); err == nil {
+				restored++
+			}
+			if restored < 10 {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+		}
 		if after >= 40 {
+			t.Logf("max verified echo gap including pacing=%s post-link-up echoes=%d", maxGap, restored)
 			t.Log("same MPTCP connection verified for two seconds after primary-path removal")
 			return
 		}

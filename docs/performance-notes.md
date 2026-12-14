@@ -643,6 +643,27 @@ sample and revision. Its stricter 98% throughput diagnostic is separate from
 the unchanged required resource/quality gates. The final rollback compares
 memory with the buffered baseline; it does not claim the abandoned heap saving.
 
+## Optional WSSMux v2 batching on TCP
+
+Set `BP_WSSMUX_BATCH=1` on either sending endpoint to combine frames that
+are already queued on a framed WSSMux v2 data session. The option is off
+by default. Unset the variable and restart the process to restore the
+original sender. The receiver needs no new negotiation. Plain WS, raw
+legacy sessions and smux v1 keep the original sender.
+
+The sender takes at most 16 ready frames in round-robin order within a
+16 KiB budget. A larger first frame goes alone. No timer waits for a
+second frame. The sender retains each payload until the synchronous
+WebSocket write returns. A short write terminates the carrier.
+
+In an [isolated TCP comparison](https://github.com/dr-hoseyn/BackPack/tree/cb4e3b4f246a068f7cee3972302471b392d51599), both endpoints used BBR and
+verified TLS 1.3. Across three runs, median p99 for 64 active streams
+exchanging 256-byte messages fell from 6.61 to 5.55 ms. For 32 streams
+exchanging 4 KiB, p99 rose from 23.83 to 25.77 ms. At 93 ms RTT with
+5% loss per direction, the mixed transfer rate fell from 6.47 to
+6.08 Mbit/s. Test against the expected workload before enabling it.
+These measurements used one virtual link and eight virtual CPUs.
+
 ## What is measured on every build
 
 The numbers above are one-offs. These are gates, and they fail the build:
@@ -703,7 +724,7 @@ See `internal/tunnel/l3/bench_gate_test.go`.
 
 ---
 
-*Last verified against Backpack v1.29.0 (2026-12-13)*
+*Last verified against Backpack v1.29.1 (2026-12-13)*
 
 ## Measuring first-reply latency on WSSMux
 

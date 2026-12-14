@@ -307,6 +307,14 @@ type ServerConfig struct {
 	// MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets.
 	// Unsupported kernels and peers fall back to TCP; host routing is unchanged.
 	MPTCP bool `toml:"mptcp"`
+	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
+	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits.
+	MPTCPReceiveBudget int64 `toml:"mptcp_receive_budget"`
+	// MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux.
+	MPTCPScheduler string `toml:"mptcp_scheduler"`
+	// MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification.
+	MPTCPInteractivePort int `toml:"mptcp_interactive_port"`
 	// Naive optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty.
 	Naive NaiveServerConfig `toml:"naive"`
 	// Xray optionally wraps the loopback reverse TCP listener in XHTTP/TLS or RAW/REALITY using a tunnel-owned official helper.
@@ -504,6 +512,10 @@ type ClientConfig struct {
 	Short ShortClientConfig `toml:"short"`
 	// MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets.
 	MPTCP bool `toml:"mptcp"`
+	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
+	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits.
+	MPTCPReceiveBudget int64 `toml:"mptcp_receive_budget"`
 	// Naive optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty.
 	Naive NaiveClientConfig `toml:"naive"`
 	// Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP/TLS or RAW/REALITY helper.

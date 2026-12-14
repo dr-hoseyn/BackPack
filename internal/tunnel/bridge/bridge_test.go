@@ -1,4 +1,4 @@
-package bridge
+package bridge_test
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/backpack/backpack/internal/tunnel/bridge"
 )
 
 func tcpPair(t *testing.T) (a, b net.Conn) {
@@ -32,7 +34,7 @@ func TestJoinCarriesBothWaysAndPassesTheEnd(t *testing.T) {
 	user, userEnd := tcpPair(t)
 	backendEnd, backend := tcpPair(t)
 	done := make(chan struct{})
-	go func() { Join(context.Background(), userEnd, backendEnd); close(done) }()
+	go func() { bridge.Join(context.Background(), userEnd, backendEnd); close(done) }()
 
 	if _, err := user.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
@@ -77,7 +79,7 @@ func TestJoinEndsWithItsContext(t *testing.T) {
 	b, _ := tcpPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { Join(ctx, a, b); close(done) }()
+	go func() { bridge.Join(ctx, a, b); close(done) }()
 	cancel()
 	select {
 	case <-done:

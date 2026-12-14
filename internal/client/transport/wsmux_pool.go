@@ -25,40 +25,65 @@ func (c *WsMuxTransport) wssMuxPendingCapacityRequests(ctx context.Context) func
 	waitForSlot := func(deadline time.Time) func() {
 		return c.waitForTunnelDial(ctx, deadline, endpoints)
 	}
+	claim := func(expires time.Time) (func(), bool) {
+		if c.dataRoutes.anyAvailable(endpoints, time.Now()) {
+			if finish := c.reserveTunnelDial(); finish != nil {
+				return finish, true
+			}
+		}
+		return nil, pending.claim(expires)
+	}
 	return func(receivedAt time.Time) {
 		expires := receivedAt.Add(controlwire.ForwardPairingTimeout)
 		if ctx.Err() != nil || !time.Now().Before(expires) {
 			return
 		}
 		atomic.AddInt32(&c.loadConnections, 1)
-		c.state.Go(func() {
+		// During a route cooldown or a full pool, combine demand before
+		// starting a worker. Dials that can reserve a slot still run in parallel.
+		finish, claimed := claim(expires)
+		if !claimed {
+			return
+		}
+		if c.state.tryGo(func() {
+			deadline, reserved := expires, finish
 			retriedTemporaryFailure := false
-			for ctx.Err() == nil && time.Now().Before(expires) {
-				var finish func()
-				if c.dataRoutes.anyAvailable(endpoints, time.Now()) {
-					finish = c.reserveTunnelDial()
+			for {
+				if reserved == nil {
+					reserved, deadline = pending.wait(deadline, waitForSlot)
+					if reserved == nil {
+						return
+					}
 				}
-				if finish == nil {
-					finish, expires = pending.wait(expires, waitForSlot)
-				}
-				if finish == nil {
+				if ctx.Err() != nil || !time.Now().Before(deadline) {
+					c.finishTunnelDial(reserved)
 					return
 				}
-				if ctx.Err() != nil || !time.Now().Before(expires) {
-					c.finishTunnelDial(finish)
+				err := c.dialReservedTunnel(deadline, reserved)
+				if !errors.Is(err, errWSMuxUpgradeDeferred) && !errors.Is(err, network.ErrWSMuxCapacity) {
+					if retriedTemporaryFailure || !retryableWSMuxUpgrade(err) {
+						return
+					}
+					retriedTemporaryFailure = true
+				}
+				if ctx.Err() != nil || !time.Now().Before(deadline) {
 					return
 				}
-				err := c.dialReservedTunnel(expires, finish)
-				if errors.Is(err, errWSMuxUpgradeDeferred) || errors.Is(err, network.ErrWSMuxCapacity) {
-					continue
-				}
-				if retriedTemporaryFailure || !retryableWSMuxUpgrade(err) {
+				var again bool
+				reserved, again = claim(deadline)
+				if !again {
 					return
 				}
-				// The next iteration observes route cooldown and the original deadline.
-				retriedTemporaryFailure = true
 			}
-		})
+		}) {
+			return
+		}
+		if finish != nil {
+			c.finishTunnelDial(finish)
+		} else {
+			// The generation ended before the claimed waiter could start.
+			pending.release()
+		}
 	}
 }
 
@@ -79,20 +104,29 @@ type wssMuxCapacityWaiter struct {
 	deadline time.Time
 }
 
-// wait coalesces demands that could not reserve immediately. A newer request
-// keeps its own deadline if the only waiter is still blocked at the old one.
-func (w *wssMuxCapacityWaiter) wait(deadline time.Time, reserve func(time.Time) func()) (func(), time.Time) {
+// claim retains the newest deadline while one worker waits for a slot.
+func (w *wssMuxCapacityWaiter) claim(deadline time.Time) bool {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if !w.deadline.IsZero() {
 		if deadline.After(w.deadline) {
 			w.deadline = deadline
 		}
-		w.mu.Unlock()
-		return nil, time.Time{}
+		return false
 	}
 	w.deadline = deadline
-	w.mu.Unlock()
+	return true
+}
 
+func (w *wssMuxCapacityWaiter) release() {
+	w.mu.Lock()
+	w.deadline = time.Time{}
+	w.mu.Unlock()
+}
+
+// wait is called only by the owner of the slot wait. A newer request keeps
+// its own deadline if the owner is still blocked at the old one.
+func (w *wssMuxCapacityWaiter) wait(deadline time.Time, reserve func(time.Time) func()) (func(), time.Time) {
 	for {
 		finish := reserve(deadline)
 		w.mu.Lock()

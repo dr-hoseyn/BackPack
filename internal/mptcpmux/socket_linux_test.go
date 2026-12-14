@@ -2,6 +2,8 @@ package mptcpmux
 
 import (
 	"encoding/binary"
+	"net"
+	"os"
 	"testing"
 )
 
@@ -23,5 +25,75 @@ func TestOnlyEstablishedAndCompleteSubflowsCount(t *testing.T) {
 	}
 	if _, err = parsePaths(b[:len(b)-1]); err == nil {
 		t.Fatal("truncated path accepted")
+	}
+}
+
+func TestMPTCPMuxFullInfoOnLoopback(t *testing.T) {
+	if os.Getenv("BP_REQUIRE_MPTCP") != "1" {
+		t.Skip("requires MPTCP and Linux >=6.5")
+	}
+	var lc net.ListenConfig
+	lc.SetMultipathTCP(true)
+	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err = CheckListener(l); err != nil {
+		t.Fatal(err)
+	}
+	var d net.Dialer
+	d.SetMultipathTCP(true)
+	a, err := d.DialContext(t.Context(), "tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, c := range []net.Conn{a, b} {
+		tcp := c.(*net.TCPConn)
+		paths, err := Inspect(tcp)
+		if err != nil || len(paths) != 1 || !paths[0].Identified || paths[0].CWND == 0 {
+			t.Fatal(paths, err)
+		}
+		cc, err := configureCC(tcp, "reno")
+		if err != nil || cc != "reno" {
+			t.Fatal(cc, err)
+		}
+		t.Logf("cc=%s subflows=%+v", cc, paths)
+	}
+}
+
+func TestMPTCPMuxRejectsCorruptFullInfo(t *testing.T) {
+	var h [56]byte
+	var ids [maxPaths]uint32
+	var records [maxPaths][fullRecord]byte
+	o := binary.NativeEndian
+	for i, v := range []uint32{fullRecord, fullRecord, 264, 4, 2, maxPaths} {
+		o.PutUint32(h[i*4:], v)
+	}
+	o.PutUint32(h[48:], 2)
+	records[0][0], records[1][0] = 1, 1
+	if _, err := parseFull(h[:], &ids, &records); err == nil {
+		t.Fatal("duplicate id")
+	}
+	ids[1] = 7
+	for _, i := range []int{0, 4, 8, 12, 16, 48} {
+		bad := h
+		o.PutUint32(bad[i:], 0)
+		if _, err := parseFull(bad[:], &ids, &records); err == nil {
+			t.Fatal(i)
+		}
+	}
+	if _, err := parseFull(h[:51], &ids, &records); err == nil {
+		t.Fatal("short header")
+	}
+	o.PutUint32(h[16:], maxPaths+1)
+	if _, err := parseFull(h[:], &ids, &records); err == nil {
+		t.Fatal("oversized array")
 	}
 }

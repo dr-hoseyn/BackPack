@@ -33,6 +33,18 @@ func checkMPTCP(c *config.Config) error {
 		}
 	}
 	s, cl := c.Server, c.Client
+	if s.Transport != config.MPTCPMUX && (s.MPTCPScheduler != "" || s.MPTCPInteractivePort != 0) {
+		return fmt.Errorf("MPTCP scheduling requires mptcpmux")
+	}
+	if err := mptcpmux.ValidateScheduler(s.MPTCPScheduler, s.MPTCPInteractivePort); err != nil {
+		return err
+	}
+	if (s.Transport != config.MPTCPMUX && s.MPTCPReceiveBudget != 0) || (cl.Transport != config.MPTCPMUX && cl.MPTCPReceiveBudget != 0) {
+		return fmt.Errorf("mptcp_receive_budget requires mptcpmux")
+	}
+	if s.Transport != config.MPTCPMUX && s.MPTCPCongestion != "" || cl.Transport != config.MPTCPMUX && cl.MPTCPCongestion != "" {
+		return fmt.Errorf("mptcp_congestion requires mptcpmux")
+	}
 	check := func(token string, version, frame, receive, stream int) error {
 		if strings.TrimSpace(token) == "" || strings.TrimSpace(token) == config.DefaultReverseToken {
 			return fmt.Errorf("mptcpmux requires a private token")
@@ -43,18 +55,32 @@ func checkMPTCP(c *config.Config) error {
 		return smux.VerifyConfig(network.SmuxConfig(2, network.MuxSettings{MaxFrameSize: frame, MaxReceiveBuffer: receive, MaxStreamBuffer: stream}))
 	}
 	if s.Transport == config.MPTCPMUX {
+		if _, err := mptcpmux.SessionLimit(s.WSSMuxMaxSessions, 0, s.MaxReceiveBuffer, s.MPTCPReceiveBudget); err != nil {
+			return err
+		}
 		if err := check(s.Token, s.MuxVersion, s.MaxFrameSize, s.MaxReceiveBuffer, s.MaxStreamBuffer); err != nil {
 			return err
 		}
-		if _, err := mptcpmux.Server(s.TLSCertFile, s.TLSKeyFile); err != nil {
+		transport, err := mptcpmux.Server(s.TLSCertFile, s.TLSKeyFile)
+		if err == nil {
+			_, err = mptcpmux.WithCongestion(transport, s.MPTCPCongestion)
+		}
+		if err != nil {
 			return fmt.Errorf("mptcpmux tls_cert and tls_key: %w", err)
 		}
 	}
 	if cl.Transport == config.MPTCPMUX {
+		if _, err := mptcpmux.SessionLimit(cl.WSMuxMaxSessions, cl.EffectiveConnectionPool(), cl.MaxReceiveBuffer, cl.MPTCPReceiveBudget); err != nil {
+			return err
+		}
 		if err := check(cl.Token, cl.MuxVersion, cl.MaxFrameSize, cl.MaxReceiveBuffer, cl.MaxStreamBuffer); err != nil {
 			return err
 		}
-		if _, err := mptcpmux.Client(cl.RemoteAddr, cl.ServerName, cl.WSSCAFile, 0); err != nil {
+		transport, err := mptcpmux.Client(cl.RemoteAddr, cl.ServerName, cl.WSSCAFile, 0)
+		if err == nil {
+			_, err = mptcpmux.WithCongestion(transport, cl.MPTCPCongestion)
+		}
+		if err != nil {
 			return fmt.Errorf("mptcpmux verification: %w", err)
 		}
 	}

@@ -1,6 +1,6 @@
 # Automatic setup
 
-*Last verified against Backpack v1.29.0 (2026-12-13)*
+*Last verified against Backpack v1.29.1 (2026-12-13)*
 
 <div dir="rtl">
 
