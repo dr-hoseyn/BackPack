@@ -1,4 +1,4 @@
-package bridge
+package bridge_test
 
 import (
 	"bytes"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/internal/metrics"
+	"github.com/backpack/backpack/internal/tunnel/bridge"
 	"github.com/backpack/backpack/internal/tunnel/limits"
 	"github.com/xtaci/smux"
 )
@@ -55,7 +56,7 @@ func TestJoinPreservesMuxHalfCloseThroughWrappers(t *testing.T) {
 				}
 				done := make(chan struct{})
 				go func() {
-					Join(ctx, limiter.Wrap(ctx, local), limiter.Wrap(ctx, metrics.CountedConn(stream)))
+					bridge.Join(ctx, limiter.Wrap(ctx, local), limiter.Wrap(ctx, metrics.CountedConn(stream)))
 					close(done)
 				}()
 				user.SetDeadline(time.Now().Add(3 * time.Second))
@@ -99,7 +100,7 @@ func TestJoinMuxHalfCloseEndsWithContext(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan struct{})
-			go func() { Join(ctx, local, metrics.CountedConn(stream)); close(done) }()
+			go func() { bridge.Join(ctx, local, metrics.CountedConn(stream)); close(done) }()
 			peer.SetReadDeadline(time.Now().Add(time.Second))
 			if err := user.(*net.TCPConn).CloseWrite(); err != nil {
 				t.Fatal(err)
