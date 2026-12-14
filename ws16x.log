@@ -1,0 +1,167 @@
+GUEST_READY 6.18.60-0-virt
+/sbin/apk
+/tools/sbin/tc
+Linux (none) 6.18.60-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-11-01 07:26:31 x86_64 Linux
+1
+add_addr_accepted 0 subflows 2 
+BUFFERED 1 0
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=240664 drained_heap_delta_bytes=90136 fill_seconds=3.603 allocations=645418 allocated_bytes=2646559856 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (3.78s)
+PASS
+BUFFERED 1 1
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=216896 drained_heap_delta_bytes=66368 fill_seconds=1.075 allocations=349822 allocated_bytes=554459448 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (1.16s)
+PASS
+BUFFERED 2 0
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=222296 drained_heap_delta_bytes=71768 fill_seconds=2.759 allocations=657828 allocated_bytes=2641561472 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (2.85s)
+PASS
+BUFFERED 2 1
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=244984 drained_heap_delta_bytes=94456 fill_seconds=0.990 allocations=352783 allocated_bytes=570882424 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (1.07s)
+PASS
+BUFFERED 3 0
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=226576 drained_heap_delta_bytes=74848 fill_seconds=2.388 allocations=665125 allocated_bytes=2658029880 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (2.47s)
+PASS
+BUFFERED 3 1
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:109: BUFFERED_SMALL carriers=4 streams=32 frames=131072 verified_bytes=131072 held_heap_delta_bytes=224912 drained_heap_delta_bytes=74384 fill_seconds=1.030 allocations=351584 allocated_bytes=561684912 goroutines=39
+--- PASS: TestWSSMuxBufferedSmallFramesProfile (1.11s)
+PASS
+=== RUN   Test8GBTransferV1
+    session_test.go:1277: Received: 268467392 bytes
+    session_test.go:1232: Sent: 269288963 bytes
+    session_test.go:1277: Received: 536921264 bytes
+    session_test.go:1232: Sent: 537853050 bytes
+    session_test.go:1277: Received: 805377333 bytes
+    session_test.go:1232: Sent: 806642420 bytes
+    session_test.go:1277: Received: 1073814282 bytes
+    session_test.go:1232: Sent: 1075297687 bytes
+    session_test.go:1277: Received: 1342252581 bytes
+    session_test.go:1232: Sent: 1343868029 bytes
+    session_test.go:1277: Received: 1610690852 bytes
+    session_test.go:1232: Sent: 1612578830 bytes
+    session_test.go:1277: Received: 1879130134 bytes
+    session_test.go:1232: Sent: 1881415973 bytes
+    session_test.go:1277: Received: 2147587235 bytes
+    session_test.go:1232: Sent: 2150173861 bytes
+    session_test.go:1277: Received: 2416042637 bytes
+    session_test.go:1232: Sent: 2419524970 bytes
+    session_test.go:1277: Received: 2684498844 bytes
+    session_test.go:1232: Sent: 2688439220 bytes
+    session_test.go:1277: Received: 2952946104 bytes
+    session_test.go:1232: Sent: 2957007369 bytes
+    session_test.go:1277: Received: 3221393336 bytes
+    session_test.go:1232: Sent: 3225534960 bytes
+    session_test.go:1277: Received: 3489834497 bytes
+    session_test.go:1232: Sent: 3494893948 bytes
+    session_test.go:1277: Received: 3758275106 bytes
+    session_test.go:1232: Sent: 3763668109 bytes
+    session_test.go:1277: Received: 4026716982 bytes
+    session_test.go:1232: Sent: 4032382847 bytes
+    session_test.go:1277: Received: 4295179297 bytes
+    session_test.go:1232: Sent: 4300939074 bytes
+    session_test.go:1277: Received: 4563622087 bytes
+    session_test.go:1232: Sent: 4570033620 bytes
+    session_test.go:1277: Received: 4832060638 bytes
+    session_test.go:1232: Sent: 4838796538 bytes
+    session_test.go:1277: Received: 5100516907 bytes
+    session_test.go:1232: Sent: 5107264850 bytes
+    session_test.go:1277: Received: 5368954201 bytes
+    session_test.go:1232: Sent: 5375746186 bytes
+    session_test.go:1277: Received: 5637395143 bytes
+    session_test.go:1232: Sent: 5644359046 bytes
+    session_test.go:1277: Received: 5905852799 bytes
+    session_test.go:1232: Sent: 5913067078 bytes
+    session_test.go:1277: Received: 6174295004 bytes
+    session_test.go:1232: Sent: 6181816610 bytes
+    session_test.go:1277: Received: 6442757727 bytes
+    session_test.go:1232: Sent: 6450677065 bytes
+    session_test.go:1277: Received: 6711218038 bytes
+    session_test.go:1232: Sent: 6719337668 bytes
+    session_test.go:1277: Received: 6979655517 bytes
+    session_test.go:1232: Sent: 6987882442 bytes
+    session_test.go:1277: Received: 7248111726 bytes
+    session_test.go:1232: Sent: 7256826374 bytes
+    session_test.go:1277: Received: 7516550285 bytes
+    session_test.go:1232: Sent: 7525433355 bytes
+    session_test.go:1277: Received: 7784994487 bytes
+    session_test.go:1232: Sent: 7794263939 bytes
+    session_test.go:1277: Received: 8053454272 bytes
+    session_test.go:1232: Sent: 8063503571 bytes
+    session_test.go:1277: Received: 8321918194 bytes
+    session_test.go:1232: Sent: 8332064400 bytes
+--- PASS: Test8GBTransferV1 (19.53s)
+=== RUN   Test8GBTransferV2
+    session_test.go:1277: Received: 268466842 bytes
+    session_test.go:1232: Sent: 268956604 bytes
+    session_test.go:1277: Received: 536902826 bytes
+    session_test.go:1232: Sent: 537566565 bytes
+    session_test.go:1277: Received: 805343674 bytes
+    session_test.go:1232: Sent: 806030925 bytes
+    session_test.go:1277: Received: 1073799645 bytes
+    session_test.go:1232: Sent: 1074639716 bytes
+    session_test.go:1277: Received: 1342247296 bytes
+    session_test.go:1232: Sent: 1343401944 bytes
+    session_test.go:1277: Received: 1610685023 bytes
+    session_test.go:1232: Sent: 1611844160 bytes
+    session_test.go:1277: Received: 1879152119 bytes
+    session_test.go:1232: Sent: 1881262300 bytes
+    session_test.go:1277: Received: 2147592810 bytes
+    session_test.go:1232: Sent: 2150155342 bytes
+    session_test.go:1277: Received: 2416051003 bytes
+    session_test.go:1232: Sent: 2418754608 bytes
+    session_test.go:1277: Received: 2684510114 bytes
+    session_test.go:1232: Sent: 2687265443 bytes
+    session_test.go:1277: Received: 2952961909 bytes
+    session_test.go:1232: Sent: 2956226010 bytes
+    session_test.go:1277: Received: 3221400755 bytes
+    session_test.go:1232: Sent: 3225201903 bytes
+    session_test.go:1277: Received: 3489860373 bytes
+    session_test.go:1232: Sent: 3494089326 bytes
+    session_test.go:1277: Received: 3758297527 bytes
+    session_test.go:1232: Sent: 3762543012 bytes
+    session_test.go:1277: Received: 4026756091 bytes
+    session_test.go:1232: Sent: 4031661557 bytes
+    session_test.go:1277: Received: 4295205629 bytes
+    session_test.go:1232: Sent: 4300656186 bytes
+    session_test.go:1277: Received: 4563642402 bytes
+    session_test.go:1232: Sent: 4569282543 bytes
+    session_test.go:1277: Received: 4832105400 bytes
+    session_test.go:1232: Sent: 4838183885 bytes
+    session_test.go:1277: Received: 5100554634 bytes
+    session_test.go:1232: Sent: 5106669274 bytes
+    session_test.go:1277: Received: 5369014415 bytes
+    session_test.go:1232: Sent: 5375297155 bytes
+    session_test.go:1277: Received: 5637475948 bytes
+    session_test.go:1232: Sent: 5643802757 bytes
+    session_test.go:1277: Received: 5905941054 bytes
+    session_test.go:1232: Sent: 5912279949 bytes
+    session_test.go:1277: Received: 6174406796 bytes
+    session_test.go:1232: Sent: 6180724733 bytes
+    session_test.go:1277: Received: 6442843778 bytes
+    session_test.go:1232: Sent: 6449798680 bytes
+    session_test.go:1277: Received: 6711307023 bytes
+    session_test.go:1232: Sent: 6718690587 bytes
+    session_test.go:1277: Received: 6979749531 bytes
+    session_test.go:1232: Sent: 6987159748 bytes
+    session_test.go:1277: Received: 7248186721 bytes
+    session_test.go:1232: Sent: 7256377116 bytes
+    session_test.go:1277: Received: 7516628086 bytes
+    session_test.go:1232: Sent: 7524949180 bytes
+    session_test.go:1277: Received: 7785073507 bytes
+    session_test.go:1232: Sent: 7794149172 bytes
+    session_test.go:1277: Received: 8053526760 bytes
+    session_test.go:1232: Sent: 8062819600 bytes
+    session_test.go:1277: Received: 8321980745 bytes
+    session_test.go:1232: Sent: 8331677865 bytes
+--- PASS: Test8GBTransferV2 (34.05s)
+PASS
+GUEST_RESULT 0
+[   73.564927] reboot: Power down

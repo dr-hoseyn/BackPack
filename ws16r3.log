@@ -1,0 +1,1377 @@
+GUEST_READY 6.18.60-0-virt
+/sbin/apk
+/tools/sbin/tc
+Linux (none) 6.18.60-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-11-01 07:26:31 x86_64 Linux
+1
+add_addr_accepted 0 subflows 2 
+RUN smux ^Test
+=== RUN   TestAllocGet
+--- PASS: TestAllocGet (0.00s)
+=== RUN   TestAllocPut
+--- PASS: TestAllocPut (0.00s)
+=== RUN   TestAllocPutThenGet
+--- PASS: TestAllocPutThenGet (0.00s)
+=== RUN   TestDebrujin
+--- PASS: TestDebrujin (0.00s)
+=== RUN   TestAllocPutSizeMismatch
+--- PASS: TestAllocPutSizeMismatch (0.00s)
+=== RUN   TestBatchReportsPartialPayloadAndReleasesEveryRequest
+--- PASS: TestBatchReportsPartialPayloadAndReleasesEveryRequest (0.00s)
+=== RUN   TestBatchRespectsRoundRobinAndRecordBoundary
+--- PASS: TestBatchRespectsRoundRobinAndRecordBoundary (0.00s)
+=== RUN   TestBatchAndSingleDequeueReportFullTransition
+--- PASS: TestBatchAndSingleDequeueReportFullTransition (0.01s)
+=== RUN   TestBatchVectorsAccountForPartialWrites
+--- PASS: TestBatchVectorsAccountForPartialWrites (0.00s)
+=== RUN   TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked
+=== RUN   TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked/1
+=== RUN   TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked/2
+--- PASS: TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked (0.02s)
+    --- PASS: TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked/1 (0.01s)
+    --- PASS: TestClosedStreamReturnsReceiveCreditWhileFINIsBlocked/2 (0.00s)
+=== RUN   TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN
+=== RUN   TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v1/half-close=false
+=== RUN   TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v1/half-close=true
+=== RUN   TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v2/half-close=false
+=== RUN   TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v2/half-close=true
+--- PASS: TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN (0.02s)
+    --- PASS: TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v1/half-close=false (0.00s)
+    --- PASS: TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v1/half-close=true (0.00s)
+    --- PASS: TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v2/half-close=false (0.00s)
+    --- PASS: TestConcurrentStreamCloseDoesNotAcknowledgeDataAfterFIN/v2/half-close=true (0.01s)
+=== RUN   TestCloseWriteCancelsBlockedDataAdmission
+--- PASS: TestCloseWriteCancelsBlockedDataAdmission (0.01s)
+=== RUN   TestCloseAfterHalfCloseWriteTimeout
+=== RUN   TestCloseAfterHalfCloseWriteTimeout/v1/shaper_full=false
+=== RUN   TestCloseAfterHalfCloseWriteTimeout/v1/shaper_full=true
+=== RUN   TestCloseAfterHalfCloseWriteTimeout/v2/shaper_full=false
+=== RUN   TestCloseAfterHalfCloseWriteTimeout/v2/shaper_full=true
+--- PASS: TestCloseAfterHalfCloseWriteTimeout (0.23s)
+    --- PASS: TestCloseAfterHalfCloseWriteTimeout/v1/shaper_full=false (0.03s)
+    --- PASS: TestCloseAfterHalfCloseWriteTimeout/v1/shaper_full=true (0.09s)
+    --- PASS: TestCloseAfterHalfCloseWriteTimeout/v2/shaper_full=false (0.03s)
+    --- PASS: TestCloseAfterHalfCloseWriteTimeout/v2/shaper_full=true (0.07s)
+=== RUN   TestWriteDeadlineBeforeAdmissionRestoresV2Credit
+--- PASS: TestWriteDeadlineBeforeAdmissionRestoresV2Credit (0.00s)
+=== RUN   TestBufferedDataWakesBothReaders
+=== RUN   TestBufferedDataWakesBothReaders/Read
+=== RUN   TestBufferedDataWakesBothReaders/Read/v1
+=== RUN   TestBufferedDataWakesBothReaders/Read/v2
+=== RUN   TestBufferedDataWakesBothReaders/ReadCoalesced
+=== RUN   TestBufferedDataWakesBothReaders/ReadCoalesced/v1
+=== RUN   TestBufferedDataWakesBothReaders/ReadCoalesced/v2
+=== RUN   TestBufferedDataWakesBothReaders/WriteTo
+=== RUN   TestBufferedDataWakesBothReaders/WriteTo/v1
+=== RUN   TestBufferedDataWakesBothReaders/WriteTo/v2
+--- PASS: TestBufferedDataWakesBothReaders (0.01s)
+    --- PASS: TestBufferedDataWakesBothReaders/Read (0.00s)
+        --- PASS: TestBufferedDataWakesBothReaders/Read/v1 (0.00s)
+        --- PASS: TestBufferedDataWakesBothReaders/Read/v2 (0.00s)
+    --- PASS: TestBufferedDataWakesBothReaders/ReadCoalesced (0.00s)
+        --- PASS: TestBufferedDataWakesBothReaders/ReadCoalesced/v1 (0.00s)
+        --- PASS: TestBufferedDataWakesBothReaders/ReadCoalesced/v2 (0.00s)
+    --- PASS: TestBufferedDataWakesBothReaders/WriteTo (0.00s)
+        --- PASS: TestBufferedDataWakesBothReaders/WriteTo/v1 (0.00s)
+        --- PASS: TestBufferedDataWakesBothReaders/WriteTo/v2 (0.00s)
+=== RUN   TestCloseOwnsOneFINAfterCloseWrite
+=== RUN   TestCloseOwnsOneFINAfterCloseWrite/v1/inflight=false
+=== RUN   TestCloseOwnsOneFINAfterCloseWrite/v1/inflight=true
+=== RUN   TestCloseOwnsOneFINAfterCloseWrite/v2/inflight=false
+=== RUN   TestCloseOwnsOneFINAfterCloseWrite/v2/inflight=true
+--- PASS: TestCloseOwnsOneFINAfterCloseWrite (0.00s)
+    --- PASS: TestCloseOwnsOneFINAfterCloseWrite/v1/inflight=false (0.00s)
+    --- PASS: TestCloseOwnsOneFINAfterCloseWrite/v1/inflight=true (0.00s)
+    --- PASS: TestCloseOwnsOneFINAfterCloseWrite/v2/inflight=false (0.00s)
+    --- PASS: TestCloseOwnsOneFINAfterCloseWrite/v2/inflight=true (0.00s)
+=== RUN   TestCloseTakesOverBlockedFINAdmission
+--- PASS: TestCloseTakesOverBlockedFINAdmission (0.00s)
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/Read/FIN_before_read
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/Read/FIN_during_update
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/Read/local_close_during_update
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/ReadCoalesced/FIN_before_read
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/ReadCoalesced/FIN_during_update
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/ReadCoalesced/local_close_during_update
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/WriteTo/FIN_before_read
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/WriteTo/FIN_during_update
+=== RUN   TestReceiveEndsWhileWindowUpdateIsBlocked/WriteTo/local_close_during_update
+--- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked (0.06s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/Read/FIN_before_read (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/Read/FIN_during_update (0.03s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/Read/local_close_during_update (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/ReadCoalesced/FIN_before_read (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/ReadCoalesced/FIN_during_update (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/ReadCoalesced/local_close_during_update (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/WriteTo/FIN_before_read (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/WriteTo/FIN_during_update (0.00s)
+    --- PASS: TestReceiveEndsWhileWindowUpdateIsBlocked/WriteTo/local_close_during_update (0.00s)
+=== RUN   TestKeepAliveWithFullReceiveBucket
+=== RUN   TestKeepAliveWithFullReceiveBucket/v1
+=== RUN   TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=false
+=== PAUSE TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=false
+=== RUN   TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=true
+=== PAUSE TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=true
+=== CONT  TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=false
+=== CONT  TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=true
+=== RUN   TestKeepAliveWithFullReceiveBucket/v2
+=== RUN   TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=false
+=== PAUSE TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=false
+=== RUN   TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=true
+=== PAUSE TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=true
+=== CONT  TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=true
+=== CONT  TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=false
+--- PASS: TestKeepAliveWithFullReceiveBucket (3.03s)
+    --- PASS: TestKeepAliveWithFullReceiveBucket/v1 (0.00s)
+        --- PASS: TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=false (1.00s)
+        --- PASS: TestKeepAliveWithFullReceiveBucket/v1/waiting_for_capacity=true (1.53s)
+    --- PASS: TestKeepAliveWithFullReceiveBucket/v2 (0.00s)
+        --- PASS: TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=false (1.00s)
+        --- PASS: TestKeepAliveWithFullReceiveBucket/v2/waiting_for_capacity=true (1.50s)
+=== RUN   TestFullReceiveBucketSkipsDataForAClosedStream
+=== RUN   TestFullReceiveBucketSkipsDataForAClosedStream/v1/closed_before_data
+=== RUN   TestFullReceiveBucketSkipsDataForAClosedStream/v1/closed_while_waiting
+=== RUN   TestFullReceiveBucketSkipsDataForAClosedStream/v2/closed_before_data
+=== RUN   TestFullReceiveBucketSkipsDataForAClosedStream/v2/closed_while_waiting
+--- PASS: TestFullReceiveBucketSkipsDataForAClosedStream (0.02s)
+    --- PASS: TestFullReceiveBucketSkipsDataForAClosedStream/v1/closed_before_data (0.00s)
+    --- PASS: TestFullReceiveBucketSkipsDataForAClosedStream/v1/closed_while_waiting (0.01s)
+    --- PASS: TestFullReceiveBucketSkipsDataForAClosedStream/v2/closed_before_data (0.00s)
+    --- PASS: TestFullReceiveBucketSkipsDataForAClosedStream/v2/closed_while_waiting (0.01s)
+=== RUN   TestConfig
+    mux_test.go:48: keep-alive interval must be positive
+    mux_test.go:58: keep-alive timeout must be larger than keep-alive interval
+    mux_test.go:67: max frame size must be positive
+    mux_test.go:76: max frame size must not be larger than 65535
+    mux_test.go:85: max receive buffer must be positive
+    mux_test.go:94: max receive buffer cannot be larger than 2147483647
+    mux_test.go:103: max stream buffer must be positive
+    mux_test.go:113: max stream buffer must not be larger than max receive buffer
+--- PASS: TestConfig (0.00s)
+=== RUN   TestConfigMaxReceiveBufferUpperBound
+--- PASS: TestConfigMaxReceiveBufferUpperBound (0.00s)
+=== RUN   TestConfigKeepAliveDisabled
+--- PASS: TestConfigKeepAliveDisabled (0.00s)
+=== RUN   TestConfigUnsupportedVersion
+--- PASS: TestConfigUnsupportedVersion (0.00s)
+=== RUN   TestReadAfterDeadlineRestoresPeerCredit
+=== RUN   TestReadAfterDeadlineRestoresPeerCredit/Read
+=== RUN   TestReadAfterDeadlineRestoresPeerCredit/ReadCoalesced
+=== RUN   TestReadAfterDeadlineRestoresPeerCredit/WriteTo
+=== RUN   TestReadAfterDeadlineRestoresPeerCredit/asynchronous_update_with_a_full_shaper
+--- PASS: TestReadAfterDeadlineRestoresPeerCredit (0.28s)
+    --- PASS: TestReadAfterDeadlineRestoresPeerCredit/Read (0.07s)
+    --- PASS: TestReadAfterDeadlineRestoresPeerCredit/ReadCoalesced (0.06s)
+    --- PASS: TestReadAfterDeadlineRestoresPeerCredit/WriteTo (0.08s)
+    --- PASS: TestReadAfterDeadlineRestoresPeerCredit/asynchronous_update_with_a_full_shaper (0.07s)
+=== RUN   TestPendingAsyncWindowUpdateDoesNotBlockNewData
+--- PASS: TestPendingAsyncWindowUpdateDoesNotBlockNewData (0.00s)
+=== RUN   TestReadCreditRetryStopsAtPeerFIN
+=== RUN   TestReadCreditRetryStopsAtPeerFIN/before_admission
+=== RUN   TestReadCreditRetryStopsAtPeerFIN/after_admission
+--- PASS: TestReadCreditRetryStopsAtPeerFIN (0.00s)
+    --- PASS: TestReadCreditRetryStopsAtPeerFIN/before_admission (0.00s)
+    --- PASS: TestReadCreditRetryStopsAtPeerFIN/after_admission (0.00s)
+=== RUN   TestReadCreditRetryStopsOnLocalClose
+--- PASS: TestReadCreditRetryStopsOnLocalClose (0.00s)
+=== RUN   TestFullReceiveBucketResumesWhenStreamReturnsTokens
+=== RUN   TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=false/discard=false
+=== RUN   TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=false/discard=true
+=== RUN   TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=true/discard=false
+=== RUN   TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=true/discard=true
+--- PASS: TestFullReceiveBucketResumesWhenStreamReturnsTokens (0.03s)
+    --- PASS: TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=false/discard=false (0.01s)
+    --- PASS: TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=false/discard=true (0.01s)
+    --- PASS: TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=true/discard=false (0.01s)
+    --- PASS: TestFullReceiveBucketResumesWhenStreamReturnsTokens/control=true/discard=true (0.01s)
+=== RUN   TestPackedReceiveFramesPreserveOrderAndCredit
+=== RUN   TestPackedReceiveFramesPreserveOrderAndCredit/1
+=== RUN   TestPackedReceiveFramesPreserveOrderAndCredit/2
+--- PASS: TestPackedReceiveFramesPreserveOrderAndCredit (0.08s)
+    --- PASS: TestPackedReceiveFramesPreserveOrderAndCredit/1 (0.04s)
+    --- PASS: TestPackedReceiveFramesPreserveOrderAndCredit/2 (0.04s)
+=== RUN   TestEcho
+--- PASS: TestEcho (0.02s)
+=== RUN   TestWriteTo
+    session_test.go:232: &{0xc00055e240}
+--- PASS: TestWriteTo (0.22s)
+=== RUN   TestWriteToV2
+    session_test.go:308: &{0xc000138120}
+--- PASS: TestWriteToV2 (0.17s)
+=== RUN   TestGetDieCh
+--- PASS: TestGetDieCh (0.00s)
+=== RUN   TestSpeed
+    session_test.go:355: 127.0.0.1:39140 127.0.0.1:38391
+    session_test.go:376: time for 16MB rtt 263.003211ms
+--- PASS: TestSpeed (0.27s)
+=== RUN   TestParallel
+    session_test.go:414: created 1000 streams
+--- PASS: TestParallel (4.68s)
+=== RUN   TestParallelV2
+    session_test.go:448: created 1000 streams
+--- PASS: TestParallelV2 (4.70s)
+=== RUN   TestCloseThenOpen
+--- PASS: TestCloseThenOpen (0.00s)
+=== RUN   TestSessionDoubleClose
+--- PASS: TestSessionDoubleClose (0.00s)
+=== RUN   TestStreamDoubleClose
+--- PASS: TestStreamDoubleClose (0.00s)
+=== RUN   TestConcurrentClose
+--- PASS: TestConcurrentClose (0.01s)
+=== RUN   TestTinyReadBuffer
+--- PASS: TestTinyReadBuffer (0.02s)
+=== RUN   TestIsClose
+--- PASS: TestIsClose (0.00s)
+=== RUN   TestKeepAliveTimeout
+--- PASS: TestKeepAliveTimeout (3.00s)
+=== RUN   TestKeepAliveBlockWriteTimeout
+--- PASS: TestKeepAliveBlockWriteTimeout (3.00s)
+=== RUN   TestServerEcho
+--- PASS: TestServerEcho (0.02s)
+=== RUN   TestSendWithoutRecv
+--- PASS: TestSendWithoutRecv (0.01s)
+=== RUN   TestWriteAfterClose
+--- PASS: TestWriteAfterClose (0.00s)
+=== RUN   TestReadStreamAfterSessionClose
+    session_test.go:743: io: read/write on closed pipe
+--- PASS: TestReadStreamAfterSessionClose (0.00s)
+=== RUN   TestWriteStreamAfterConnectionClose
+--- PASS: TestWriteStreamAfterConnectionClose (0.00s)
+=== RUN   TestNumStreamAfterClose
+--- PASS: TestNumStreamAfterClose (0.00s)
+=== RUN   TestRandomFrame
+--- PASS: TestRandomFrame (0.02s)
+=== RUN   TestWriteFrameInternal
+--- PASS: TestWriteFrameInternal (1.01s)
+=== RUN   TestSessionDiscardsDataAfterPeerFIN
+--- PASS: TestSessionDiscardsDataAfterPeerFIN (0.00s)
+=== RUN   TestReadDeadline
+--- PASS: TestReadDeadline (0.00s)
+=== RUN   TestWriteDeadline
+--- PASS: TestWriteDeadline (0.00s)
+=== RUN   Test8GBTransferV1
+    session_test.go:1088: skipping 8GB transfer in short mode
+--- SKIP: Test8GBTransferV1 (0.00s)
+=== RUN   Test8GBTransferV2
+    session_test.go:1112: skipping 8GB transfer in short mode
+--- SKIP: Test8GBTransferV2 (0.00s)
+=== RUN   TestRandomLengthRandomDataTransferV1
+--- PASS: TestRandomLengthRandomDataTransferV1 (0.34s)
+=== RUN   TestRandomLengthRandomDataTransferV2
+--- PASS: TestRandomLengthRandomDataTransferV2 (0.52s)
+=== RUN   TestFrameString
+--- PASS: TestFrameString (0.00s)
+=== RUN   TestSessionAddr
+--- PASS: TestSessionAddr (0.00s)
+=== RUN   TestSessionSetDeadline
+--- PASS: TestSessionSetDeadline (0.00s)
+=== RUN   TestStreamID
+--- PASS: TestStreamID (0.01s)
+=== RUN   TestStreamSetDeadline
+--- PASS: TestStreamSetDeadline (0.00s)
+=== RUN   TestTimeoutError
+--- PASS: TestTimeoutError (0.00s)
+=== RUN   TestSessionOpenAccept
+--- PASS: TestSessionOpenAccept (0.00s)
+=== RUN   TestStreamAddr
+--- PASS: TestStreamAddr (0.00s)
+=== RUN   TestSessionAddrNonNetConn
+--- PASS: TestSessionAddrNonNetConn (0.00s)
+=== RUN   TestStreamAddrNonNetConn
+--- PASS: TestStreamAddrNonNetConn (0.00s)
+=== RUN   TestSessionCloseChan
+--- PASS: TestSessionCloseChan (0.00s)
+=== RUN   TestAcceptStreamNoCloseFinalizer
+--- PASS: TestAcceptStreamNoCloseFinalizer (0.04s)
+=== RUN   TestOpenStreamReceivesDataSentRightAfterAccept
+=== RUN   TestOpenStreamReceivesDataSentRightAfterAccept/v1
+=== RUN   TestOpenStreamReceivesDataSentRightAfterAccept/v2
+--- PASS: TestOpenStreamReceivesDataSentRightAfterAccept (0.01s)
+    --- PASS: TestOpenStreamReceivesDataSentRightAfterAccept/v1 (0.00s)
+    --- PASS: TestOpenStreamReceivesDataSentRightAfterAccept/v2 (0.00s)
+=== RUN   TestShaperQueueMatchesSchedulingModel
+=== RUN   TestShaperQueueMatchesSchedulingModel/0
+=== RUN   TestShaperQueueMatchesSchedulingModel/1
+=== RUN   TestShaperQueueMatchesSchedulingModel/2
+=== RUN   TestShaperQueueMatchesSchedulingModel/3
+=== RUN   TestShaperQueueMatchesSchedulingModel/4
+=== RUN   TestShaperQueueMatchesSchedulingModel/5
+=== RUN   TestShaperQueueMatchesSchedulingModel/6
+=== RUN   TestShaperQueueMatchesSchedulingModel/7
+=== RUN   TestShaperQueueMatchesSchedulingModel/8
+=== RUN   TestShaperQueueMatchesSchedulingModel/9
+=== RUN   TestShaperQueueMatchesSchedulingModel/10
+=== RUN   TestShaperQueueMatchesSchedulingModel/11
+=== RUN   TestShaperQueueMatchesSchedulingModel/12
+=== RUN   TestShaperQueueMatchesSchedulingModel/13
+=== RUN   TestShaperQueueMatchesSchedulingModel/14
+=== RUN   TestShaperQueueMatchesSchedulingModel/15
+=== RUN   TestShaperQueueMatchesSchedulingModel/16
+=== RUN   TestShaperQueueMatchesSchedulingModel/17
+=== RUN   TestShaperQueueMatchesSchedulingModel/18
+=== RUN   TestShaperQueueMatchesSchedulingModel/19
+=== RUN   TestShaperQueueMatchesSchedulingModel/20
+=== RUN   TestShaperQueueMatchesSchedulingModel/21
+=== RUN   TestShaperQueueMatchesSchedulingModel/22
+=== RUN   TestShaperQueueMatchesSchedulingModel/23
+--- PASS: TestShaperQueueMatchesSchedulingModel (0.59s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/0 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/1 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/2 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/3 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/4 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/5 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/6 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/7 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/8 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/9 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/10 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/11 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/12 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/13 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/14 (0.03s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/15 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/16 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/17 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/18 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/19 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/20 (0.01s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/21 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/22 (0.02s)
+    --- PASS: TestShaperQueueMatchesSchedulingModel/23 (0.02s)
+=== RUN   TestShaperQueuePoolClearsDrainedStream
+--- PASS: TestShaperQueuePoolClearsDrainedStream (0.00s)
+=== RUN   TestFullShaperAdmitsControlBeforeDrainingData
+--- PASS: TestFullShaperAdmitsControlBeforeDrainingData (0.01s)
+=== RUN   TestShaperWakesForEveryNewBurstAfterDraining
+--- PASS: TestShaperWakesForEveryNewBurstAfterDraining (0.00s)
+=== RUN   TestShaper
+--- PASS: TestShaper (0.00s)
+=== RUN   TestShaper2
+--- PASS: TestShaper2 (0.00s)
+=== RUN   TestShaperHeapSequenceWrap
+--- PASS: TestShaperHeapSequenceWrap (0.00s)
+=== RUN   TestShaperQueueFairness
+--- PASS: TestShaperQueueFairness (0.00s)
+=== RUN   TestShaperQueueInsertionDuringRoundRobin
+--- PASS: TestShaperQueueInsertionDuringRoundRobin (0.00s)
+=== RUN   TestShaperQueueConcurrentStress
+--- PASS: TestShaperQueueConcurrentStress (0.06s)
+=== RUN   TestShaperQueue_PopBoundary
+--- PASS: TestShaperQueue_PopBoundary (0.00s)
+=== RUN   TestShaperQueue_MultiStreamRemoval
+--- PASS: TestShaperQueue_MultiStreamRemoval (0.00s)
+=== RUN   TestShaperHeap_MemoryLeak
+--- PASS: TestShaperHeap_MemoryLeak (0.00s)
+=== RUN   TestShaperIsEmpty
+--- PASS: TestShaperIsEmpty (0.00s)
+=== RUN   TestConcurrentReadKeepsLatestWindowCredit
+=== RUN   TestConcurrentReadKeepsLatestWindowCredit/ordinary
+=== RUN   TestConcurrentReadKeepsLatestWindowCredit/rollover
+--- PASS: TestConcurrentReadKeepsLatestWindowCredit (0.00s)
+    --- PASS: TestConcurrentReadKeepsLatestWindowCredit/ordinary (0.00s)
+    --- PASS: TestConcurrentReadKeepsLatestWindowCredit/rollover (0.00s)
+=== RUN   TestStreamWriteToShortWrite
+=== RUN   TestStreamWriteToShortWrite/v1/n=0/error=<nil>
+=== RUN   TestStreamWriteToShortWrite/v1/n=3/error=<nil>
+=== RUN   TestStreamWriteToShortWrite/v1/n=3/error=destination_write_failed
+=== RUN   TestStreamWriteToShortWrite/v2/n=0/error=<nil>
+=== RUN   TestStreamWriteToShortWrite/v2/n=3/error=<nil>
+=== RUN   TestStreamWriteToShortWrite/v2/n=3/error=destination_write_failed
+--- PASS: TestStreamWriteToShortWrite (0.00s)
+    --- PASS: TestStreamWriteToShortWrite/v1/n=0/error=<nil> (0.00s)
+    --- PASS: TestStreamWriteToShortWrite/v1/n=3/error=<nil> (0.00s)
+    --- PASS: TestStreamWriteToShortWrite/v1/n=3/error=destination_write_failed (0.00s)
+    --- PASS: TestStreamWriteToShortWrite/v2/n=0/error=<nil> (0.00s)
+    --- PASS: TestStreamWriteToShortWrite/v2/n=3/error=<nil> (0.00s)
+    --- PASS: TestStreamWriteToShortWrite/v2/n=3/error=destination_write_failed (0.00s)
+=== RUN   TestStreamWriteToReturnsForcedClose
+=== RUN   TestStreamWriteToReturnsForcedClose/v1
+=== RUN   TestStreamWriteToReturnsForcedClose/v1-after-fin
+=== RUN   TestStreamWriteToReturnsForcedClose/v2
+=== RUN   TestStreamWriteToReturnsForcedClose/v2-after-fin
+--- PASS: TestStreamWriteToReturnsForcedClose (0.00s)
+    --- PASS: TestStreamWriteToReturnsForcedClose/v1 (0.00s)
+    --- PASS: TestStreamWriteToReturnsForcedClose/v1-after-fin (0.00s)
+    --- PASS: TestStreamWriteToReturnsForcedClose/v2 (0.00s)
+    --- PASS: TestStreamWriteToReturnsForcedClose/v2-after-fin (0.00s)
+=== RUN   TestStreamReadReturnsForcedClose
+=== RUN   TestStreamReadReturnsForcedClose/v1
+=== RUN   TestStreamReadReturnsForcedClose/v2
+--- PASS: TestStreamReadReturnsForcedClose (0.00s)
+    --- PASS: TestStreamReadReturnsForcedClose/v1 (0.00s)
+    --- PASS: TestStreamReadReturnsForcedClose/v2 (0.00s)
+=== RUN   TestSessionCloseRecyclesStreamBuffers
+--- PASS: TestSessionCloseRecyclesStreamBuffers (0.00s)
+=== RUN   TestSessionCloseReleasesCompletedReceiveBuffers
+=== RUN   TestSessionCloseReleasesCompletedReceiveBuffers/v1/deliver=false
+=== RUN   TestSessionCloseReleasesCompletedReceiveBuffers/v1/deliver=true
+=== RUN   TestSessionCloseReleasesCompletedReceiveBuffers/v2/deliver=false
+=== RUN   TestSessionCloseReleasesCompletedReceiveBuffers/v2/deliver=true
+--- PASS: TestSessionCloseReleasesCompletedReceiveBuffers (0.00s)
+    --- PASS: TestSessionCloseReleasesCompletedReceiveBuffers/v1/deliver=false (0.00s)
+    --- PASS: TestSessionCloseReleasesCompletedReceiveBuffers/v1/deliver=true (0.00s)
+    --- PASS: TestSessionCloseReleasesCompletedReceiveBuffers/v2/deliver=false (0.00s)
+    --- PASS: TestSessionCloseReleasesCompletedReceiveBuffers/v2/deliver=true (0.00s)
+=== RUN   TestSessionCloseDrainsPendingWriteRequests
+--- PASS: TestSessionCloseDrainsPendingWriteRequests (0.00s)
+=== RUN   TestSocketWriteErrorDrainsPendingWriteRequests
+--- PASS: TestSocketWriteErrorDrainsPendingWriteRequests (0.00s)
+=== RUN   TestWriteFrameInternalShortWriteReturnsError
+--- PASS: TestWriteFrameInternalShortWriteReturnsError (0.00s)
+=== RUN   TestWriteFrameInternalShortWriteFromWriteBuffersReturnsError
+--- PASS: TestWriteFrameInternalShortWriteFromWriteBuffersReturnsError (0.00s)
+=== RUN   TestWriteFrameInternalWriteBuffersErrorPreserved
+--- PASS: TestWriteFrameInternalWriteBuffersErrorPreserved (0.00s)
+=== RUN   TestNotifyWriteErrorDoesNotWaitForWriteAdmissionLock
+--- PASS: TestNotifyWriteErrorDoesNotWaitForWriteAdmissionLock (0.00s)
+=== RUN   TestDiscardPendingWritesSignalsWaitingWriters
+--- PASS: TestDiscardPendingWritesSignalsWaitingWriters (0.00s)
+=== RUN   TestWriteFrameInternalDoesNotTimeoutWhenPendingWriteDiscarded
+--- PASS: TestWriteFrameInternalDoesNotTimeoutWhenPendingWriteDiscarded (0.00s)
+=== RUN   TestRecvLoopDoesNotAddStreamAfterSessionClose
+--- PASS: TestRecvLoopDoesNotAddStreamAfterSessionClose (0.00s)
+=== RUN   TestStreamWaitReadTimeout
+--- PASS: TestStreamWaitReadTimeout (0.02s)
+=== RUN   TestStreamWaitReadFinWithBufferedData
+--- PASS: TestStreamWaitReadFinWithBufferedData (0.00s)
+=== RUN   TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN
+=== RUN   TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN/1
+=== RUN   TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN/2
+--- PASS: TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN (0.00s)
+    --- PASS: TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN/1 (0.00s)
+    --- PASS: TestStreamReadCoalescedConsumesReadyBuffersBeforeFIN/2 (0.00s)
+=== RUN   TestStreamReadCoalescedLeavesShortSecondPieceQueued
+--- PASS: TestStreamReadCoalescedLeavesShortSecondPieceQueued (0.00s)
+=== RUN   TestStreamReadCoalescedDoesNotWaitForAnotherBuffer
+--- PASS: TestStreamReadCoalescedDoesNotWaitForAnotherBuffer (0.00s)
+=== RUN   TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate
+--- PASS: TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate (0.00s)
+=== RUN   TestStreamWaitReadHalfCloseWithBufferedData
+--- PASS: TestStreamWaitReadHalfCloseWithBufferedData (0.00s)
+=== RUN   TestStreamWaitReadHalfCloseDrainedEOF
+--- PASS: TestStreamWaitReadHalfCloseDrainedEOF (0.00s)
+=== RUN   TestStreamRecycleTokens
+--- PASS: TestStreamRecycleTokens (0.00s)
+=== RUN   TestStreamRecycleTokensShrinksBufferRing
+--- PASS: TestStreamRecycleTokensShrinksBufferRing (0.00s)
+=== RUN   TestStreamUpdateNotifiesWriter
+--- PASS: TestStreamUpdateNotifiesWriter (0.00s)
+=== RUN   TestStreamSetDeadlineWakesUp
+--- PASS: TestStreamSetDeadlineWakesUp (0.00s)
+=== RUN   TestStreamWaitReadClosed
+--- PASS: TestStreamWaitReadClosed (0.00s)
+=== RUN   TestSendWindowUpdateTimeout
+--- PASS: TestSendWindowUpdateTimeout (0.00s)
+=== RUN   TestStopTimer
+--- PASS: TestStopTimer (0.00s)
+=== RUN   TestNewBufferRingMinCapacity
+--- PASS: TestNewBufferRingMinCapacity (0.00s)
+=== RUN   TestWriteV2ClosedPipe
+--- PASS: TestWriteV2ClosedPipe (0.00s)
+=== RUN   TestWriteV2ConsumedError
+--- PASS: TestWriteV2ConsumedError (0.00s)
+=== RUN   TestWriteV2TimeoutWhenWindowZero
+--- PASS: TestWriteV2TimeoutWhenWindowZero (0.00s)
+=== RUN   TestWriteV2CounterWraparound
+--- PASS: TestWriteV2CounterWraparound (0.01s)
+=== RUN   TestV2FullyConsumedWindowIsAcknowledgedAtRollover
+=== RUN   TestV2FullyConsumedWindowIsAcknowledgedAtRollover/Read
+=== RUN   TestV2FullyConsumedWindowIsAcknowledgedAtRollover/WriteTo
+--- PASS: TestV2FullyConsumedWindowIsAcknowledgedAtRollover (0.00s)
+    --- PASS: TestV2FullyConsumedWindowIsAcknowledgedAtRollover/Read (0.00s)
+    --- PASS: TestV2FullyConsumedWindowIsAcknowledgedAtRollover/WriteTo (0.00s)
+=== RUN   TestInvalidCreditPreservesWrittenPrefix
+--- PASS: TestInvalidCreditPreservesWrittenPrefix (0.00s)
+=== RUN   TestCompletedFrameWinsShutdown
+=== RUN   TestCompletedFrameWinsShutdown/write-error
+=== RUN   TestCompletedFrameWinsShutdown/session
+=== RUN   TestCompletedFrameWinsShutdown/abort
+=== RUN   TestCompletedFrameWinsShutdown/peer
+=== RUN   TestCompletedFrameWinsShutdown/timeout
+--- PASS: TestCompletedFrameWinsShutdown (0.00s)
+    --- PASS: TestCompletedFrameWinsShutdown/write-error (0.00s)
+    --- PASS: TestCompletedFrameWinsShutdown/session (0.00s)
+    --- PASS: TestCompletedFrameWinsShutdown/abort (0.00s)
+    --- PASS: TestCompletedFrameWinsShutdown/peer (0.00s)
+    --- PASS: TestCompletedFrameWinsShutdown/timeout (0.00s)
+=== RUN   TestPendingFrameDeadlineKeepsSenderOwnership
+--- PASS: TestPendingFrameDeadlineKeepsSenderOwnership (0.00s)
+=== RUN   TestBufferRingAllocatesOnFirstPush
+--- PASS: TestBufferRingAllocatesOnFirstPush (0.00s)
+=== RUN   TestBufferRingPushPopOrder
+--- PASS: TestBufferRingPushPopOrder (0.00s)
+=== RUN   TestBufferRingGrow
+--- PASS: TestBufferRingGrow (0.00s)
+=== RUN   TestBufferRingPreservesPartialHeadAcrossWrappedGrowth
+--- PASS: TestBufferRingPreservesPartialHeadAcrossWrappedGrowth (0.00s)
+=== RUN   TestBufferRingEmptyPop
+--- PASS: TestBufferRingEmptyPop (0.00s)
+=== RUN   TestBufferRingShrinksWhenDrained
+=== RUN   TestBufferRingShrinksWhenDrained/pop
+=== RUN   TestBufferRingShrinksWhenDrained/consume
+--- PASS: TestBufferRingShrinksWhenDrained (0.00s)
+    --- PASS: TestBufferRingShrinksWhenDrained/pop (0.00s)
+    --- PASS: TestBufferRingShrinksWhenDrained/consume (0.00s)
+=== RUN   TestHalfCloseBasic
+--- PASS: TestHalfCloseBasic (0.00s)
+=== RUN   TestHalfCloseDoubleCloseWrite
+--- PASS: TestHalfCloseDoubleCloseWrite (0.00s)
+=== RUN   TestHalfCloseBidirectional
+--- PASS: TestHalfCloseBidirectional (0.00s)
+=== RUN   TestHalfCloseWithFullClose
+--- PASS: TestHalfCloseWithFullClose (0.00s)
+=== RUN   TestHalfCloseAutoCleanup
+--- PASS: TestHalfCloseAutoCleanup (0.01s)
+=== RUN   TestHalfClosePreservesUnreadData
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=false/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=false/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=true/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=true/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=false/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=false/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=true/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=true/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=false/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=false/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=true/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=true/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=false/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=false/closeUnread=true
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=true/closeUnread=false
+=== RUN   TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=true/closeUnread=true
+--- PASS: TestHalfClosePreservesUnreadData (0.03s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=false/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=false/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=true/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=false/writeTo=true/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=false/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=false/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=true/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v1/localFirst=true/writeTo=true/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=false/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=false/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=true/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=false/writeTo=true/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=false/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=false/closeUnread=true (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=true/closeUnread=false (0.00s)
+    --- PASS: TestHalfClosePreservesUnreadData/v2/localFirst=true/writeTo=true/closeUnread=true (0.00s)
+=== RUN   TestHalfCloseV2
+--- PASS: TestHalfCloseV2 (0.00s)
+=== RUN   TestWriteToV2WindowUpdateAfterDestinationError
+--- PASS: TestWriteToV2WindowUpdateAfterDestinationError (0.00s)
+=== RUN   TestStreamCloseWakesAdmittedWrite
+=== RUN   TestStreamCloseWakesAdmittedWrite/v1/half-close=false
+=== RUN   TestStreamCloseWakesAdmittedWrite/v1/half-close=true
+=== RUN   TestStreamCloseWakesAdmittedWrite/v2/half-close=false
+=== RUN   TestStreamCloseWakesAdmittedWrite/v2/half-close=true
+--- PASS: TestStreamCloseWakesAdmittedWrite (0.07s)
+    --- PASS: TestStreamCloseWakesAdmittedWrite/v1/half-close=false (0.00s)
+    --- PASS: TestStreamCloseWakesAdmittedWrite/v1/half-close=true (0.03s)
+    --- PASS: TestStreamCloseWakesAdmittedWrite/v2/half-close=false (0.00s)
+    --- PASS: TestStreamCloseWakesAdmittedWrite/v2/half-close=true (0.03s)
+=== RUN   TestQueuedWritePayloadLimitPreservesControlAdmission
+--- PASS: TestQueuedWritePayloadLimitPreservesControlAdmission (0.00s)
+=== RUN   TestWriteDeadlineReleasesCallerPayload
+=== RUN   TestWriteDeadlineReleasesCallerPayload/v2
+=== RUN   TestWriteDeadlineReleasesCallerPayload/v1
+--- PASS: TestWriteDeadlineReleasesCallerPayload (0.01s)
+    --- PASS: TestWriteDeadlineReleasesCallerPayload/v2 (0.00s)
+    --- PASS: TestWriteDeadlineReleasesCallerPayload/v1 (0.00s)
+=== RUN   TestWritePayloadReleaseWakesAllWritersWithAvailableSlots
+--- PASS: TestWritePayloadReleaseWakesAllWritersWithAvailableSlots (0.00s)
+PASS
+STATUS smux 0
+RUN network ^Test(WSMux|WSSMux|MuxWrite|WatchedMux|WebSocket)
+=== RUN   TestWebSocketHealthBatchStartedBeforeControlReconnect
+=== RUN   TestWebSocketHealthBatchStartedBeforeControlReconnect/primary:443
+=== RUN   TestWebSocketHealthBatchStartedBeforeControlReconnect/backup:443
+--- PASS: TestWebSocketHealthBatchStartedBeforeControlReconnect (0.00s)
+    --- PASS: TestWebSocketHealthBatchStartedBeforeControlReconnect/primary:443 (0.00s)
+    --- PASS: TestWebSocketHealthBatchStartedBeforeControlReconnect/backup:443 (0.00s)
+=== RUN   TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns
+=== RUN   TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v1
+=== RUN   TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v2
+--- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns (0.00s)
+    --- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v1 (0.00s)
+    --- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v2 (0.00s)
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=false
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=true
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=false
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=true
+--- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish (0.02s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=false (0.00s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=true (0.01s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=false (0.00s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=true (0.00s)
+=== RUN   TestWSMuxRTTSampleIgnoresLossRecovery
+--- PASS: TestWSMuxRTTSampleIgnoresLossRecovery (0.00s)
+=== RUN   TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog
+--- PASS: TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog (0.00s)
+=== RUN   TestWSMuxPressureIgnoresRetransOutsideFastRecovery
+--- PASS: TestWSMuxPressureIgnoresRetransOutsideFastRecovery (0.00s)
+=== RUN   TestWSMuxPressureDistinguishesModerateQueueDelayOnHighRTTPath
+--- PASS: TestWSMuxPressureDistinguishesModerateQueueDelayOnHighRTTPath (0.00s)
+=== RUN   TestWSMuxTCPSnapshotFindsTheSocketUnderClientUpgradeAndTLS
+--- PASS: TestWSMuxTCPSnapshotFindsTheSocketUnderClientUpgradeAndTLS (0.00s)
+=== RUN   TestWSMuxPressureReusesTheTCPHandleAndToleratesClose
+--- PASS: TestWSMuxPressureReusesTheTCPHandleAndToleratesClose (0.25s)
+=== RUN   TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers
+--- PASS: TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers (0.00s)
+=== RUN   TestWSMuxPressureWithUnavailableTCPInfo
+--- PASS: TestWSMuxPressureWithUnavailableTCPInfo (0.00s)
+=== RUN   TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory
+--- PASS: TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory (0.00s)
+=== RUN   TestWSMuxPressureFindsTheSocketUnderTLSAndDeadlineWrappers
+--- PASS: TestWSMuxPressureFindsTheSocketUnderTLSAndDeadlineWrappers (0.00s)
+=== RUN   TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst
+--- PASS: TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst (0.00s)
+=== RUN   TestWatchedMuxRetiresAfterAShortVectorWrite
+--- PASS: TestWatchedMuxRetiresAfterAShortVectorWrite (0.00s)
+=== RUN   TestWatchedMuxTCPVectorPreservesFrames
+--- PASS: TestWatchedMuxTCPVectorPreservesFrames (0.00s)
+=== RUN   TestWatchedMuxTCPRoundTrip
+--- PASS: TestWatchedMuxTCPRoundTrip (0.04s)
+=== RUN   TestWatchedMuxRetiresAnIdleSessionOnPeerClose
+--- PASS: TestWatchedMuxRetiresAnIdleSessionOnPeerClose (0.00s)
+=== RUN   TestWatchedMuxInterruptsAStalledSocketWrite
+--- PASS: TestWatchedMuxInterruptsAStalledSocketWrite (0.03s)
+=== RUN   TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation
+--- PASS: TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation (0.05s)
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v1
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v2
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v1
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v2
+--- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes (0.03s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v1 (0.00s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v2 (0.00s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v1 (0.01s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v2 (0.01s)
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/0
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/1
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/2
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/3
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/4
+--- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData (0.07s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/0 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/1 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/2 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/3 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/4 (0.01s)
+=== RUN   TestWSMuxAnnouncementFailureCannotAcknowledgeAnotherOpen
+--- PASS: TestWSMuxAnnouncementFailureCannotAcknowledgeAnotherOpen (0.00s)
+=== RUN   TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata
+--- PASS: TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata (0.01s)
+=== RUN   TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites
+=== RUN   TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/legacy
+=== RUN   TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/generic
+--- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites (0.03s)
+    --- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/legacy (0.01s)
+    --- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/generic (0.01s)
+=== RUN   TestWSMuxSmallAndBulkFramesKeepTheirBoundaries
+--- PASS: TestWSMuxSmallAndBulkFramesKeepTheirBoundaries (0.02s)
+=== RUN   TestWSMuxClientControlFramesPreserveWireMessages
+--- PASS: TestWSMuxClientControlFramesPreserveWireMessages (0.01s)
+=== RUN   TestWSSMuxRecentBulkObservesBothDirectionsAndExpires
+--- PASS: TestWSSMuxRecentBulkObservesBothDirectionsAndExpires (0.01s)
+=== RUN   TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection
+=== RUN   TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/incoming
+=== RUN   TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/outgoing
+--- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection (0.03s)
+    --- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/incoming (0.01s)
+    --- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/outgoing (0.01s)
+=== RUN   TestWSSMuxRecentBulkDoesNotAccumulateAcrossIdlePeriods
+--- PASS: TestWSSMuxRecentBulkDoesNotAccumulateAcrossIdlePeriods (0.00s)
+=== RUN   TestWSMuxConcurrentCloseJoinsPhysicalClose
+--- PASS: TestWSMuxConcurrentCloseJoinsPhysicalClose (0.05s)
+=== RUN   TestWSMuxHeaderOnlyFailureClosesItsCarrier
+--- PASS: TestWSMuxHeaderOnlyFailureClosesItsCarrier (0.00s)
+=== RUN   TestWSMuxWindowUpdateFailureClosesItsCarrier
+--- PASS: TestWSMuxWindowUpdateFailureClosesItsCarrier (0.00s)
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/client
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/server
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/client
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/server
+--- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes (0.03s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/client (0.00s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/server (0.00s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/client (0.01s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/server (0.02s)
+=== RUN   TestWSMuxKeepsTheTighterFrameAndStreamWriteDeadlines
+--- PASS: TestWSMuxKeepsTheTighterFrameAndStreamWriteDeadlines (0.00s)
+=== RUN   TestWSMuxReportsIncompleteWireWrites
+--- PASS: TestWSMuxReportsIncompleteWireWrites (0.00s)
+=== RUN   TestWSMuxFrameRefreshesDoNotReapplyUnchangedSocketDeadlines
+--- PASS: TestWSMuxFrameRefreshesDoNotReapplyUnchangedSocketDeadlines (0.00s)
+=== RUN   TestWSMuxFailedDeadlineChangesAreRetried
+--- PASS: TestWSMuxFailedDeadlineChangesAreRetried (0.00s)
+=== RUN   TestWSMuxIncompleteThirdFrame
+--- PASS: TestWSMuxIncompleteThirdFrame (0.03s)
+=== RUN   TestWSMuxDigestTimeoutRecovery
+=== RUN   TestWSMuxDigestTimeoutRecovery/1-1
+=== RUN   TestWSMuxDigestTimeoutRecovery/1-0
+=== RUN   TestWSMuxDigestTimeoutRecovery/0-1
+--- PASS: TestWSMuxDigestTimeoutRecovery (0.24s)
+    --- PASS: TestWSMuxDigestTimeoutRecovery/1-1 (0.08s)
+    --- PASS: TestWSMuxDigestTimeoutRecovery/1-0 (0.08s)
+    --- PASS: TestWSMuxDigestTimeoutRecovery/0-1 (0.07s)
+=== RUN   TestWSMuxSessionSettingsValidateTheEffectiveFallbackConfig
+--- PASS: TestWSMuxSessionSettingsValidateTheEffectiveFallbackConfig (0.00s)
+=== RUN   TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears
+--- PASS: TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears (0.08s)
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/canceled_dial
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/expired_dial_budget
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/refreshed_decision
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/TLS_closed_by_peer
+--- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed (0.22s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/canceled_dial (0.00s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/expired_dial_budget (0.20s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/refreshed_decision (0.00s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/TLS_closed_by_peer (0.00s)
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/exact_endpoint
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/spaces_on_primary_and_route
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/mixed-case_primary
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/expanded_IPv6_backup_key
+--- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe (0.18s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/exact_endpoint (0.04s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/spaces_on_primary_and_route (0.05s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/mixed-case_primary (0.04s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/expanded_IPv6_backup_key (0.04s)
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/legacy_WS
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS_v2_small_window
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS_v2_small_window
+--- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility (0.46s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS (0.09s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/legacy_WS (0.02s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS (0.09s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS_v2_small_window (0.10s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS_v2_small_window (0.15s)
+=== RUN   TestWebSocketStreamHandlesMessageBoundariesAndPing
+--- PASS: TestWebSocketStreamHandlesMessageBoundariesAndPing (0.00s)
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/client
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/server
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/client
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/server
+--- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame (0.34s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/client (0.07s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/server (0.07s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/client (0.09s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/server (0.10s)
+=== RUN   TestWebSocketStreamKeepsTheFirstTerminalReadError
+=== RUN   TestWebSocketStreamKeepsTheFirstTerminalReadError/unexpected_text_followed_by_binary
+=== RUN   TestWebSocketStreamKeepsTheFirstTerminalReadError/peer_closed
+--- PASS: TestWebSocketStreamKeepsTheFirstTerminalReadError (0.00s)
+    --- PASS: TestWebSocketStreamKeepsTheFirstTerminalReadError/unexpected_text_followed_by_binary (0.00s)
+    --- PASS: TestWebSocketStreamKeepsTheFirstTerminalReadError/peer_closed (0.00s)
+=== RUN   TestWSMuxScatterGatherPreservesCallerBuffers
+--- PASS: TestWSMuxScatterGatherPreservesCallerBuffers (0.01s)
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16376; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/64KiB
+    ws_tls_size_test.go:130: payload 65536 -> 65528; TLS records 5 -> 4
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16368; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/32KiB
+    ws_tls_size_test.go:130: payload 32768 -> 32752; TLS records 3 -> 2
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/max
+    ws_tls_size_test.go:130: payload 65535 -> 65520; TLS records 6 -> 4
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16376; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/64KiB
+    ws_tls_size_test.go:130: payload 65536 -> 65528; TLS records 5 -> 4
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16368; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/32KiB
+    ws_tls_size_test.go:130: payload 32768 -> 32752; TLS records 3 -> 2
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/max
+    ws_tls_size_test.go:130: payload 65535 -> 65520; TLS records 6 -> 4
+--- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords (0.08s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/64KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/32KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/max (0.01s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/64KiB (0.01s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/32KiB (0.01s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/max (0.01s)
+=== RUN   TestWebSocketTLSSizePreservesSmallAndCustomLimits
+--- PASS: TestWebSocketTLSSizePreservesSmallAndCustomLimits (0.00s)
+=== RUN   TestWSSMuxRejectsOversizedUpgradeHeaders
+=== RUN   TestWSSMuxRejectsOversizedUpgradeHeaders//channel
+=== RUN   TestWSSMuxRejectsOversizedUpgradeHeaders//tunnel
+--- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders (0.06s)
+    --- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders//channel (0.03s)
+    --- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders//tunnel (0.03s)
+=== RUN   TestWSMuxNegotiationAndLegacyFallback
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/auto
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/old_preference
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/server_v1
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/server_v2
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/both_v1
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/both_v2
+--- PASS: TestWSMuxNegotiationAndLegacyFallback (0.01s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/auto (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/old_preference (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/server_v1 (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/server_v2 (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/both_v1 (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/both_v2 (0.00s)
+=== RUN   TestWSMuxRejectsIncompatibleOrMalformedNegotiation
+--- PASS: TestWSMuxRejectsIncompatibleOrMalformedNegotiation (0.00s)
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/both
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/legacy_server
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/unsolicited_response
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/floor_mismatch
+--- PASS: TestWSMuxLocalIdleRequiresMutualSupport (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/both (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/legacy_server (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/unsolicited_response (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/floor_mismatch (0.00s)
+=== RUN   TestWSMuxAdmissionMessage
+=== RUN   TestWSMuxAdmissionMessage/one-byte_confirmation
+=== RUN   TestWSMuxAdmissionMessage/empty
+=== RUN   TestWSMuxAdmissionMessage/wrong_byte
+=== RUN   TestWSMuxAdmissionMessage/extra_byte
+=== RUN   TestWSMuxAdmissionMessage/text
+--- PASS: TestWSMuxAdmissionMessage (0.01s)
+    --- PASS: TestWSMuxAdmissionMessage/one-byte_confirmation (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/empty (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/wrong_byte (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/extra_byte (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/text (0.00s)
+=== RUN   TestWSMuxLoopbackBackendUsesBothPortParities
+--- PASS: TestWSMuxLoopbackBackendUsesBothPortParities (0.00s)
+=== RUN   TestWSMuxLoopbackWindowScope
+=== RUN   TestWSMuxLoopbackWindowScope/127.0.0.1:8000
+=== RUN   TestWSMuxLoopbackWindowScope/[::1]:8000
+=== RUN   TestWSMuxLoopbackWindowScope/[::ffff:127.0.0.1]:8000
+=== RUN   TestWSMuxLoopbackWindowScope/127.0.0.1:8000#01
+=== RUN   TestWSMuxLoopbackWindowScope/192.0.2.1:8000
+=== RUN   TestWSMuxLoopbackWindowScope/example.org:8000
+--- PASS: TestWSMuxLoopbackWindowScope (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/127.0.0.1:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/[::1]:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/[::ffff:127.0.0.1]:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/127.0.0.1:8000#01 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/192.0.2.1:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/example.org:8000 (0.00s)
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/persistently_constrained_receiver
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/constrained_after_the_limit
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/wide_receiver_window
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/fast_acknowledgements
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/short_burst_of_receive_pressure
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/loss_recovery
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/new_observation_after_idle
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/missing_window_information_without_receive_pressure
+--- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/persistently_constrained_receiver (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/constrained_after_the_limit (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/wide_receiver_window (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/fast_acknowledgements (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/short_burst_of_receive_pressure (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/loss_recovery (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/new_observation_after_idle (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/missing_window_information_without_receive_pressure (0.00s)
+=== RUN   TestWSMuxBacklogAdaptsToPausedTCPReceiver
+--- PASS: TestWSMuxBacklogAdaptsToPausedTCPReceiver (0.32s)
+=== RUN   TestWSMuxBacklogAdaptsDuringFramedBulkWrites
+--- PASS: TestWSMuxBacklogAdaptsDuringFramedBulkWrites (0.78s)
+=== RUN   TestWSMuxBacklogSlowLink
+--- PASS: TestWSMuxBacklogSlowLink (0.00s)
+=== RUN   TestWSMuxBatchProgress
+--- PASS: TestWSMuxBatchProgress (0.00s)
+=== RUN   TestWSMuxBatchNegotiation
+--- PASS: TestWSMuxBatchNegotiation (0.00s)
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:19: set BP_WSSMUX_BUFFERED_SMALL_FRAMES=1
+--- SKIP: TestWSSMuxBufferedSmallFramesProfile (0.00s)
+=== RUN   TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked
+=== RUN   TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/first_read
+    wssmux_control_window_test.go:34: delivered inbound probe in 82.403µs with the outbound writer held
+=== RUN   TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/established_stream
+    wssmux_control_window_test.go:37: delivered inbound probe in 53.207µs with the outbound writer held
+--- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked (0.07s)
+    --- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/first_read (0.03s)
+    --- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/established_stream (0.04s)
+=== RUN   TestWSMuxWindowUpdatesCrossFullReceiveBudget
+--- PASS: TestWSMuxWindowUpdatesCrossFullReceiveBudget (0.05s)
+=== RUN   TestWSMuxReceivePressureAcrossStreams
+=== RUN   TestWSMuxReceivePressureAcrossStreams/v1_full_carrier_window
+=== RUN   TestWSMuxReceivePressureAcrossStreams/v2_full_carrier_window
+=== RUN   TestWSMuxReceivePressureAcrossStreams/v2_leaves_sibling_headroom
+--- PASS: TestWSMuxReceivePressureAcrossStreams (0.27s)
+    --- PASS: TestWSMuxReceivePressureAcrossStreams/v1_full_carrier_window (0.13s)
+    --- PASS: TestWSMuxReceivePressureAcrossStreams/v2_full_carrier_window (0.12s)
+    --- PASS: TestWSMuxReceivePressureAcrossStreams/v2_leaves_sibling_headroom (0.02s)
+=== RUN   TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket
+    wssmux_receive_pressure_test.go:174: released the silent WSSMux carrier after 300.679632ms
+--- PASS: TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket (0.31s)
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=false
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=false
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=false
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=false
+--- PASS: TestWebSocketUpgradeStopsWithItsAttempt (0.64s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=true (0.00s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=false (0.15s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=true (0.00s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=false (0.15s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=true (0.01s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=false (0.15s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=true (0.01s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=false (0.15s)
+PASS
+STATUS network 0
+RUN network ^Test(WSMux|WSSMux|MuxWrite|WatchedMux|WebSocket)
+=== RUN   TestWebSocketHealthBatchStartedBeforeControlReconnect
+=== RUN   TestWebSocketHealthBatchStartedBeforeControlReconnect/primary:443
+=== RUN   TestWebSocketHealthBatchStartedBeforeControlReconnect/backup:443
+--- PASS: TestWebSocketHealthBatchStartedBeforeControlReconnect (0.00s)
+    --- PASS: TestWebSocketHealthBatchStartedBeforeControlReconnect/primary:443 (0.00s)
+    --- PASS: TestWebSocketHealthBatchStartedBeforeControlReconnect/backup:443 (0.00s)
+=== RUN   TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns
+=== RUN   TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v1
+=== RUN   TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v2
+--- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns (0.00s)
+    --- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v1 (0.00s)
+    --- PASS: TestWatchedMuxKeepsAPeerReplyBeforeOpenReturns/v2 (0.00s)
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=false
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=true
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=false
+=== RUN   TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=true
+--- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish (0.01s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=false (0.00s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v1/copy=true (0.00s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=false (0.01s)
+    --- PASS: TestWatchedMuxKeepsBufferedBytesAfterBothDirectionsFinish/v2/copy=true (0.00s)
+=== RUN   TestWSMuxRTTSampleIgnoresLossRecovery
+--- PASS: TestWSMuxRTTSampleIgnoresLossRecovery (0.00s)
+=== RUN   TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog
+--- PASS: TestWSMuxPressureConfirmsOutstandingFastRetransmissionWithoutBacklog (0.00s)
+=== RUN   TestWSMuxPressureIgnoresRetransOutsideFastRecovery
+--- PASS: TestWSMuxPressureIgnoresRetransOutsideFastRecovery (0.00s)
+=== RUN   TestWSMuxPressureDistinguishesModerateQueueDelayOnHighRTTPath
+--- PASS: TestWSMuxPressureDistinguishesModerateQueueDelayOnHighRTTPath (0.00s)
+=== RUN   TestWSMuxTCPSnapshotFindsTheSocketUnderClientUpgradeAndTLS
+--- PASS: TestWSMuxTCPSnapshotFindsTheSocketUnderClientUpgradeAndTLS (0.00s)
+=== RUN   TestWSMuxPressureReusesTheTCPHandleAndToleratesClose
+--- PASS: TestWSMuxPressureReusesTheTCPHandleAndToleratesClose (0.25s)
+=== RUN   TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers
+--- PASS: TestWSMuxRTTEstimateRejectsSmallJitterAndRecovers (0.00s)
+=== RUN   TestWSMuxPressureWithUnavailableTCPInfo
+--- PASS: TestWSMuxPressureWithUnavailableTCPInfo (0.00s)
+=== RUN   TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory
+--- PASS: TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory (0.00s)
+=== RUN   TestWSMuxPressureFindsTheSocketUnderTLSAndDeadlineWrappers
+--- PASS: TestWSMuxPressureFindsTheSocketUnderTLSAndDeadlineWrappers (0.00s)
+=== RUN   TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst
+--- PASS: TestWSMuxPressureDoesNotReuseAHealthySampleAcrossANewUserBurst (0.00s)
+=== RUN   TestWatchedMuxRetiresAfterAShortVectorWrite
+--- PASS: TestWatchedMuxRetiresAfterAShortVectorWrite (0.00s)
+=== RUN   TestWatchedMuxTCPVectorPreservesFrames
+--- PASS: TestWatchedMuxTCPVectorPreservesFrames (0.00s)
+=== RUN   TestWatchedMuxTCPRoundTrip
+--- PASS: TestWatchedMuxTCPRoundTrip (0.03s)
+=== RUN   TestWatchedMuxRetiresAnIdleSessionOnPeerClose
+--- PASS: TestWatchedMuxRetiresAnIdleSessionOnPeerClose (0.00s)
+=== RUN   TestWatchedMuxInterruptsAStalledSocketWrite
+--- PASS: TestWatchedMuxInterruptsAStalledSocketWrite (0.03s)
+=== RUN   TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation
+--- PASS: TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation (0.05s)
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v1
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v2
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v1
+=== RUN   TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v2
+--- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes (0.03s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v1 (0.00s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=false/v2 (0.00s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v1 (0.01s)
+    --- PASS: TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes/tls=true/v2 (0.01s)
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/0
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/1
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/2
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/3
+=== RUN   TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/4
+--- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData (0.06s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/0 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/1 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/2 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/3 (0.01s)
+    --- PASS: TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData/4 (0.01s)
+=== RUN   TestWSMuxAnnouncementFailureCannotAcknowledgeAnotherOpen
+--- PASS: TestWSMuxAnnouncementFailureCannotAcknowledgeAnotherOpen (0.00s)
+=== RUN   TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata
+--- PASS: TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata (0.01s)
+=== RUN   TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites
+=== RUN   TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/legacy
+=== RUN   TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/generic
+--- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites (0.02s)
+    --- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/legacy (0.01s)
+    --- PASS: TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites/generic (0.01s)
+=== RUN   TestWSMuxSmallAndBulkFramesKeepTheirBoundaries
+--- PASS: TestWSMuxSmallAndBulkFramesKeepTheirBoundaries (0.01s)
+=== RUN   TestWSMuxClientControlFramesPreserveWireMessages
+--- PASS: TestWSMuxClientControlFramesPreserveWireMessages (0.01s)
+=== RUN   TestWSSMuxRecentBulkObservesBothDirectionsAndExpires
+--- PASS: TestWSSMuxRecentBulkObservesBothDirectionsAndExpires (0.01s)
+=== RUN   TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection
+=== RUN   TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/incoming
+=== RUN   TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/outgoing
+--- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection (0.03s)
+    --- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/incoming (0.01s)
+    --- PASS: TestWSSMuxRecentBulkSpansSmallFramesInEitherDirection/outgoing (0.01s)
+=== RUN   TestWSSMuxRecentBulkDoesNotAccumulateAcrossIdlePeriods
+--- PASS: TestWSSMuxRecentBulkDoesNotAccumulateAcrossIdlePeriods (0.00s)
+=== RUN   TestWSMuxConcurrentCloseJoinsPhysicalClose
+--- PASS: TestWSMuxConcurrentCloseJoinsPhysicalClose (0.05s)
+=== RUN   TestWSMuxHeaderOnlyFailureClosesItsCarrier
+--- PASS: TestWSMuxHeaderOnlyFailureClosesItsCarrier (0.00s)
+=== RUN   TestWSMuxWindowUpdateFailureClosesItsCarrier
+--- PASS: TestWSMuxWindowUpdateFailureClosesItsCarrier (0.00s)
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/client
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/server
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/client
+=== RUN   TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/server
+--- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes (0.03s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/client (0.00s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WS/server (0.00s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/client (0.01s)
+    --- PASS: TestWSMuxHeaderOnlyAndPayloadFramesKeepTheirBytes/WSS/server (0.01s)
+=== RUN   TestWSMuxKeepsTheTighterFrameAndStreamWriteDeadlines
+--- PASS: TestWSMuxKeepsTheTighterFrameAndStreamWriteDeadlines (0.00s)
+=== RUN   TestWSMuxReportsIncompleteWireWrites
+--- PASS: TestWSMuxReportsIncompleteWireWrites (0.00s)
+=== RUN   TestWSMuxFrameRefreshesDoNotReapplyUnchangedSocketDeadlines
+--- PASS: TestWSMuxFrameRefreshesDoNotReapplyUnchangedSocketDeadlines (0.00s)
+=== RUN   TestWSMuxFailedDeadlineChangesAreRetried
+--- PASS: TestWSMuxFailedDeadlineChangesAreRetried (0.00s)
+=== RUN   TestWSMuxIncompleteThirdFrame
+--- PASS: TestWSMuxIncompleteThirdFrame (0.03s)
+=== RUN   TestWSMuxDigestTimeoutRecovery
+=== RUN   TestWSMuxDigestTimeoutRecovery/1-1
+=== RUN   TestWSMuxDigestTimeoutRecovery/1-0
+=== RUN   TestWSMuxDigestTimeoutRecovery/0-1
+--- PASS: TestWSMuxDigestTimeoutRecovery (0.19s)
+    --- PASS: TestWSMuxDigestTimeoutRecovery/1-1 (0.06s)
+    --- PASS: TestWSMuxDigestTimeoutRecovery/1-0 (0.06s)
+    --- PASS: TestWSMuxDigestTimeoutRecovery/0-1 (0.07s)
+=== RUN   TestWSMuxSessionSettingsValidateTheEffectiveFallbackConfig
+--- PASS: TestWSMuxSessionSettingsValidateTheEffectiveFallbackConfig (0.00s)
+=== RUN   TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears
+--- PASS: TestWSSMuxDialsRecoverWhenTheConfiguredPrivateCAAppears (0.08s)
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/canceled_dial
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/expired_dial_budget
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/refreshed_decision
+=== RUN   TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/TLS_closed_by_peer
+--- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed (0.22s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/canceled_dial (0.01s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/expired_dial_budget (0.20s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/refreshed_decision (0.00s)
+    --- PASS: TestWSSMuxTLSFailureOnlyClearsTheALPNDecisionItUsed/TLS_closed_by_peer (0.00s)
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/exact_endpoint
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/spaces_on_primary_and_route
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/mixed-case_primary
+=== RUN   TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/expanded_IPv6_backup_key
+--- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe (0.13s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/exact_endpoint (0.03s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/spaces_on_primary_and_route (0.03s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/mixed-case_primary (0.03s)
+    --- PASS: TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe/expanded_IPv6_backup_key (0.04s)
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/legacy_WS
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS_v2_small_window
+=== RUN   TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS_v2_small_window
+--- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility (0.36s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS (0.06s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/legacy_WS (0.02s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS (0.08s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WS_v2_small_window (0.09s)
+    --- PASS: TestWSMuxBinaryStreamAndLegacyCompatibility/framed_WSS_v2_small_window (0.10s)
+=== RUN   TestWebSocketStreamHandlesMessageBoundariesAndPing
+--- PASS: TestWebSocketStreamHandlesMessageBoundariesAndPing (0.00s)
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/client
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/server
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/client
+=== RUN   TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/server
+--- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame (0.33s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/client (0.08s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSMux/server (0.07s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/client (0.08s)
+    --- PASS: TestWSMuxStreamDeadlineInterruptsBlockedFrame/WSSMux/server (0.08s)
+=== RUN   TestWebSocketStreamKeepsTheFirstTerminalReadError
+=== RUN   TestWebSocketStreamKeepsTheFirstTerminalReadError/unexpected_text_followed_by_binary
+=== RUN   TestWebSocketStreamKeepsTheFirstTerminalReadError/peer_closed
+--- PASS: TestWebSocketStreamKeepsTheFirstTerminalReadError (0.00s)
+    --- PASS: TestWebSocketStreamKeepsTheFirstTerminalReadError/unexpected_text_followed_by_binary (0.00s)
+    --- PASS: TestWebSocketStreamKeepsTheFirstTerminalReadError/peer_closed (0.00s)
+=== RUN   TestWSMuxScatterGatherPreservesCallerBuffers
+--- PASS: TestWSMuxScatterGatherPreservesCallerBuffers (0.01s)
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16376; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/64KiB
+    ws_tls_size_test.go:130: payload 65536 -> 65528; TLS records 5 -> 4
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16368; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/32KiB
+    ws_tls_size_test.go:130: payload 32768 -> 32752; TLS records 3 -> 2
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/max
+    ws_tls_size_test.go:130: payload 65535 -> 65520; TLS records 6 -> 4
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16376; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/64KiB
+    ws_tls_size_test.go:130: payload 65536 -> 65528; TLS records 5 -> 4
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/16KiB
+    ws_tls_size_test.go:130: payload 16384 -> 16368; TLS records 2 -> 1
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/32KiB
+    ws_tls_size_test.go:130: payload 32768 -> 32752; TLS records 3 -> 2
+=== RUN   TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/max
+    ws_tls_size_test.go:130: payload 65535 -> 65520; TLS records 6 -> 4
+--- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords (0.06s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSS/64KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/32KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/server/WSSMux/max (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSS/64KiB (0.01s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/16KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/32KiB (0.00s)
+    --- PASS: TestWebSocketTLSFramesAvoidTinyTrailingRecords/client/WSSMux/max (0.01s)
+=== RUN   TestWebSocketTLSSizePreservesSmallAndCustomLimits
+--- PASS: TestWebSocketTLSSizePreservesSmallAndCustomLimits (0.00s)
+=== RUN   TestWSSMuxRejectsOversizedUpgradeHeaders
+=== RUN   TestWSSMuxRejectsOversizedUpgradeHeaders//channel
+=== RUN   TestWSSMuxRejectsOversizedUpgradeHeaders//tunnel
+--- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders (0.05s)
+    --- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders//channel (0.02s)
+    --- PASS: TestWSSMuxRejectsOversizedUpgradeHeaders//tunnel (0.03s)
+=== RUN   TestWSMuxNegotiationAndLegacyFallback
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/auto
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/old_preference
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/server_v1
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/server_v2
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/both_v1
+=== RUN   TestWSMuxNegotiationAndLegacyFallback/both_v2
+--- PASS: TestWSMuxNegotiationAndLegacyFallback (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/auto (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/old_preference (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/server_v1 (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/server_v2 (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/both_v1 (0.00s)
+    --- PASS: TestWSMuxNegotiationAndLegacyFallback/both_v2 (0.00s)
+=== RUN   TestWSMuxRejectsIncompatibleOrMalformedNegotiation
+--- PASS: TestWSMuxRejectsIncompatibleOrMalformedNegotiation (0.00s)
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/both
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/legacy_server
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/unsolicited_response
+=== RUN   TestWSMuxLocalIdleRequiresMutualSupport/floor_mismatch
+--- PASS: TestWSMuxLocalIdleRequiresMutualSupport (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/both (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/legacy_server (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/unsolicited_response (0.00s)
+    --- PASS: TestWSMuxLocalIdleRequiresMutualSupport/floor_mismatch (0.00s)
+=== RUN   TestWSMuxAdmissionMessage
+=== RUN   TestWSMuxAdmissionMessage/one-byte_confirmation
+=== RUN   TestWSMuxAdmissionMessage/empty
+=== RUN   TestWSMuxAdmissionMessage/wrong_byte
+=== RUN   TestWSMuxAdmissionMessage/extra_byte
+=== RUN   TestWSMuxAdmissionMessage/text
+--- PASS: TestWSMuxAdmissionMessage (0.03s)
+    --- PASS: TestWSMuxAdmissionMessage/one-byte_confirmation (0.03s)
+    --- PASS: TestWSMuxAdmissionMessage/empty (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/wrong_byte (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/extra_byte (0.00s)
+    --- PASS: TestWSMuxAdmissionMessage/text (0.00s)
+=== RUN   TestWSMuxLoopbackBackendUsesBothPortParities
+--- PASS: TestWSMuxLoopbackBackendUsesBothPortParities (0.01s)
+=== RUN   TestWSMuxLoopbackWindowScope
+=== RUN   TestWSMuxLoopbackWindowScope/127.0.0.1:8000
+=== RUN   TestWSMuxLoopbackWindowScope/[::1]:8000
+=== RUN   TestWSMuxLoopbackWindowScope/[::ffff:127.0.0.1]:8000
+=== RUN   TestWSMuxLoopbackWindowScope/127.0.0.1:8000#01
+=== RUN   TestWSMuxLoopbackWindowScope/192.0.2.1:8000
+=== RUN   TestWSMuxLoopbackWindowScope/example.org:8000
+--- PASS: TestWSMuxLoopbackWindowScope (0.01s)
+    --- PASS: TestWSMuxLoopbackWindowScope/127.0.0.1:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/[::1]:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/[::ffff:127.0.0.1]:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/127.0.0.1:8000#01 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/192.0.2.1:8000 (0.00s)
+    --- PASS: TestWSMuxLoopbackWindowScope/example.org:8000 (0.00s)
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/persistently_constrained_receiver
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/constrained_after_the_limit
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/wide_receiver_window
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/fast_acknowledgements
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/short_burst_of_receive_pressure
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/loss_recovery
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/new_observation_after_idle
+=== RUN   TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/missing_window_information_without_receive_pressure
+--- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/persistently_constrained_receiver (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/constrained_after_the_limit (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/wide_receiver_window (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/fast_acknowledgements (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/short_burst_of_receive_pressure (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/loss_recovery (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/new_observation_after_idle (0.00s)
+    --- PASS: TestWSMuxBacklogPolicyProtectsWideAndRecoveringCarriers/missing_window_information_without_receive_pressure (0.00s)
+=== RUN   TestWSMuxBacklogAdaptsToPausedTCPReceiver
+--- PASS: TestWSMuxBacklogAdaptsToPausedTCPReceiver (0.21s)
+=== RUN   TestWSMuxBacklogAdaptsDuringFramedBulkWrites
+--- PASS: TestWSMuxBacklogAdaptsDuringFramedBulkWrites (0.74s)
+=== RUN   TestWSMuxBacklogSlowLink
+--- PASS: TestWSMuxBacklogSlowLink (0.00s)
+=== RUN   TestWSMuxBatchProgress
+--- PASS: TestWSMuxBatchProgress (0.00s)
+=== RUN   TestWSMuxBatchNegotiation
+--- PASS: TestWSMuxBatchNegotiation (0.00s)
+=== RUN   TestWSSMuxBufferedSmallFramesProfile
+    wssmux_buffered_frames_profile_test.go:19: set BP_WSSMUX_BUFFERED_SMALL_FRAMES=1
+--- SKIP: TestWSSMuxBufferedSmallFramesProfile (0.00s)
+=== RUN   TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked
+=== RUN   TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/first_read
+    wssmux_control_window_test.go:34: delivered inbound probe in 109.657µs with the outbound writer held
+=== RUN   TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/established_stream
+    wssmux_control_window_test.go:37: delivered inbound probe in 116.091µs with the outbound writer held
+--- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked (0.07s)
+    --- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/first_read (0.03s)
+    --- PASS: TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked/established_stream (0.03s)
+=== RUN   TestWSMuxWindowUpdatesCrossFullReceiveBudget
+--- PASS: TestWSMuxWindowUpdatesCrossFullReceiveBudget (0.04s)
+=== RUN   TestWSMuxReceivePressureAcrossStreams
+=== RUN   TestWSMuxReceivePressureAcrossStreams/v1_full_carrier_window
+=== RUN   TestWSMuxReceivePressureAcrossStreams/v2_full_carrier_window
+=== RUN   TestWSMuxReceivePressureAcrossStreams/v2_leaves_sibling_headroom
+--- PASS: TestWSMuxReceivePressureAcrossStreams (0.27s)
+    --- PASS: TestWSMuxReceivePressureAcrossStreams/v1_full_carrier_window (0.13s)
+    --- PASS: TestWSMuxReceivePressureAcrossStreams/v2_full_carrier_window (0.12s)
+    --- PASS: TestWSMuxReceivePressureAcrossStreams/v2_leaves_sibling_headroom (0.02s)
+=== RUN   TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket
+    wssmux_receive_pressure_test.go:174: released the silent WSSMux carrier after 300.51139ms
+--- PASS: TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket (0.32s)
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=false
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=false
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=false
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=true
+=== RUN   TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=false
+--- PASS: TestWebSocketUpgradeStopsWithItsAttempt (0.65s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=true (0.00s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/ws/cancel=false (0.15s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=true (0.00s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wsmux/cancel=false (0.15s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=true (0.02s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wss/cancel=false (0.15s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=true (0.02s)
+    --- PASS: TestWebSocketUpgradeStopsWithItsAttempt/wssmux/cancel=false (0.15s)
+PASS
+STATUS network 0
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking/ws
+14-Dec 09:43:23 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:24 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:24 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:24 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:24 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:24 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:24 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+    churn_test.go:71: resources after first and eighth client: {goroutines:27 openFiles:8} -> {goroutines:27 openFiles:8}
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking/wssmux
+14-Dec 09:43:25 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:26 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+    churn_test.go:71: resources after first and eighth client: {goroutines:30 openFiles:8} -> {goroutines:30 openFiles:8}
+--- PASS: TestAServerOutlivesItsClientsWithoutLeaking (3.48s)
+    --- PASS: TestAServerOutlivesItsClientsWithoutLeaking/ws (1.84s)
+    --- PASS: TestAServerOutlivesItsClientsWithoutLeaking/wssmux (1.64s)
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking/ws
+14-Dec 09:43:27 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:27 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:28 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:28 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:28 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:28 [[31mERROR[0m] tunnel server dialer: context canceled
+14-Dec 09:43:28 [[31mERROR[0m] tunnel server dialer: context canceled
+14-Dec 09:43:28 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:28 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:28 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+    churn_test.go:71: resources after first and eighth client: {goroutines:29 openFiles:8} -> {goroutines:28 openFiles:8}
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking/wssmux
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:30 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+    churn_test.go:71: resources after first and eighth client: {goroutines:30 openFiles:8} -> {goroutines:30 openFiles:8}
+--- PASS: TestAServerOutlivesItsClientsWithoutLeaking (3.99s)
+    --- PASS: TestAServerOutlivesItsClientsWithoutLeaking/ws (2.10s)
+    --- PASS: TestAServerOutlivesItsClientsWithoutLeaking/wssmux (1.88s)
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking/ws
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:31 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+    churn_test.go:71: resources after first and eighth client: {goroutines:29 openFiles:8} -> {goroutines:28 openFiles:8}
+=== RUN   TestAServerOutlivesItsClientsWithoutLeaking/wssmux
+14-Dec 09:43:32 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+14-Dec 09:43:33 [[31mERROR[0m] failed to read from the control channel: websocket: close 1006 (abnormal closure): unexpected EOF
+    churn_test.go:71: resources after first and eighth client: {goroutines:31 openFiles:8} -> {goroutines:30 openFiles:8}
+--- PASS: TestAServerOutlivesItsClientsWithoutLeaking (3.47s)
+    --- PASS: TestAServerOutlivesItsClientsWithoutLeaking/ws (1.59s)
+    --- PASS: TestAServerOutlivesItsClientsWithoutLeaking/wssmux (1.88s)
+PASS
+GUEST_RESULT 0
+[   48.070120] reboot: Power down

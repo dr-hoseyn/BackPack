@@ -1,0 +1,19 @@
+[    0.008000] Kernel panic - not syncing: IO-APIC + timer doesn't work!  Boot with apic=debug and send a report.  Then try booting with the 'noapic' option.
+[    0.008000] CPU: 0 UID: 0 PID: 0 Comm: swapper/0 Not tainted 6.18.60-0-virt #1-Alpine PREEMPT(none) 
+[    0.008000] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org 04/01/2014
+[    0.008000] Call Trace:
+[    0.008000]  <TASK>
+[    0.008000]  dump_stack_lvl+0x5d/0x90
+[    0.008000]  vpanic+0xd6/0x2d0
+[    0.008000]  panic+0x66/0x66
+[    0.008000]  setup_IO_APIC+0xc69/0xd90
+[    0.008000]  ? _raw_spin_unlock_irqrestore+0x1c/0x50
+[    0.008000]  ? clear_IO_APIC_pin+0x118/0x260
+[    0.008000]  apic_intr_mode_init+0x1ba/0x1e0
+[    0.008000]  x86_late_time_init+0x47/0xb0
+[    0.008000]  start_kernel+0x6ea/0x780
+[    0.008000]  x86_64_start_reservations+0x24/0x30
+[    0.008000]  x86_64_start_kernel+0xc7/0xd0
+[    0.008000]  common_startup_64+0x13b/0x148
+[    0.008000]  </TASK>
+[    0.008000] Rebooting in 1 seconds..
