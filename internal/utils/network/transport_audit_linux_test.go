@@ -23,7 +23,10 @@ type auditReceipt struct {
 	Written, Received, AckWritten, AckRead int
 	StallUS                                int64
 	AckTimeout                             bool
-	WriteError, ReadError                  string
+	// Times relative to the transaction start. A zero value means the
+	// corresponding event was not observed.
+	FirstPayloadUS, LastPayloadUS, WriteReturnUS, DigestSentUS, DigestReadUS int64
+	WriteError, ReadError                                                    string
 }
 
 // One reader and one writer per endpoint. In duplex the digest must
@@ -46,10 +49,14 @@ func auditEndpoint(c net.Conn, send, expected []byte, buf []byte, start time.Tim
 		}
 		if send != nil {
 			r.Written = write(send)
+			r.WriteReturnUS = time.Since(start).Microseconds()
 		}
 		if expected != nil && r.WriteError == "" {
 			if sum, ok := <-ack; ok {
 				r.AckWritten = write(sum[:])
+				if r.AckWritten == len(sum) && r.WriteError == "" {
+					r.DigestSentUS = time.Since(start).Microseconds()
+				}
 			}
 		}
 	}()
@@ -61,6 +68,12 @@ func auditEndpoint(c net.Conn, send, expected []byte, buf []byte, start time.Tim
 			now := time.Now()
 			r.StallUS = max(r.StallUS, now.Sub(last).Microseconds())
 			last = now
+			if k > 0 && !receipt {
+				if n == 0 {
+					r.FirstPayloadUS = now.Sub(start).Microseconds()
+				}
+				r.LastPayloadUS = now.Sub(start).Microseconds()
+			}
 			n += k
 			if e != nil && n < len(b) {
 				r.AckTimeout = receipt && os.IsTimeout(e)
@@ -88,6 +101,9 @@ func auditEndpoint(c net.Conn, send, expected []byte, buf []byte, start time.Tim
 	if e == nil && send != nil {
 		var got [32]byte
 		r.AckRead, e = read(got[:], true)
+		if e == nil {
+			r.DigestReadUS = time.Since(start).Microseconds()
+		}
 		if e == nil && got != sha256.Sum256(send) {
 			e = fmt.Errorf("digest mismatch")
 		}
@@ -242,7 +258,9 @@ func TestTransportAudit(t *testing.T) {
 				"cpu_ns": cpu, "heap": m1.HeapAlloc, "rss_kb": procValue("/proc/self/status", "VmRSS"),
 				"allocs": m1.Mallocs - m0.Mallocs, "gc": m1.NumGC - m0.NumGC, "fds": len(fds),
 				"goroutines": runtime.NumGoroutine(), "retrans": ret1 - ret0,
-				"paths": paths, "end_paths": end, "verified": verified})
+				"timeouts": after["TcpExt:TCPTimeouts"] - before["TcpExt:TCPTimeouts"],
+				"probes":   after["TcpExt:TCPLossProbes"] - before["TcpExt:TCPLossProbes"],
+				"paths":    paths, "end_paths": end, "verified": verified})
 			if !verified || e != nil || !k0 || !k1 || strict && len(end) != 1 {
 				t.Errorf("%s/%d verified=%t counters=%v/%v paths=%v err=%v", dir, size, verified, k0, k1, end, e)
 			}

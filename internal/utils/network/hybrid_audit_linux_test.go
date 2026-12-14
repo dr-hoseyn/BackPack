@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"os/exec"
 	"runtime"
 	"strconv"
 	"sync"
@@ -206,4 +207,83 @@ func TestHybridCancelChurn(t *testing.T) {
 			t.Fatalf("fd %d -> %d, goroutines %d -> %d", fd, endFD, g, endG)
 		}
 	}
+}
+
+// Reproduce a missing application digest independently of an incomplete
+// payload. The sender must time out despite a successful receiver Write.
+// This is deliberate fault injection, never a successful benchmark sample.
+func TestHybridDigestReturnCut(t *testing.T) {
+	if os.Getenv("HY_ISOLATED") != "1" || os.Getenv("HY_DIGEST_CUT") != "1" {
+		t.Skip("requires isolated c1 return path")
+	}
+	p := makeHybridPair(t, "hybrid")
+	defer p.close()
+	if paths := auditPaths(t, p, true); len(paths) != 1 {
+		t.Fatal(paths)
+	}
+	sender, receiver := auditOpen(t, p)
+	defer sender.Close()
+	defer receiver.Close()
+	payload := make([]byte, 1<<20)
+	rand.New(rand.NewSource(317)).Read(payload)
+	want := sha256.Sum256(payload)
+	by := time.Now().Add(10 * time.Second)
+	for _, c := range []net.Conn{sender, receiver} {
+		if e := c.SetDeadline(by); e != nil {
+			t.Fatal(e)
+		}
+	}
+	sent := make(chan error, 1)
+	go func() {
+		n, e := sender.Write(payload)
+		if e == nil && n != len(payload) {
+			e = io.ErrShortWrite
+		}
+		sent <- e
+	}()
+	body := make([]byte, len(payload))
+	n, e := io.ReadFull(receiver, body)
+	if e != nil {
+		t.Fatal(n, e)
+	}
+	if e = <-sent; e != nil {
+		t.Fatal(e)
+	}
+	digest := sha256.Sum256(body)
+	if digest != want {
+		t.Fatal("corrupt payload")
+	}
+	// The namespace is discarded by the harness even if an assertion fails.
+	shape := func(loss string) {
+		if out, e := exec.Command("tc", "qdisc", "replace", "dev", "c1", "root", "netem", "loss", loss).CombinedOutput(); e != nil {
+			t.Fatalf("tc %v %s", e, out)
+		}
+	}
+	before := auditPaths(t, p, true)[0]
+	shape("100%")
+	if n, e := receiver.Write(digest[:]); n != len(digest) || e != nil {
+		t.Fatal(n, e)
+	}
+	if e := sender.SetReadDeadline(time.Now().Add(time.Second)); e != nil {
+		t.Fatal(e)
+	}
+	var got [sha256.Size]byte
+	if n, e := io.ReadFull(sender, got[:]); n != 0 || !os.IsTimeout(e) {
+		t.Fatalf("digest crossed outage: %d %v", n, e)
+	}
+	during := auditPaths(t, p, true)[0]
+	t.Logf("return cut payload=%d local_digest=32 remote_digest=0 before=%+v during=%+v", n, before, during)
+	if during.Retrans <= before.Retrans {
+		t.Fatal("no retransmission during outage")
+	}
+	shape("0%")
+	// Observe a late digest on the same connection only for diagnosis.
+	// Keep the original overall deadline and never resubmit the payload.
+	if e := sender.SetReadDeadline(by); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := io.ReadFull(sender, got[:]); e != nil || got != want {
+		t.Fatal("late digest", e)
+	}
+	t.Logf("return restored remote_digest=32 after=%+v", auditPaths(t, p, true)[0])
 }

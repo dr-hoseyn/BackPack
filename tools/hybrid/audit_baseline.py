@@ -39,7 +39,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
   c,e:=d.DialContext(ctx,"tcp4",addr)
   if e==nil {
    raw=c.(*net.TCPConn)
-   if e=labCheckCubic(c,"client");e!=nil{c.Close();return nil,e}
+   if e=labCheckCC(c,"client");e!=nil{c.Close();return nil,e}
   }
   return c,e
  })

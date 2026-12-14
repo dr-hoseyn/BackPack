@@ -115,7 +115,7 @@ CGO_ENABLED=0 go test -c -ldflags="-s -w" -o "$d/net.test" ./internal/utils/netw
 cp tools/hybrid/{controlled_lab,transport_audit}.sh "$d/"
 cd "$d"
 export HY_BIN="$d/net.test" HY_BASE="$d/base.test" HY_ISOLATED=1
-for profile in clean mild medium severe hold10 hold25 dual echo tail regress wancontrol wanlab
+for profile in clean mild medium severe hold10 hold25 dual echo tail regress returncut wancontrol wanlab
 do
   status=0
   HY_PROFILES="$profile" unshare -mn sh ./controlled_lab.sh audit >"$profile.log" 2>&1 || status=$?
@@ -128,7 +128,8 @@ privileges. Use Bash for the commands above. Keep the logs even on failure.
 Each process has a 220 s test deadline and 230 s external kill limit or
 less. The digest transaction deadline is 10 s. A nonzero exit is expected
 if a transaction fails. Use the data branch's `analyze.py` next to the
-logs named `lab13*.log`. The console logs include individual measurements
+logs named `lab13*.log` for the first audit or `lab14*.log` for the
+congestion follow-up. The console logs include individual measurements
 and failure stages. The `original` arm requires the archived release binary.
 `hybrid-tcp` exists only in the test fixture. It runs the optimized paths
 without requesting MPTCP. The strict arm requires successful MPTCP inspection.
@@ -175,17 +176,51 @@ manifest="$PWD/tools/hybrid/results.sha256"
 (cd "$dest/tools/hybrid" && sha256sum -c "$manifest")
 ```
 
+## Comparing congestion policies
+
+The audit defaults to CUBIC at both endpoints. To run matched BBR instead,
+make BBR available inside the disposable guest and export `HY_AUDIT_CC=bbr`
+before the profile loop. Both socket algorithms are checked after connection.
+Add `full93` to include all sizes and duplex at 93 ms RTT and 5% loss.
+The shorter `wanlab` isolates the historical one-way 64 KiB and 1 MiB cases.
+With BBR available, add `policy` to the loop to run paired strict Hybrid
+trials at 93 ms nominal RTT with 5% loss. This profile fixes the server
+algorithm at BBR and uses the actual automatic dial policy on the client.
+It compares the default client with an explicit BBR request, using identical
+sender settings, payloads and transaction deadlines in each pair.
+
+The JSON events report first and last payload progress, payload Write
+return, completed digest Write and full digest read in microseconds from
+the common transaction start. A zero timestamp means the event was absent.
+A digest read deadline can coincide with an incomplete payload. Check
+`Received`, `AckWritten`, `WriteError` and `ReadError` before diagnosing
+a lost ACK. Kernel timeout and probe deltas cover both namespaces.
+
+The `returncut` regression deliberately drops the client return path
+after the receiver verifies one MiB. The sender must observe a one-second
+read timeout and no digest bytes. The harness restores the link and
+checks the late digest under the original ten-second overall deadline.
+This fault test is separate from all transfer success rates.
+
 ## Automatic Hybrid
 
 For an isolated trial, set `BP_HYBRID_AUTO=1` on both endpoints of mode C
 with negotiated framed smux v2. Set the client pool floor to 2 and allow a
 ceiling of 16 to reproduce the full tested range. Lower ceilings still cap
-the target. For the other independent switches it used
+the target. For the other independent switches the trial used
 `BP_HYBRID_COMPACT=1`, `BP_HYBRID_SHORT_WRITES=1` and
-`BP_HYBRID_GROW_WINDOW=1`. Auto overrides the Hybrid CC hint with CUBIC on
-new data dials and controls direct batching, medium-frame ownership and
-yielding per session. Unset AUTO to use the previous manual settings.
-No new framing is required.
+`BP_HYBRID_GROW_WINDOW=1`. Auto controls direct batching, medium-frame
+ownership and yielding per session. Unset AUTO for manual settings.
+
+Auto requests CUBIC on new strict Hybrid data dials by default. To test
+BBR on a high-delay lossy route while keeping automatic pool sizing and
+batching enabled, set `BP_HYBRID_AUTO_CC=bbr` on the client. Unset it to
+restore the previous behavior. Other values select the original CUBIC
+policy. The manual `BP_HYBRID_CC` setting remains independent. No existing
+socket, control channel, listener or ordinary WSSMux dial changes. The
+server retains its own global TCP setting. Linux congestion control is a
+best-effort hint. Check the active algorithm at both endpoints. Strict
+MPTCP verification remains mandatory even when BBR is unavailable.
 
 The client samples up to 16 active carrier sockets per sizing tick outside
 the session registry lock. It uses the lowest positive subflow RTT and the

@@ -11,6 +11,9 @@ export HY_STREAM_WINDOW=1048576 HY_FRAME_SIZE=65535 HY_CARRIERS=14
 export BP_HYBRID_SHORT_WRITES=1 BP_HYBRID_GROW_WINDOW=1
 export HY_CASE HY_N HY_SIZE HY_TIME HY_MODE HY_LAB_LOSS HY_LAB_SEED
 ulimit -n 131072
+if [ "${1:-}" != audit ]; then HY_AUDIT_CC=cubic; fi
+export HY_AUDIT_CC="${HY_AUDIT_CC:-cubic}"
+case "$HY_AUDIT_CC" in cubic|bbr) ;; *) exit 2;; esac
 export HY_CHECK_CUBIC=1 BP_HYBRID_AUTO=1 BP_HYBRID_COMPACT=1 HY_PILOT=1
 export HY_LAB_LOSS="" HY_LAB_SEED=""
 mount --make-rprivate /
@@ -38,8 +41,8 @@ setup() {
     echo 1 >/proc/sys/net/mptcp/enabled
     echo "1024 65535" >/proc/sys/net/ipv4/ip_local_port_range
     ip mptcp limits set subflows 0 add_addr_accepted 0
-    echo cubic >/proc/sys/net/ipv4/tcp_congestion_control
-    test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = cubic
+    echo "$HY_AUDIT_CC" >/proc/sys/net/ipv4/tcp_congestion_control
+    test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = "$HY_AUDIT_CC"
     test "$(cat /proc/sys/net/ipv4/tcp_rto_min_us)" = 200000'
   seed=$((rep*113+52))
   if [ "$side" = server ]; then seed=$((seed+523)); fi

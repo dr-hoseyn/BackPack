@@ -38,15 +38,27 @@ type hybridPair struct {
 // underlying TCPConn must stay visible for strict MPTCP verification.
 type labCCListener struct{ net.Listener }
 
-func labCheckCubic(c net.Conn, side string) error {
+func labExpectedCC(side string) string {
+	// The auto-policy control keeps the listener fixed at BBR while
+	// letting the real Hybrid dial policy choose the client algorithm.
+	if side == "client" && os.Getenv("HY_AUDIT_MATRIX") == "1" && os.Getenv("HY_AUTO_PAIR") == "default" {
+		return "cubic"
+	}
+	if os.Getenv("HY_AUDIT_MATRIX") == "1" && os.Getenv("HY_AUDIT_CC") == "bbr" {
+		return "bbr"
+	}
+	return "cubic"
+}
+
+func labCheckCC(c net.Conn, side string) error {
 	tcp, ok := c.(*net.TCPConn)
 	if !ok {
 		return fmt.Errorf("expected TCP socket on %s, got %T", side, c)
 	}
 	cc := labCongestion(tcp)
 	fmt.Printf("LAB_CC %s %s\n", side, cc)
-	if cc != "cubic" {
-		return fmt.Errorf("expected cubic on %s, got %s", side, cc)
+	if want := labExpectedCC(side); cc != want {
+		return fmt.Errorf("expected %s on %s, got %s", want, side, cc)
 	}
 	return nil
 }
@@ -54,7 +66,7 @@ func labCheckCubic(c net.Conn, side string) error {
 func (l labCCListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err == nil {
-		if err = labCheckCubic(c, "server"); err != nil {
+		if err = labCheckCC(c, "server"); err != nil {
 			c.Close()
 			return nil, err
 		}
@@ -77,7 +89,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 			return wrap(l), addr
 		})
 		if controlled {
-			if err := labCheckCubic(raw, "client"); err != nil {
+			if err := labCheckCC(raw, "client"); err != nil {
 				a.Close()
 				b.Close()
 				t.Fatal(err)
@@ -100,12 +112,12 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 	t.Cleanup(func() { l.Close() })
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		cc := hybridCongestion(optimized)
-		if controlled {
-			cc = "cubic"
+		if controlled && os.Getenv("HY_AUTO_PAIR") == "" {
+			cc = labExpectedCC("client")
 		}
 		c, err := tcpDialerVia(ctx, &Outbound{MPTCP: multi, MPTCPRequired: multi}, addr, 10*time.Second, 30*time.Second, true, 1, 0, 0, 0, false, cc)
 		if err == nil && controlled {
-			if err = labCheckCubic(c, "client"); err != nil {
+			if err = labCheckCC(c, "client"); err != nil {
 				c.Close()
 				return nil, err
 			}
