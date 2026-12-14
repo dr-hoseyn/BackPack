@@ -1,10 +1,106 @@
 # BackPack PR 317 performance and reliability audit
 
-13 December 2026 • original WSSMux f7c84a5f • primary matrix 8cb624e4 • admission, instrumentation and release comparison a3291480
+14 December 2026 • original WSSMux f7c84a5f • primary matrix 8cb624e4 • admission, instrumentation and release comparison a3291480
 
-## Deployment decision
+## Delivery audit on 14 December 2026
 
-Keep the PR open. Hybrid is a candidate for high fan-out and large transfers. The real single-interface route favored TLS Mux for short exchanges and large encrypted downloads. All four modes stalled on uploads of 64 KiB or more in the follow-up. The virtual runs show a real advantage in some workloads, but upload variability, download write latency, memory use and asymmetric links remain concerns. Keep WSSMux available on networks without negotiated MPTCP. No production default changed.
+**NOT READY**. Keep the existing WSSMux default and the explicit strict MPTCP switch. On the high-delay loss test Hybrid missed six of six 1 MiB deadlines. Each TCP control missed four of six. The historical WAN failures still block release. All traffic stayed in the isolated guest. No independent physical interfaces were available.
+
+[Run summaries](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/runs.csv) · [Per-size and direction medians](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/medians.csv) · [Every failed transfer](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/failed.json) · [Measurements, checksums and analysis](https://github.com/dr-hoseyn/BackPack/tree/7fac8126376492a4cea30c52371d14f26764f48f/production-audit) · [Reproduction](README.md#reproduce-the-delivery-audit)
+
+### What changed since f35cdf91
+
+The PR base is v1.29.1 at f7c84a5f. The changes from 115d6460 through f35cdf91 concerned evidence and fixtures. This round measured the production code at c709fab4 with the delivery fixtures in 77347c1a and the lossless control in fd226493. Two changes affect runtime error handling. Neither changes the wire, defaults, window sizes, deadlines, pool policy or Linux scheduler.
+
+| Reproducer | Before | After |
+|---|---|---|
+| Wrapped connection returns a short first TLS record with nil error | The generic Buffers loop also sent three bytes of the tail after the gap | One call, zero tail bytes, sticky short-write error. Native TCP keeps writev |
+| Peer credits four bytes after accepting a three-byte prefix | smux reported zero and ErrConsumed | smux reports three and ErrConsumed, preserving the retry offset |
+
+Both reproductions failed before their respective fixes and passed 50 consecutive checks afterward. The initial credit test also woke on SetReadDeadline. A separate timer removed that false signal, then the original failure was reproduced again. All attempts are retained. The controls compare complete implementations. No throughput change is attributed to these two exceptional paths.
+
+### Virtual links and transaction accounting
+
+An isolated Linux 6.18.60 guest with eight vCPUs ran both endpoints and the generator. One TLS 1.3 carrier, negotiated binary WebSocket, smux v2, 1 MiB stream window, 32 MiB session budget and verified CUBIC on both sockets. The original binary used the release source plus test helpers. Optimized TCP and strict Hybrid used identical owned writes, compact batching, growth and responder yield flags. The optimized TCP arm is a test control. Automatic selection was disabled. TCP sockets were checked for absence of MPTCP. Strict sockets required the MPTCP protocol, peer key, no fallback and established TCP_INFO subflows. Each matrix observation had one established subflow for Hybrid and zero for TCP.
+
+For each of three rotated repetitions, one stream per transaction on a persistent carrier, 16, 32, 64, 256 and 1024 KiB in each of download, upload and simultaneous duplex. Both endpoints hash the full payload. A receiver must match the expected SHA-256 before sending its 32-byte digest. Duplex uses different bytes in each direction and checks both digests. The same ten-second deadline covers writing, receiving and returning the digest. Failed attempts retain their elapsed time and CPU and contribute zero verified bytes. No retry replaces a sample.
+
+Both directions were shaped to 60 Mbit/s. RTT is nominal in ms, loss is percent per egress. Jitter per direction was 0.2, 0.5, 1 and 2 ms for the first four profiles. These profiles change multiple variables together. The two 93 ms profiles use 2 ms jitter and isolate loss at fixed RTT with only 64 KiB and 1 MiB one-way transactions. Each benchmark process was limited to at most 230 seconds.
+
+| RTT / loss | Arm | Verified | Mbps | Cores | Cores/Gbps | RSS MiB | Heap MiB | Allocs/op | p50 ms | p99 ms | Gap ms | Retrans |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2 / 0 | Original | 45/45 | 56.281 | 0.1520 | 2.65 | 26.70 | 6.26 | 72.2 | 12.6 | 266.3 | 94.5 | 0 |
+| 2 / 0 | Optimized TCP | 45/45 | 59.781 | 0.1358 | 2.29 | 27.13 | 6.36 | 69.9 | 12.3 | 235.1 | 72.6 | 0 |
+| 2 / 0 | Strict Hybrid | 45/45 | 54.596 | 0.1275 | 2.28 | 29.29 | 6.71 | 69.4 | 12.7 | 279.5 | 104.0 | 0 |
+| 6 / 1 | Original | 45/45 | 28.677 | 0.1240 | 3.44 | 27.03 | 5.70 | 73.5 | 34.5 | 481.8 | 117.0 | 43 |
+| 6 / 1 | Optimized TCP | 45/45 | 33.475 | 0.1214 | 3.47 | 28.65 | 6.50 | 72.1 | 28.4 | 546.7 | 200.6 | 36 |
+| 6 / 1 | Strict Hybrid | 45/45 | 30.124 | 0.1152 | 3.86 | 29.18 | 6.83 | 75.1 | 35.4 | 483.6 | 139.0 | 51 |
+| 10 / 3 | Original | 45/45 | 8.076 | 0.0339 | 4.43 | 26.58 | 5.73 | 76.4 | 71.9 | 1333.2 | 368.2 | 127 |
+| 10 / 3 | Optimized TCP | 45/45 | 8.071 | 0.0413 | 4.86 | 27.23 | 6.59 | 77.8 | 193.1 | 1548.5 | 337.6 | 143 |
+| 10 / 3 | Strict Hybrid | 45/45 | 7.619 | 0.0366 | 4.80 | 28.96 | 6.67 | 76.9 | 92.9 | 1600.3 | 560.5 | 139 |
+| 20 / 5 | Original | 45/45 | 2.972 | 0.0170 | 5.47 | 26.94 | 6.19 | 69.7 | 232.9 | 3861.6 | 588.5 | 227 |
+| 20 / 5 | Optimized TCP | 45/45 | 2.746 | 0.0176 | 6.06 | 27.38 | 6.62 | 77.6 | 351.7 | 4249.0 | 853.7 | 241 |
+| 20 / 5 | Strict Hybrid | 45/45 | 2.626 | 0.0155 | 5.38 | 28.79 | 6.56 | 78.0 | 518.4 | 4825.4 | 966.6 | 224 |
+| 93 / 0 | Original | 12/12 | 11.924 | 0.0417 | 3.49 | 26.80 | 6.38 | 97.2 | 288.8 | 461.5 | 239.8 | 0 |
+| 93 / 0 | Optimized TCP | 12/12 | 11.235 | 0.0386 | 3.41 | 25.32 | 4.70 | 103.5 | 289.2 | 545.1 | 240.9 | 0 |
+| 93 / 0 | Strict Hybrid | 12/12 | 11.303 | 0.0368 | 3.34 | 27.33 | 4.63 | 106.2 | 289.8 | 542.2 | 241.2 | 0 |
+| 93 / 5 | Original | 8/12 | 0.465 | 0.0038 | 9.81 | 26.87 | 6.40 | 90.8 | 805.2 | 10001.1 | 1665.3 | 69 |
+| 93 / 5 | Optimized TCP | 8/12 | 0.435 | 0.0037 | 9.49 | 28.75 | 4.71 | 102.2 | 839.2 | 10000.6 | 1979.5 | 66 |
+| 93 / 5 | Strict Hybrid | 6/12 | 0.048 | 0.0032 | 66.75 | 27.31 | 4.75 | 108.2 | 1271.6 | 10001.2 | 1572.5 | 70 |
+
+All rates and resource figures are medians of three run statistics. Counts sum all attempts. CPU includes process user and system time on both sides, hashing and the driver. The arms achieved different rates, so these costs cannot establish a CPU win at identical throughput. Setup, input generation and metrics collection are outside the timed interval. RSS and Go heap are maxima of end-of-operation snapshots per run. Retransmissions sum both namespaces' TCP segment counter deltas. Gap is the largest interval without receiver read progress, including the first read and, for duplex, the final digest. At 15 or four observations per run nearest-rank p95, p99 and p99.9 all select the maximum. Use the larger echo sample for tail comparisons.
+
+### Why the high-delay runs failed
+
+At 93 ms without loss all 36 transactions passed. At 5% loss all 18 small transactions passed. Of 18 large ones only 4 passed. All 14 failures had an incomplete receiver, a timed-out digest read and zero digest writes. None was an ACK timeout after verified receipt. TCP retransmissions ranged from 20 to 41 in those transactions. The injected loss reduced delivered progress below the 0.839 Mbit/s minimum needed to finish 1 MiB within ten seconds, even before digest overhead.
+
+Hybrid download subflow receive deltas were 897440, 773900 and 1026660 bytes. The socket never received a full MiB of ciphertext. Upload acknowledged-byte deltas at the client were 572704, 576600 and 1029580. The receivers exposed 524288, 524288 and 983040 application bytes. Kernel counters include framing and TLS, and bytes accepted by a sender can still be queued. A full application write does not establish remote delivery. The lossless control isolates a loss-dependent deadline failure here. These counters cannot identify a specific dropped WAN packet or apportion every delay between retransmission and window waits.
+
+### Echo and path recovery
+
+| Payload | Arm | Verified | p50 ms | p95 ms | p99 ms | p99.9 ms |
+|---|---|---|---|---|---|---|
+| 16 KiB | Original | 3075 | 7.44 | 7.96 | 8.50 | 10.30 |
+| 16 KiB | Optimized TCP | 3075 | 7.45 | 7.99 | 8.32 | 8.80 |
+| 16 KiB | Strict Hybrid | 3075 | 7.48 | 7.92 | 10.25 | 36.60 |
+| 256 KiB | Original | 483 | 95.07 | 96.43 | 104.72 | 197.29 |
+| 256 KiB | Optimized TCP | 483 | 95.06 | 96.38 | 98.12 | 199.73 |
+| 256 KiB | Strict Hybrid | 483 | 96.39 | 97.59 | 103.64 | 201.64 |
+| 256 KiB faults | Strict Hybrid | 483 | 81.64 | 100.20 | 169.78 | 1001.22 |
+
+For 16 KiB echo, strict Hybrid p99 was 23% above optimized TCP. The counts over 20 ms were 0, 5 and 9 by Hybrid repetition versus 0, 0 and 1 for optimized TCP and zero throughout for the release. The clusters need scheduling and packet traces before attributing them to a particular layer.
+
+Each 16 KiB run included 1024 consecutive round trips and an idle-stream probe on the clean link. The 256 KiB runs used 160 consecutive round trips and an idle-stream probe at 20 ms nominal RTT. Both directions were SHA-256 checked. The latter sample's p99.9 is its maximum. The dual case added a second virtual 60 Mbit/s link. After 32 rounds the second server egress dropped 100% of packets. After 64 the endpoint was withdrawn. At round 96 it was advertised again. All three repetitions observed 2 → 1 → 2 established subflows on the same socket, then payload progress on the rejoined path. Recovery still showed long pauses. These virtual links share one guest. They cannot establish physical path independence.
+
+### Resource and shutdown checks
+
+| Open streams | Arm | Seconds | Cores | RSS MiB | Heap MiB | Allocs/stream | Goroutines | FDs |
+|---|---|---|---|---|---|---|---|---|
+| 10K | Original | 0.86 | 1.91 | 66.27 | 41.27 | 68.4 | 20 | 9 |
+| 10K | Optimized TCP | 0.79 | 1.78 | 66.59 | 40.43 | 66.0 | 18 | 9 |
+| 10K | Strict Hybrid | 0.85 | 1.77 | 68.54 | 42.39 | 66.0 | 18 | 9 |
+| 25K | Original | 2.39 | 1.97 | 131.24 | 97.79 | 68.2 | 20 | 9 |
+| 25K | Optimized TCP | 2.30 | 1.79 | 129.21 | 92.31 | 65.9 | 18 | 9 |
+| 25K | Strict Hybrid | 2.51 | 1.60 | 127.23 | 92.39 | 65.9 | 18 | 9 |
+
+Each stream exchanged a distinct SHA-256-verified 32-byte payload and digest before the barrier. Up to 64 transactions were in flight, with all stream handles retained and the session count checked. These are simultaneous logical streams on one unshaped carrier. They do not measure 25,000 active transfers or independent kernel connections. The descriptor snapshot includes the proc directory used to enumerate it.
+
+The cancellation test withheld receive credit, expired the blocked write, reused the caller's buffer and verified the exact admitted prefix followed by an independent marker. Three sets of 24 carrier replacements after warm-up returned to six descriptors and at most the initial goroutine count. Abrupt carrier closure woke 16 outstanding readers and a second carrier survived. Cached health sampling took 166.1 ms wall and 388.3 ms process CPU per two million calls versus 163.9 and 395.0 ms for the TCP pressure control, medians across nine samples. This measures cached lookups on two carriers.
+
+Linux race detection passed for the smux short suite with concurrent shaper stress, selected network and pool tests, and three repeated namespace fault suites. The initial short run logged 11 skips. The two 8 GiB smux transfers passed separately without race instrumentation. The namespace-specific checks, digest fixture, buffered-frame profile and automatic transition tests passed with their prerequisites enabled. The older optional TestHybridSample benchmark was not run. Its historical numbers remain separate from this matrix. The [additional race log](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/extra13x.log) includes three strict duplex matrix reruns and three live primary-link removals in the separate TLS Mux namespace fixture. All three automatic policy tests observed a target of 2 → 14 → 2 under injected delay. The target calculation does not prove that fourteen carriers were established.
+
+Go vet passed for smux, network and client transport. The previous GitHub SHA had a [WS entry-port refusal](https://github.com/dr-hoseyn/BackPack/actions/runs/49234834360/job/151467104283), a [WSSMux stress timeout](https://github.com/dr-hoseyn/BackPack/actions/runs/49234834490/job/151467100645) and a [NUM3 CPU gate failure](https://github.com/dr-hoseyn/BackPack/actions/runs/49234834284/job/151467099936). The WS and WSSMux eight-generation churn checks passed three times each in the guest. The hosted failures are not cleared by the local checks. The WHPX host reported an MSI injection warning in guest stderr. Each guest reached its result marker. The warning is retained with the measurements and adds uncertainty to the tail timings.
+
+### Historical WAN evidence and unresolved causes
+
+The [earlier paired samples](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/historical/wan-results.json) used f71e3b39 on a single-interface route. They are separate from the current guest results.
+
+* Every 64, 256 and 1024 KiB upload failed across all four historical arms. Native MPTCP itself delivered only a prefix. In the three Hybrid 1 MiB attempts the receiving subflow had 34660, 30400 and 33240 cumulative bytes, below a full bulk frame. smux waits for the entire PSH before exposing it, explaining zero application bytes in these samples.
+* WSSMux aligned the configured 65535 ceiling to 65520 bytes. Twice that is 131040. This is below the 262144 initial peer window. A TLS/WebSocket regression deliberately withholds the last byte of a third PSH. The reader exposes exactly the first two frames, times out and completes without corruption after the last byte arrives. This explains the visible boundary. It does not show why WAN progress stopped.
+* All three historical Hybrid 1 MiB downloads verified locally at the receiver in 0.695–0.711 seconds. The sender timed out with 306–323 segments marked lost. Local digest submission and remote digest receipt are different events. A separate regression expires the sender read deadline, restores it, then verifies a split digest. No evidence proves whether the historical reverse-path failure occurred before or after socket transmission.
+* Historical 256 KiB Hybrid echo stopped after five rounds in all three trials. Even native MPTCP stopped after six or seven. The longer guest run did not reproduce that failure. No physical retest was authorized for this lab-only pass. A synchronized two-endpoint trace with frame, digest, FIN and kernel timestamps is still needed for a definitive WAN cause.
+
+The transport trace separates smux buffer admission and window credit from application acknowledgement. A queued write owns a copy through cancellation. A PSH becomes readable after a complete frame. WriteTo returns receive capacity for dequeued bytes even on destination error and reports the short count to its caller. Credit is never treated as proof of application processing. WebSocket message completion drains staged TLS records, including odd tails. The first failing write stays terminal. There is no new retry, extra staging, scheduler or fallback to plain TCP.
 
 ## Controlled follow-up on eight virtual CPUs
 
