@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/backpack/backpack/internal/tunnel/bridge"
 	"github.com/backpack/backpack/internal/utils/acceptloop"
 )
 
@@ -47,10 +48,13 @@ func Serve(ctx context.Context, addr string, auth AuthFunc) error {
 	if err != nil {
 		return err
 	}
-	go func() { <-ctx.Done(); ln.Close() }()
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
+	var clients sync.WaitGroup
+	defer clients.Wait()
 
 	// A bare `continue` on an accept error is what the acceptloop package was
-	// written for. This listener is closed on shutdown by the goroutine above,
+	// written for. This listener is closed on shutdown by the callback above,
 	// and a closed listener returns its error instantly and forever — so
 	// whichever of the close and the cancellation lands first decides between
 	// exiting cleanly and pinning a core until the other one is observed. The
@@ -71,11 +75,14 @@ func Serve(ctx context.Context, addr string, auth AuthFunc) error {
 			continue
 		}
 		backoff.OK()
-		go handle(conn, auth)
+		clients.Go(func() { handle(ctx, conn, auth) })
 	}
 }
 
-func handle(conn net.Conn, auth AuthFunc) {
+func handle(ctx context.Context, conn net.Conn, auth AuthFunc) {
+	// Also interrupt partial greetings and the control socket of a UDP association.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
 
@@ -128,23 +135,23 @@ func handle(conn net.Conn, auth AuthFunc) {
 	switch head[1] {
 	case cmdConn:
 		target := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBuf))))
-		remote, err := DialTarget("tcp", target, 15*time.Second)
+		remote, err := DialTargetContext(ctx, "tcp", target, 15*time.Second)
 		if err != nil {
 			reply(conn, 0x05)
 			return
 		}
-		defer remote.Close()
 		reply(conn, repOK)
 		// Pipe both directions with no idle deadline.
 		conn.SetDeadline(time.Time{})
-		pipe(conn, remote)
+		stop() // The bridge takes ownership of both endpoints.
+		bridge.Join(ctx, conn, remote)
 
 	case cmdUDP:
 		// The client asked to relay UDP. Its address fields here name where it
 		// will send from (often 0.0.0.0:0 = "any"); we relay datagrams directly
 		// to their destinations, so this node is the UDP exit too.
 		conn.SetDeadline(time.Time{})
-		handleUDPAssociate(conn)
+		handleUDPAssociate(ctx, conn)
 
 	default:
 		reply(conn, 0x07) // command not supported
@@ -210,26 +217,4 @@ func hasMethod(methods []byte, m byte) bool {
 		}
 	}
 	return false
-}
-
-// pipe copies data both ways. When one direction ends it half-closes the
-// other's write side (so buffered data flushes and the peer sees a clean EOF),
-// and only returns once BOTH directions are done — avoiding truncated responses.
-func pipe(a, b net.Conn) {
-	var wg sync.WaitGroup
-	wg.Add(2)
-	cp := func(dst, src net.Conn) {
-		defer wg.Done()
-		io.Copy(dst, src)
-		closeWrite(dst)
-	}
-	go cp(a, b)
-	go cp(b, a)
-	wg.Wait()
-}
-
-func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
-	}
 }

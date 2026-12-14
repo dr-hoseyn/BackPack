@@ -1,6 +1,7 @@
 package socks
 
 import (
+	"context"
 	"errors"
 	"net"
 	"syscall"
@@ -49,6 +50,12 @@ func control(_, address string, _ syscall.RawConn) error {
 
 // DialTarget connects to a proxy destination under Target.
 func DialTarget(network, addr string, timeout time.Duration) (net.Conn, error) {
+	return DialTargetContext(context.Background(), network, addr, timeout)
+}
+
+// DialTargetContext binds resolution and dialing to the caller's lifetime.
+// Keep the policy check on the address selected by the dialer.
+func DialTargetContext(ctx context.Context, network, addr string, timeout time.Duration) (net.Conn, error) {
 	d := net.Dialer{Timeout: timeout, Control: control}
-	return d.Dial(network, addr)
+	return d.DialContext(ctx, network, addr)
 }

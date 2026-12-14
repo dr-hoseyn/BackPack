@@ -133,6 +133,7 @@ func Run(configPath string, ctx context.Context) {
 		}()
 
 		next, why := awaitConfigChange(ctx, runCtx, configPath, cfg)
+		ctl.retireGeneration()
 		cancel()
 		<-done
 

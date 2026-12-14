@@ -162,8 +162,9 @@ type wsListener struct {
 	listener net.Listener
 	accepted chan net.Conn
 
-	closeOnce sync.Once
-	closed    chan struct{}
+	closeOnce      sync.Once
+	cancelUpgrades context.CancelFunc
+	closed         chan struct{}
 }
 
 // listenWebSocket binds the origin's side of a ws or wss transport.
@@ -182,10 +183,12 @@ func listenWebSocket(cfg *Config, log *logrus.Logger) (*wsListener, error) {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
 
+	upgrades, cancel := context.WithCancel(context.Background())
 	l := &wsListener{
-		listener: listener,
-		accepted: make(chan net.Conn),
-		closed:   make(chan struct{}),
+		cancelUpgrades: cancel,
+		listener:       listener,
+		accepted:       make(chan net.Conn),
+		closed:         make(chan struct{}),
 	}
 
 	upgrader := websocket.Upgrader{
@@ -199,10 +202,18 @@ func listenWebSocket(cfg *Config, log *logrus.Logger) (*wsListener, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(wsPath, func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(network.WSMuxResponse(w), r, nil)
+		// HTTP loses ownership at Hijack, before the response is written.
+		// Stop watching before handing an accepted stream to the session loop.
+		response, detach := network.WSMuxResponseUntil(w, upgrades)
+		conn, err := upgrader.Upgrade(response, r, nil)
+		detach()
 		if err != nil {
 			// Upgrade has already written a response.
 			log.Debugf("direct: websocket upgrade from %s failed: %v", r.RemoteAddr, err)
+			return
+		}
+		if upgrades.Err() != nil {
+			conn.Close()
 			return
 		}
 		raw := network.WSMuxStream(conn)
@@ -252,6 +263,7 @@ func (l *wsListener) Addr() net.Addr { return l.listener.Addr() }
 
 func (l *wsListener) Close() error {
 	l.closeOnce.Do(func() {
+		l.cancelUpgrades()
 		close(l.closed)
 		_ = l.server.Close()
 	})
