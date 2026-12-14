@@ -57,7 +57,7 @@ jobs:
   benchmark:
     needs: revisions
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +106,7 @@ jobs:
               if [[ "$revision" == baseline ]]; then bin="$bin-baseline"; preference=0; fi
               file="$RUNNER_TEMP/asymmetric-$scenario-$revision.txt"
               timeout=2m
+              if [[ "$scenario" == steady128 ]]; then timeout=3m; fi
               if [[ "$scenario" == soak64 ]]; then timeout=5m; fi
               sudo env GOMAXPROCS=4 BP_WSSMUX_RTT_PREFERENCE="$preference" BP_WSSMUX_TRACE_STAGES=0 BP_ASYMMETRIC_NETNS=1 BP_ASYMMETRIC_SCENARIO="$scenario" \
                 BP_ASYMMETRIC_SEED="$SEED" BP_ASYMMETRIC_TRACE="${file%.txt}.trace" BIN="$bin" TEST_TIMEOUT="$timeout" \

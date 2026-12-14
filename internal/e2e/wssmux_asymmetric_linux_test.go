@@ -159,7 +159,9 @@ func TestWSMuxAsymmetricCarriers(t *testing.T) {
 	case "steady64":
 		poolSize, probeDuration = 64, time.Minute
 	case "steady128":
-		poolSize, probeDuration = 128, time.Minute
+		// With 128 carriers a minute yielded only 18 impaired-carrier probes
+		// on the baseline. Sample both arms longer at the same offered load.
+		poolSize, probeDuration = 128, 2*time.Minute
 	case "soak64":
 		poolSize, probeDuration = 64, 3*time.Minute
 	}
