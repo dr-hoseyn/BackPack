@@ -1,6 +1,8 @@
 package network
 
 import (
+	"io"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,9 +106,12 @@ func TestHybridAutoCongestionScope(t *testing.T) {
 	t.Setenv("BP_HYBRID_AUTO", "1")
 	t.Setenv("BP_HYBRID_CC", "cubic")
 	for _, test := range []struct{ env, want string }{
-		{"", "cubic"}, {"invalid", "cubic"}, {"bbr", "bbr"}, {"cubic", "cubic"},
+		{"", "cubic"}, {"invalid", "cubic"}, {"bulk-bbr", "cubic"}, {"bbr", "bbr"}, {"cubic", "cubic"},
 	} {
 		t.Setenv("BP_HYBRID_AUTO_CC", test.env)
+		if hybridClientRecords(nil).bulkBBR != (test.env == "bulk-bbr") {
+			t.Errorf("unexpected deferred hint for %q", test.env)
+		}
 		if got := hybridCongestion(true); got != test.want {
 			t.Errorf("AUTO_CC=%q: got %q want %q", test.env, got, test.want)
 		}
@@ -118,5 +123,32 @@ func TestHybridAutoCongestionScope(t *testing.T) {
 	t.Setenv("BP_HYBRID_AUTO_CC", "bbr")
 	if hybridCongestion(true) != "cubic" {
 		t.Fatal("auto leaked to manual mode")
+	}
+}
+
+func TestHybridAutoBulkHintOnce(t *testing.T) {
+	t.Setenv("BP_HYBRID_AUTO_CC", "bulk-bbr")
+	t.Setenv("BP_HYBRID_AUTO", "0")
+	if hybridClientRecords(nil).bulkBBR {
+		t.Fatal("manual mode armed")
+	}
+	t.Setenv("BP_HYBRID_AUTO", "1")
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	c := hybridClientRecords(a)
+	if !c.bulkBBR {
+		t.Fatal("missing initial hint")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := io.CopyN(io.Discard, b, 2*tlsRecordPlaintextSize-1); done <- err }()
+	buf := make([]byte, tlsRecordPlaintextSize)
+	for _, n := range []int{len(buf) - 1, len(buf)} {
+		if count, err := c.Write(buf[:n]); count != n || err != nil || c.bulkBBR != (n < len(buf)) {
+			t.Fatal(n, count, err, c.bulkBBR)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

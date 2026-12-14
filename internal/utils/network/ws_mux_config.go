@@ -57,6 +57,12 @@ func hybridCongestion(hybrid bool) string {
 	return TCPCongestion
 }
 
+// hybridClientRecords wraps a verified strict data dial. The listener,
+// control channel and ordinary WSSMux never arm the delayed hint.
+func hybridClientRecords(c net.Conn) *hybridRecordConn {
+	return &hybridRecordConn{Conn: c, bulkBBR: os.Getenv("BP_HYBRID_AUTO") == "1" && os.Getenv("BP_HYBRID_AUTO_CC") == "bulk-bbr"}
+}
+
 // EnableHybridBatching only changes a negotiated per-carrier config.
 // Raw legacy peers and v1 retain the original sender.
 func EnableHybridBatching(cfg *smux.Config, wire net.Conn) {

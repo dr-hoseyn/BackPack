@@ -251,7 +251,7 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 			}
 			own(rawConn)
 			if hybrid {
-				rawConn = &hybridRecordConn{Conn: rawConn}
+				rawConn = hybridClientRecords(rawConn)
 			}
 			return uTLSClientConn(ctx, rawConn, sni, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
 		}

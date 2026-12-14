@@ -16,6 +16,7 @@ type hybridRecordConn struct {
 	scatter *hybridScatter
 
 	outputMu   sync.Mutex
+	bulkBBR    bool // one-shot client hint, protected by outputMu
 	stageLimit int
 	pending    []byte
 	vec        [2][]byte
@@ -68,6 +69,18 @@ func (c *hybridRecordConn) Write(b []byte) (int, error) {
 	defer c.outputMu.Unlock()
 	if c.writeErr != nil {
 		return 0, c.writeErr
+	}
+	// Small control writes on MPTCP can give BBR very low delivery
+	// samples before the first upload. Opted-in dials start on CUBIC.
+	// Request BBR once at the first full-sized encrypted write, even
+	// when smux does not use owned buffers. Never retry on a live flow.
+	if c.bulkBBR && len(b) >= tlsRecordPlaintextSize {
+		c.bulkBBR = false
+		if tcp, ok := c.Conn.(*net.TCPConn); ok {
+			if raw, err := tcp.SyscallConn(); err == nil {
+				_ = raw.Control(func(fd uintptr) { setCongestion(fd, "bbr") })
+			}
+		}
 	}
 	if len(c.pending) < c.stageLimit && len(b) >= tlsRecordPlaintextSize && len(b) < tlsRecordPlaintextSize+512 {
 		if cap(c.pending) < c.stageLimit {
