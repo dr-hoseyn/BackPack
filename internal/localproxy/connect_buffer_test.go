@@ -18,7 +18,8 @@ type bufferedHijacker struct {
 }
 
 func (h *bufferedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	br := bufio.NewReader(io.MultiReader(strings.NewReader("early"), h.conn))
+	// Only the raw socket can supply bytes after the buffered prefix.
+	br := bufio.NewReader(strings.NewReader("early"))
 	if _, err := br.Peek(5); err != nil {
 		return nil, nil, err
 	}

@@ -143,8 +143,14 @@ type connectReader struct {
 	reader *bufio.Reader
 }
 
-func (c *connectReader) Read(b []byte) (int, error) { return c.reader.Read(b) }
-func (c *connectReader) UnderlyingConn() net.Conn   { return c.Conn }
+func (c *connectReader) Read(b []byte) (int, error) {
+	// An EOF through net/http can cancel the request on a TCP half-close.
+	if c.reader.Buffered() == 0 {
+		return c.Conn.Read(b)
+	}
+	return c.reader.Read(b)
+}
+func (c *connectReader) UnderlyingConn() net.Conn { return c.Conn }
 
 // handleHTTP forwards a plain (non-CONNECT) HTTP request and streams the reply.
 func (p *httpProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
