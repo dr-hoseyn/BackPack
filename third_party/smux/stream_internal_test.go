@@ -1055,3 +1055,48 @@ func TestV2FullyConsumedWindowIsAcknowledgedAtRollover(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidCreditPreservesWrittenPrefix(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Version = 2
+	a, b := net.Pipe()
+	defer b.Close()
+	client, e := Client(a, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer client.Close()
+	server, e := Server(b, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer server.Close()
+	out, e := client.OpenStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	in, e := server.AcceptStream()
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Only the first three bytes fit. Inject invalid credit after receiving them.
+	atomic.StoreUint32(&out.peerWindow, 3)
+	out.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if n, err := out.Write([]byte("abcdef")); n != 3 || err != ErrConsumed {
+			t.Errorf("prefix=%d err=%v", n, err)
+		}
+	}()
+	// Wait for delivery without reading or issuing any real window update.
+	select {
+	case <-in.chReaderWakeup:
+	case <-timer.C:
+		t.Fatal("no prefix")
+	}
+	out.update(4, 3)
+	<-done
+}
