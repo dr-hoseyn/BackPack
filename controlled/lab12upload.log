@@ -1,0 +1,340 @@
+WINDOW 1048576
+BEGIN 551 upload hybrid 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_sample_linux_test.go:561: auto tick=1 streams=16 observed=2 delayed=0 Mbps=22532 target=2
+    hybrid_sample_linux_test.go:561: auto tick=2 streams=16 observed=2 delayed=0 Mbps=21182 target=3
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+MEASURE {"B_op":150.30807300115137,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":16449.370087411073,"Tcp:RetransSegs":5552,"TcpExt:TCPFastRetrans":5512,"TcpExt:TCPLossProbeRecovery":2,"TcpExt:TCPLossProbes":77,"TcpExt:TCPOFOQueue":187,"TcpExt:TCPRcvCoalesce":2066,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.259498864525486,"auto_delayed_peers":0,"available_kB_at_ready":1004480,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.542883312561773,"cpu_pct":554.2883312561772,"cpu_per_Gbps":0.3369662961625392,"direct_batch":false,"elapsed_s":5.01050472,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":6144386674,"received_bytes":1350679,"retransmissions":2427,"srtt_us":132,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":6149575034,"received_bytes":1284609,"retransmissions":3342,"srtt_us":195,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3516191874,"received_bytes":558099,"retransmissions":173,"srtt_us":433,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":6144386674,"received_bytes":1350679,"retransmissions":2427,"srtt_us":132,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":2,"gc_pause_ms":1.417794,"go":"go1.26.12","goroutines":67,"heap_MiB":24.089759826660156,"heap_idle_MiB":0.984375,"heap_inuse_MiB":25.9296875,"initial_carrier_paths":[[{"acked_bytes":2714785954,"received_bytes":1126335,"retransmissions":224,"srtt_us":55,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":2769494018,"received_bytes":1065381,"retransmissions":180,"srtt_us":38,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330486,"received_bytes":331327,"retransmissions":0,"srtt_us":46,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":2714785954,"received_bytes":1126335,"retransmissions":224,"srtt_us":55,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":4140,"kernel_cores":1.7443322556135623,"latency_kind":"write","latency_samples":65536,"max_ms":51.190688,"mode":"hybrid","n":16,"ops":157203,"p50_ms":0.073688,"p95_ms":2.128778,"p99_ms":6.421301,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.023734348,"procs":8,"ready_heap_B":7506968,"ready_heap_MiB":7.159202575683594,"rss_B_per_conn":2976512,"rss_MiB":45.41796875,"setup_B_per_conn":2025750,"setup_allocs_per_conn":12063.5,"setup_s":2.055383454,"size":65536,"stack_MiB":1.40625,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":27514.792960817726,"syscw_s":34345.442149388895,"user_cores":3.798573609566423,"verified_bytes":10302455808,"verified_transfer":true,"voluntary_switches":27809,"window_s":5,"ws_read_buffer":16384,"yield_policy":""}
+--- PASS: TestHybridSample (7.08s)
+END 551 upload hybrid 0
+WINDOW 1048576
+BEGIN 551 upload wssmux 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+MEASURE {"B_op":196.54787459051067,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":10619.20063638467,"Tcp:RetransSegs":1106,"TcpExt:TCPFastRetrans":1022,"TcpExt:TCPLossProbeRecovery":10,"TcpExt:TCPLossProbes":165,"TcpExt:TCPOFOQueue":37,"TcpExt:TCPRcvCoalesce":265044,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.3499818004741715,"available_kB_at_ready":1043472,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.138067910217918,"cpu_pct":513.8067910217918,"cpu_per_Gbps":0.4838469566733023,"elapsed_s":5.018682791,"errors":0,"fds":14,"frame_limit":65535,"gc":2,"gc_pause_ms":1.016828,"go":"go1.26.12","goroutines":73,"heap_MiB":21.114288330078125,"heap_idle_MiB":0.03125,"heap_inuse_MiB":22.8359375,"involuntary_switches":3100,"kernel_cores":1.8440763015739285,"latency_kind":"write","latency_samples":65536,"max_ms":83.797004,"mode":"wssmux","n":16,"ops":101651,"p50_ms":0.081703,"p95_ms":3.850038,"p99_ms":9.760961,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.010370377,"procs":8,"ready_heap_B":6287008,"ready_heap_MiB":5.995758056640625,"rss_B_per_conn":2735616,"rss_MiB":41.7421875,"setup_B_per_conn":1667799.5,"setup_allocs_per_conn":10538.3125,"setup_s":2.03303185,"size":65536,"stack_MiB":1.28125,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":0,"syscr_s":45968.03775160135,"syscw_s":103828.04048393981,"user_cores":3.2940133274902568,"verified_bytes":6661799936,"verified_transfer":true,"voluntary_switches":24288,"window_s":5,"ws_read_buffer":16384}
+--- PASS: TestHybridSample (7.07s)
+END 551 upload wssmux 0
+WINDOW 1048576
+BEGIN 551 upload hybrid-old 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+MEASURE {"B_op":166.25573482603446,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":13345.295505527203,"Tcp:RetransSegs":11014,"TcpExt:TCPFastRetrans":10973,"TcpExt:TCPLossProbeRecovery":1,"TcpExt:TCPLossProbes":101,"TcpExt:TCPOFOQueue":387,"TcpExt:TCPRcvCoalesce":3677,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.5287721278830926,"available_kB_at_ready":1012804,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.029564016246298,"cpu_pct":502.9564016246298,"cpu_per_Gbps":0.3768791791956356,"elapsed_s":5.011131565,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":3965272232,"received_bytes":1225005,"retransmissions":3999,"srtt_us":248,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3820244363,"received_bytes":1148273,"retransmissions":3984,"srtt_us":347,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":2770806920,"received_bytes":542333,"retransmissions":4714,"srtt_us":81,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":3965272232,"received_bytes":1225005,"retransmissions":3999,"srtt_us":248,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":2,"gc_pause_ms":1.300537,"go":"go1.26.12","goroutines":73,"heap_MiB":19.020538330078125,"heap_idle_MiB":3.8515625,"heap_inuse_MiB":20.6875,"initial_carrier_paths":[[{"acked_bytes":1088072348,"received_bytes":1006045,"retransmissions":599,"srtt_us":68,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1089633311,"received_bytes":940393,"retransmissions":1051,"srtt_us":22,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330536,"received_bytes":331413,"retransmissions":48,"srtt_us":649,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1088072348,"received_bytes":1006045,"retransmissions":599,"srtt_us":68,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":3495,"kernel_cores":1.9335397353511707,"latency_kind":"write","latency_samples":65536,"max_ms":64.557503,"mode":"hybrid-old","n":16,"ops":127554,"p50_ms":0.109593,"p95_ms":3.621506,"p99_ms":10.084464,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.027277983,"procs":8,"ready_heap_B":6172192,"ready_heap_MiB":5.886260986328125,"rss_B_per_conn":2655232,"rss_MiB":40.515625,"setup_B_per_conn":1960248,"setup_allocs_per_conn":5987.875,"setup_s":2.067790103,"size":65536,"stack_MiB":1.375,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":67461.80889784721,"syscw_s":130491.08599885662,"user_cores":3.096060400481622,"verified_bytes":8359378944,"verified_transfer":true,"voluntary_switches":42742,"window_s":5,"ws_read_buffer":16384}
+--- PASS: TestHybridSample (7.09s)
+END 551 upload hybrid-old 0
+WINDOW 262144
+BEGIN 551 upload hybrid 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_sample_linux_test.go:561: auto tick=1 streams=16 observed=2 delayed=0 Mbps=10470 target=2
+    hybrid_sample_linux_test.go:561: auto tick=2 streams=16 observed=2 delayed=0 Mbps=12407 target=3
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+MEASURE {"B_op":74.12320458796952,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":16194.414117872451,"Tcp:RetransSegs":338,"TcpExt:TCPFastRetrans":320,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":20,"TcpExt:TCPOFOQueue":26,"TcpExt:TCPRcvCoalesce":317,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.224194289634995,"auto_delayed_peers":0,"available_kB_at_ready":1025528,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.2906797276976825,"cpu_pct":529.0679727697682,"cpu_per_Gbps":0.32669781624633093,"direct_batch":false,"elapsed_s":5.001587388,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":4851751613,"received_bytes":2126285,"retransmissions":6,"srtt_us":75,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":4822394397,"received_bytes":2047613,"retransmissions":4,"srtt_us":49,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3351317062,"received_bytes":1139423,"retransmissions":323,"srtt_us":43,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":4851751613,"received_bytes":2126285,"retransmissions":6,"srtt_us":75,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":1,"gc_pause_ms":0.752503,"go":"go1.26.12","goroutines":67,"heap_MiB":15.416038513183594,"heap_idle_MiB":5.140625,"heap_inuse_MiB":17.2421875,"initial_carrier_paths":[[{"acked_bytes":1454857541,"received_bytes":1304767,"retransmissions":1,"srtt_us":55,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1422873285,"received_bytes":1227987,"retransmissions":1,"srtt_us":37,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330514,"received_bytes":331413,"retransmissions":0,"srtt_us":75,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1454857541,"received_bytes":1304767,"retransmissions":1,"srtt_us":55,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":657,"kernel_cores":1.6017236886074777,"latency_kind":"write","latency_samples":65536,"max_ms":18.132534,"mode":"hybrid","n":16,"ops":154491,"p50_ms":0.237082,"p95_ms":1.990795,"p99_ms":4.147052,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.027537103,"procs":8,"ready_heap_B":10784624,"ready_heap_MiB":10.285018920898438,"rss_B_per_conn":2453248,"rss_MiB":37.43359375,"setup_B_per_conn":1731529.5,"setup_allocs_per_conn":7238.1875,"setup_s":2.054716545,"size":65536,"stack_MiB":1.5,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":40604.5089779405,"syscw_s":40989.986597431016,"user_cores":3.688974633186995,"verified_bytes":10124722176,"verified_transfer":true,"voluntary_switches":36699,"window_s":5,"ws_read_buffer":16384,"yield_policy":""}
+--- PASS: TestHybridSample (7.07s)
+END 551 upload hybrid 0
+WINDOW 1048576
+BEGIN 551 upload mptcpmux 16 65536 5s
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC server cubic
+LAB_CC client cubic
+MEASURE {"B_op":140.0847335129896,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":18713.481966236246,"Tcp:RetransSegs":5043,"TcpExt:TCPFastRetrans":5037,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":22,"TcpExt:TCPOFOQueue":316,"TcpExt:TCPRcvCoalesce":2386,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":3.005882715461457,"available_kB_at_ready":1040476,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.143301274857973,"cpu_pct":514.3301274857972,"cpu_per_Gbps":0.27484469668112865,"elapsed_s":5.000653593,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5514067927,"received_bytes":1310040,"retransmissions":834,"srtt_us":45,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":5479546939,"received_bytes":1239755,"retransmissions":3031,"srtt_us":27,"unacked":1,"lost":0,"rto_retries":0}],[{"acked_bytes":3655135393,"received_bytes":586175,"retransmissions":1946,"srtt_us":14,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5514067927,"received_bytes":1310040,"retransmissions":834,"srtt_us":45,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":3,"gc_pause_ms":2.055335,"go":"go1.26.12","goroutines":76,"heap_MiB":16.453407287597656,"heap_idle_MiB":8.875,"heap_inuse_MiB":18.140625,"initial_carrier_paths":[[{"acked_bytes":1459999089,"received_bytes":1025506,"retransmissions":0,"srtt_us":112,"unacked":1,"lost":0,"rto_retries":0}],[{"acked_bytes":1468209171,"received_bytes":960421,"retransmissions":753,"srtt_us":122,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330241,"received_bytes":330525,"retransmissions":17,"srtt_us":177,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1459999089,"received_bytes":1025506,"retransmissions":0,"srtt_us":112,"unacked":1,"lost":0,"rto_retries":0}],"involuntary_switches":2517,"kernel_cores":2.163169833467807,"latency_kind":"write","latency_samples":65536,"max_ms":208.777053,"mode":"mptcpmux","n":16,"ops":178489,"p50_ms":0.343076,"p95_ms":0.712437,"p99_ms":2.232199,"per10k_ge_1000ms":0,"per10k_ge_100ms":0.560258615376858,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.017743498,"procs":8,"ready_heap_B":5636264,"ready_heap_MiB":5.375160217285156,"rss_B_per_conn":2537984,"rss_MiB":38.7265625,"setup_B_per_conn":1487861,"setup_allocs_per_conn":8166.25,"setup_s":2.044589311,"size":65536,"stack_MiB":1.375,"stalls_ge_1000ms":0,"stalls_ge_100ms":10,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":132729.4497921444,"syscw_s":174620.17389533666,"user_cores":2.980159637704383,"verified_bytes":11697455104,"verified_transfer":true,"voluntary_switches":83624,"window_s":5}
+--- PASS: TestHybridSample (7.06s)
+END 551 upload mptcpmux 0
+WINDOW 1048576
+BEGIN 551 upload mptcp 16 65536 5s
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+MEASURE {"B_op":10.288313229187265,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":11107.288514938036,"Tcp:RetransSegs":6633,"TcpExt:TCPFastRetrans":6545,"TcpExt:TCPLossProbeRecovery":1,"TcpExt:TCPLossProbes":56,"TcpExt:TCPOFOQueue":77,"TcpExt:TCPRcvCoalesce":1359,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":1,"allocs_op":0.002112283603286174,"available_kB_at_ready":1040412,"carriers":16,"case":"upload","client_cc":"cubic","cpu_cores":1.1197293130237975,"cpu_pct":111.97293130237976,"cpu_per_Gbps":0.10081032031515967,"elapsed_s":5.251429012,"errors":0,"fds":38,"final_paths":[{"acked_bytes":200816309,"received_bytes":65536,"retransmissions":95,"srtt_us":29,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":0,"gc_pause_ms":0,"go":"go1.26.12","goroutines":44,"heap_MiB":4.108695983886719,"heap_idle_MiB":0.4375,"heap_inuse_MiB":5.2578125,"initial_paths":[{"acked_bytes":65537,"received_bytes":65536,"retransmissions":1,"srtt_us":1644,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":305,"kernel_cores":0.9502881955742982,"latency_kind":"write","latency_samples":58257,"max_ms":1247.711211,"min_paths":1,"mode":"mptcp","n":16,"ops":111254,"p50_ms":0.014125,"p95_ms":0.048074,"p99_ms":0.56844,"per10k_ge_1000ms":0.35953763460190197,"per10k_ge_100ms":26.426016143239792,"per10k_ge_250ms":4.4942204325237745,"per10k_ge_500ms":1.7976881730095098,"procs":8,"ready_heap_B":3074752,"ready_heap_MiB":2.93231201171875,"rss_B_per_conn":1508608,"rss_MiB":23.01953125,"setup_B_per_conn":240279,"setup_allocs_per_conn":94.3125,"setup_s":0.020371043,"size":65536,"stack_MiB":0.90625,"stalls_ge_1000ms":4,"stalls_ge_100ms":294,"stalls_ge_250ms":50,"stalls_ge_500ms":20,"subflows":16,"syscr_s":23085.525810779065,"syscw_s":21388.46392921592,"user_cores":0.16946168328020048,"verified_bytes":7291142144,"verified_transfer":true,"voluntary_switches":12527,"window_s":5}
+--- PASS: TestHybridSample (5.31s)
+END 551 upload mptcp 0
+WINDOW 1048576
+BEGIN 552 upload mptcp 16 65536 5s
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+MEASURE {"B_op":6.454179032759547,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":17874.414618523606,"Tcp:RetransSegs":3394,"TcpExt:TCPFastRetrans":3380,"TcpExt:TCPLossProbeRecovery":1,"TcpExt:TCPLossProbes":36,"TcpExt:TCPOFOQueue":83,"TcpExt:TCPRcvCoalesce":694,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":0.0013228186212159755,"available_kB_at_ready":1063200,"carriers":16,"case":"upload","client_cc":"cubic","cpu_cores":0.9559435160120913,"cpu_pct":95.59435160120911,"cpu_per_Gbps":0.053481108971335393,"elapsed_s":5.188641292,"errors":0,"fds":38,"final_paths":[{"acked_bytes":113697421,"received_bytes":65536,"retransmissions":13,"srtt_us":16,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":0,"gc_pause_ms":0,"go":"go1.26.12","goroutines":44,"heap_MiB":4.1015777587890625,"heap_idle_MiB":0.5234375,"heap_inuse_MiB":5.234375,"initial_paths":[{"acked_bytes":65537,"received_bytes":65536,"retransmissions":0,"srtt_us":132,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":357,"kernel_cores":0.8171331879382501,"latency_kind":"write","latency_samples":63171,"max_ms":1043.255855,"min_paths":1,"mode":"mptcp","n":16,"ops":176895,"p50_ms":0.012523,"p95_ms":0.033398,"p99_ms":0.070415,"per10k_ge_1000ms":0.16959213092512507,"per10k_ge_100ms":15.263291783261257,"per10k_ge_250ms":3.5049040391192516,"per10k_ge_500ms":1.5828598886345007,"procs":8,"ready_heap_B":3070672,"ready_heap_MiB":2.9284210205078125,"rss_B_per_conn":1372672,"rss_MiB":20.9453125,"setup_B_per_conn":239656.5,"setup_allocs_per_conn":94.0625,"setup_s":0.025288839,"size":65536,"stack_MiB":0.84375,"stalls_ge_1000ms":3,"stalls_ge_100ms":270,"stalls_ge_250ms":62,"stalls_ge_500ms":28,"subflows":16,"syscr_s":41390.79730393511,"syscw_s":34234.20313789539,"user_cores":0.13882709546921596,"verified_bytes":11592990720,"verified_transfer":true,"voluntary_switches":21071,"window_s":5}
+--- PASS: TestHybridSample (5.22s)
+END 552 upload mptcp 0
+WINDOW 1048576
+BEGIN 552 upload mptcpmux 16 65536 5s
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC server cubic
+LAB_CC client cubic
+MEASURE {"B_op":96.58000775139621,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":16487.030308567708,"Tcp:RetransSegs":10057,"TcpExt:TCPFastRetrans":10009,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":110,"TcpExt:TCPOFOQueue":422,"TcpExt:TCPRcvCoalesce":4150,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.8191129098868424,"available_kB_at_ready":1035984,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":4.269639142341579,"cpu_pct":426.9639142341579,"cpu_per_Gbps":0.2589695695605535,"elapsed_s":5.005037964,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5871848263,"received_bytes":1326220,"retransmissions":4524,"srtt_us":25,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":5843216147,"received_bytes":1256635,"retransmissions":4627,"srtt_us":12,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":2629466109,"received_bytes":506566,"retransmissions":1929,"srtt_us":21,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5871848263,"received_bytes":1326220,"retransmissions":4524,"srtt_us":25,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":1,"gc_pause_ms":1.646531,"go":"go1.26.12","goroutines":76,"heap_MiB":18.961029052734375,"heap_idle_MiB":8.3203125,"heap_inuse_MiB":20.453125,"initial_carrier_paths":[[{"acked_bytes":2000441877,"received_bytes":1065052,"retransmissions":3,"srtt_us":116,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":2008655309,"received_bytes":999309,"retransmissions":1033,"srtt_us":52,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330175,"received_bytes":330526,"retransmissions":0,"srtt_us":81,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":2000441877,"received_bytes":1065052,"retransmissions":3,"srtt_us":116,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":1215,"kernel_cores":1.7524910026836313,"latency_kind":"write","latency_samples":65536,"max_ms":205.499563,"mode":"mptcpmux","n":16,"ops":157391,"p50_ms":0.32607,"p95_ms":1.685028,"p99_ms":5.627556,"per10k_ge_1000ms":0,"per10k_ge_100ms":2.5414413784778036,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.017359708,"procs":8,"ready_heap_B":13711848,"ready_heap_MiB":13.076637268066406,"rss_B_per_conn":2808320,"rss_MiB":42.8515625,"setup_B_per_conn":1941993.5,"setup_allocs_per_conn":12477.9375,"setup_s":2.072598062,"size":65536,"stack_MiB":1.4375,"stalls_ge_1000ms":0,"stalls_ge_100ms":40,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":104607.59813729158,"syscw_s":154842.78152820023,"user_cores":2.517239247857981,"verified_bytes":10314776576,"verified_transfer":true,"voluntary_switches":61173,"window_s":5}
+--- PASS: TestHybridSample (7.09s)
+END 552 upload mptcpmux 0
+WINDOW 262144
+BEGIN 552 upload hybrid 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_sample_linux_test.go:561: auto tick=1 streams=16 observed=2 delayed=0 Mbps=13647 target=2
+    hybrid_sample_linux_test.go:561: auto tick=2 streams=16 observed=2 delayed=0 Mbps=16600 target=3
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+MEASURE {"B_op":90.27746927901094,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":21004.737900010594,"Tcp:RetransSegs":168,"TcpExt:TCPFastRetrans":144,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":26,"TcpExt:TCPOFOQueue":7,"TcpExt:TCPRcvCoalesce":89,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.2443709369215648,"auto_delayed_peers":0,"available_kB_at_ready":1012236,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.161377739222625,"cpu_pct":516.1377739222625,"cpu_per_Gbps":0.2457244533967749,"direct_batch":false,"elapsed_s":5.002900641,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":6318105413,"received_bytes":2530439,"retransmissions":541,"srtt_us":66,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":6252905822,"received_bytes":2462653,"retransmissions":11,"srtt_us":89,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":4391750177,"received_bytes":1427489,"retransmissions":5,"srtt_us":67,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":6318105413,"received_bytes":2530439,"retransmissions":541,"srtt_us":66,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":2,"gc_pause_ms":1.106643,"go":"go1.26.12","goroutines":67,"heap_MiB":14.554290771484375,"heap_idle_MiB":8.453125,"heap_inuse_MiB":16.421875,"initial_carrier_paths":[[{"acked_bytes":1889375705,"received_bytes":1424221,"retransmissions":394,"srtt_us":121,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1908232446,"received_bytes":1375589,"retransmissions":1,"srtt_us":67,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330513,"received_bytes":331341,"retransmissions":0,"srtt_us":64,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1889375705,"received_bytes":1424221,"retransmissions":394,"srtt_us":121,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":712,"kernel_cores":1.585007892224498,"latency_kind":"write","latency_samples":65536,"max_ms":16.145761,"mode":"hybrid","n":16,"ops":200433,"p50_ms":0.213649,"p95_ms":1.631569,"p99_ms":3.507015,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.072574732,"procs":8,"ready_heap_B":6945504,"ready_heap_MiB":6.623748779296875,"rss_B_per_conn":2783232,"rss_MiB":42.46875,"setup_B_per_conn":1793745.5,"setup_allocs_per_conn":9279.1875,"setup_s":2.219004253,"size":65536,"stack_MiB":1.34375,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":56172.81256735636,"syscw_s":54097.616447146225,"user_cores":3.5763992299522465,"verified_bytes":13135577088,"verified_transfer":true,"voluntary_switches":50059,"window_s":5,"ws_read_buffer":16384,"yield_policy":""}
+--- PASS: TestHybridSample (7.23s)
+END 552 upload hybrid 0
+WINDOW 1048576
+BEGIN 552 upload hybrid-old 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC server cubic
+LAB_CC client cubic
+MEASURE {"B_op":174.33106981020555,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":15961.896781767598,"Tcp:RetransSegs":9452,"TcpExt:TCPFastRetrans":9434,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":52,"TcpExt:TCPOFOQueue":499,"TcpExt:TCPRcvCoalesce":3063,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.776548236684836,"available_kB_at_ready":1026204,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.151649707789902,"cpu_pct":515.1649707789902,"cpu_per_Gbps":0.3227467122625645,"elapsed_s":5.001494174,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5040970256,"received_bytes":1306817,"retransmissions":4324,"srtt_us":24,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":4920251688,"received_bytes":1232013,"retransmissions":3265,"srtt_us":108,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3341760574,"received_bytes":585773,"retransmissions":2847,"srtt_us":56,"unacked":1,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5040970256,"received_bytes":1306817,"retransmissions":4324,"srtt_us":24,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":3,"gc_pause_ms":26.27639,"go":"go1.26.12","goroutines":73,"heap_MiB":19.567184448242188,"heap_idle_MiB":7.125,"heap_inuse_MiB":21.328125,"initial_carrier_paths":[[{"acked_bytes":1661802668,"received_bytes":1049697,"retransmissions":518,"srtt_us":21,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1639275756,"received_bytes":982293,"retransmissions":468,"srtt_us":44,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330536,"received_bytes":331453,"retransmissions":6,"srtt_us":18,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1661802668,"received_bytes":1049697,"retransmissions":518,"srtt_us":21,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":3776,"kernel_cores":1.9802026465381621,"latency_kind":"write","latency_samples":65536,"max_ms":50.151937,"mode":"hybrid-old","n":16,"ops":152270,"p50_ms":0.115094,"p95_ms":2.889948,"p99_ms":7.459025,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.017584305,"procs":8,"ready_heap_B":6322624,"ready_heap_MiB":6.02972412109375,"rss_B_per_conn":2878464,"rss_MiB":43.921875,"setup_B_per_conn":1970988.5,"setup_allocs_per_conn":10020.75,"setup_s":2.043858303,"size":65536,"stack_MiB":1.34375,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":93730.98991837393,"syscw_s":156061.76331417236,"user_cores":3.171464256113317,"verified_bytes":9979166720,"verified_transfer":true,"voluntary_switches":54258,"window_s":5,"ws_read_buffer":16384}
+--- PASS: TestHybridSample (7.06s)
+END 552 upload hybrid-old 0
+WINDOW 1048576
+BEGIN 552 upload wssmux 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC server cubic
+LAB_CC client cubic
+MEASURE {"B_op":149.32912974105616,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":16355.153032512768,"Tcp:RetransSegs":348,"TcpExt:TCPFastRetrans":338,"TcpExt:TCPLossProbeRecovery":1,"TcpExt:TCPLossProbes":17,"TcpExt:TCPOFOQueue":24,"TcpExt:TCPRcvCoalesce":440112,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.5348238143755166,"available_kB_at_ready":1025260,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.683286084105611,"cpu_pct":568.3286084105611,"cpu_per_Gbps":0.34749207621644884,"elapsed_s":5.00263203,"errors":0,"fds":14,"frame_limit":65535,"gc":3,"gc_pause_ms":1.949843,"go":"go1.26.12","goroutines":73,"heap_MiB":16.182090759277344,"heap_idle_MiB":8.4453125,"heap_inuse_MiB":18.09375,"involuntary_switches":4584,"kernel_cores":2.006509961117408,"latency_kind":"write","latency_samples":65536,"max_ms":24.584276,"mode":"wssmux","n":16,"ops":156057,"p50_ms":0.126557,"p95_ms":2.382273,"p99_ms":5.33401,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.01370559,"procs":8,"ready_heap_B":5925720,"ready_heap_MiB":5.651206970214844,"rss_B_per_conn":2714624,"rss_MiB":41.421875,"setup_B_per_conn":1633038.5,"setup_allocs_per_conn":10239.6875,"setup_s":2.035227138,"size":65536,"stack_MiB":1.3125,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":0,"syscr_s":84593.2695953254,"syscw_s":159894.83040190744,"user_cores":3.67679651225517,"verified_bytes":10227351552,"verified_transfer":true,"voluntary_switches":49288,"window_s":5,"ws_read_buffer":16384}
+--- PASS: TestHybridSample (7.05s)
+END 552 upload wssmux 0
+WINDOW 1048576
+BEGIN 552 upload hybrid 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_sample_linux_test.go:561: auto tick=1 streams=16 observed=2 delayed=0 Mbps=13431 target=2
+    hybrid_sample_linux_test.go:561: auto tick=2 streams=16 observed=2 delayed=0 Mbps=14285 target=3
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+MEASURE {"B_op":138.03340546197688,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":14812.27497904036,"Tcp:RetransSegs":5035,"TcpExt:TCPFastRetrans":5009,"TcpExt:TCPLossProbeRecovery":2,"TcpExt:TCPLossProbes":56,"TcpExt:TCPOFOQueue":224,"TcpExt:TCPRcvCoalesce":2348,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.258248829677401,"auto_delayed_peers":0,"available_kB_at_ready":1033000,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.4067886172466775,"cpu_pct":540.6788617246677,"cpu_per_Gbps":0.36502081043576234,"direct_batch":false,"elapsed_s":5.005420392,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":4874409777,"received_bytes":1252769,"retransmissions":3059,"srtt_us":94,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":4840455326,"received_bytes":1186379,"retransmissions":97,"srtt_us":164,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3058419866,"received_bytes":529919,"retransmissions":2123,"srtt_us":116,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":4874409777,"received_bytes":1252769,"retransmissions":3059,"srtt_us":94,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":1,"gc_pause_ms":14.353317,"go":"go1.26.12","goroutines":67,"heap_MiB":27.131736755371094,"heap_idle_MiB":0,"heap_inuse_MiB":29.1484375,"initial_carrier_paths":[[{"acked_bytes":1744554321,"received_bytes":1050271,"retransmissions":209,"srtt_us":95,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1739825690,"received_bytes":984709,"retransmissions":47,"srtt_us":80,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330430,"received_bytes":331349,"retransmissions":0,"srtt_us":70,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1744554321,"received_bytes":1050271,"retransmissions":209,"srtt_us":95,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":3630,"kernel_cores":1.691916629727112,"latency_kind":"write","latency_samples":65536,"max_ms":51.748225,"mode":"hybrid","n":16,"ops":141414,"p50_ms":0.09372,"p95_ms":2.29728,"p99_ms":6.125487,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.019587519,"procs":8,"ready_heap_B":11685448,"ready_heap_MiB":11.144111633300781,"rss_B_per_conn":2850048,"rss_MiB":43.48828125,"setup_B_per_conn":1821431,"setup_allocs_per_conn":8032.25,"setup_s":2.04372998,"size":65536,"stack_MiB":1.53125,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":24646.081715167948,"syscw_s":30948.849021271177,"user_cores":3.714892365428314,"verified_bytes":9267707904,"verified_transfer":true,"voluntary_switches":26837,"window_s":5,"ws_read_buffer":16384,"yield_policy":""}
+--- PASS: TestHybridSample (7.06s)
+END 552 upload hybrid 0
+WINDOW 262144
+BEGIN 553 upload hybrid 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_sample_linux_test.go:561: auto tick=1 streams=16 observed=2 delayed=0 Mbps=14836 target=2
+    hybrid_sample_linux_test.go:561: auto tick=2 streams=16 observed=2 delayed=0 Mbps=14308 target=3
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+MEASURE {"B_op":72.01296543522238,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":17979.44108269987,"Tcp:RetransSegs":79,"TcpExt:TCPFastRetrans":62,"TcpExt:TCPLossProbeRecovery":2,"TcpExt:TCPLossProbes":21,"TcpExt:TCPOFOQueue":15,"TcpExt:TCPRcvCoalesce":177,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.256318026268998,"auto_delayed_peers":0,"available_kB_at_ready":1028236,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.502231122735296,"cpu_pct":550.2231122735295,"cpu_per_Gbps":0.30602904158292427,"direct_batch":false,"elapsed_s":5.001973815,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5621539982,"received_bytes":2384923,"retransmissions":2,"srtt_us":50,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":5597463461,"received_bytes":2301601,"retransmissions":5,"srtt_us":95,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3713520202,"received_bytes":1262127,"retransmissions":76,"srtt_us":69,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5621539982,"received_bytes":2384923,"retransmissions":2,"srtt_us":50,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":1,"gc_pause_ms":1.05926,"go":"go1.26.12","goroutines":67,"heap_MiB":15.671920776367188,"heap_idle_MiB":4.78125,"heap_inuse_MiB":17.4140625,"initial_carrier_paths":[[{"acked_bytes":1828816658,"received_bytes":1427333,"retransmissions":0,"srtt_us":39,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1836697789,"received_bytes":1362041,"retransmissions":0,"srtt_us":98,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330514,"received_bytes":331389,"retransmissions":10,"srtt_us":175,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1828816658,"received_bytes":1427333,"retransmissions":0,"srtt_us":39,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":298,"kernel_cores":1.692615617980799,"latency_kind":"write","latency_samples":65536,"max_ms":20.060705,"mode":"hybrid","n":16,"ops":171533,"p50_ms":0.248345,"p95_ms":1.921873,"p99_ms":4.350996,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.018511136,"procs":8,"ready_heap_B":10642984,"ready_heap_MiB":10.149940490722656,"rss_B_per_conn":2458624,"rss_MiB":37.515625,"setup_B_per_conn":1738232,"setup_allocs_per_conn":9133.4375,"setup_s":2.038993187,"size":65536,"stack_MiB":1.3125,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":48250.952309313514,"syscw_s":46416.476492490394,"user_cores":3.8096444933108864,"verified_bytes":11241586688,"verified_transfer":true,"voluntary_switches":42800,"window_s":5,"ws_read_buffer":16384,"yield_policy":""}
+--- PASS: TestHybridSample (7.05s)
+END 553 upload hybrid 0
+WINDOW 1048576
+BEGIN 553 upload mptcp 16 65536 5s
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC server cubic
+MEASURE {"B_op":10.515141179398778,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":10987.767344717959,"Tcp:RetransSegs":1451,"TcpExt:TCPFastRetrans":1441,"TcpExt:TCPLossProbeRecovery":1,"TcpExt:TCPLossProbes":30,"TcpExt:TCPOFOQueue":47,"TcpExt:TCPRcvCoalesce":401,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":0.0021478811567215775,"available_kB_at_ready":1047528,"carriers":16,"case":"upload","client_cc":"cubic","cpu_cores":0.7664896798880871,"cpu_pct":76.6489679888087,"cpu_per_Gbps":0.06975845554798302,"elapsed_s":5.176141446,"errors":0,"fds":38,"final_paths":[{"acked_bytes":285352250,"received_bytes":65536,"retransmissions":409,"srtt_us":30,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":0,"gc_pause_ms":0,"go":"go1.26.12","goroutines":44,"heap_MiB":4.1101531982421875,"heap_idle_MiB":0.609375,"heap_inuse_MiB":5.3046875,"initial_paths":[{"acked_bytes":65537,"received_bytes":65536,"retransmissions":1,"srtt_us":1269,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":212,"kernel_cores":0.6541699131148512,"latency_kind":"write","latency_samples":52321,"max_ms":2490.984463,"min_paths":1,"mode":"mptcp","n":16,"ops":108479,"p50_ms":0.014019,"p95_ms":0.043151,"p99_ms":0.210387,"per10k_ge_1000ms":1.290572368845583,"per10k_ge_100ms":20.28042293900202,"per10k_ge_250ms":3.595165884641267,"per10k_ge_500ms":2.581144737691166,"procs":8,"ready_heap_B":3080704,"ready_heap_MiB":2.93798828125,"rss_B_per_conn":1498112,"rss_MiB":22.859375,"setup_B_per_conn":240313.5,"setup_allocs_per_conn":94.375,"setup_s":0.020274477,"size":65536,"stack_MiB":0.9375,"stalls_ge_1000ms":14,"stalls_ge_100ms":220,"stalls_ge_250ms":39,"stalls_ge_500ms":28,"subflows":16,"syscr_s":23673.618906742682,"syscw_s":21067.430466814178,"user_cores":0.11233792701885141,"verified_bytes":7109279744,"verified_transfer":true,"voluntary_switches":18333,"window_s":5}
+--- PASS: TestHybridSample (5.20s)
+END 553 upload mptcp 0
+WINDOW 1048576
+BEGIN 553 upload hybrid 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_sample_linux_test.go:561: auto tick=1 streams=16 observed=2 delayed=0 Mbps=19767 target=2
+    hybrid_sample_linux_test.go:561: auto tick=2 streams=16 observed=2 delayed=0 Mbps=16417 target=3
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+MEASURE {"B_op":126.0577898799146,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":16043.956525749778,"Tcp:RetransSegs":7765,"TcpExt:TCPFastRetrans":7752,"TcpExt:TCPLossProbeRecovery":1,"TcpExt:TCPLossProbes":49,"TcpExt:TCPOFOQueue":293,"TcpExt:TCPRcvCoalesce":3719,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.2611580177744695,"auto_delayed_peers":0,"available_kB_at_ready":1027948,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.665599834726403,"cpu_pct":566.5599834726403,"cpu_per_Gbps":0.3531298421080478,"direct_batch":false,"elapsed_s":5.004375852,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5593890442,"received_bytes":1311579,"retransmissions":2625,"srtt_us":101,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":5673902506,"received_bytes":1248733,"retransmissions":3223,"srtt_us":72,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3334008245,"received_bytes":550169,"retransmissions":2463,"srtt_us":83,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5593890442,"received_bytes":1311579,"retransmissions":2625,"srtt_us":101,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":1,"gc_pause_ms":0.507299,"go":"go1.26.12","goroutines":67,"heap_MiB":27.0697021484375,"heap_idle_MiB":0,"heap_inuse_MiB":29.109375,"initial_carrier_paths":[[{"acked_bytes":2260833442,"received_bytes":1091501,"retransmissions":496,"srtt_us":56,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":2281784042,"received_bytes":1026735,"retransmissions":27,"srtt_us":50,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330513,"received_bytes":331365,"retransmissions":25,"srtt_us":97,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":2260833442,"received_bytes":1091501,"retransmissions":496,"srtt_us":56,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":3803,"kernel_cores":1.8039678207607177,"latency_kind":"write","latency_samples":65536,"max_ms":22.529233,"mode":"hybrid","n":16,"ops":153141,"p50_ms":0.076826,"p95_ms":2.796595,"p99_ms":7.352795,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.015486434,"procs":8,"ready_heap_B":11092216,"ready_heap_MiB":10.578361511230469,"rss_B_per_conn":2855424,"rss_MiB":43.5703125,"setup_B_per_conn":1813042,"setup_allocs_per_conn":10150.625,"setup_s":2.03509871,"size":65536,"stack_MiB":1.40625,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":26581.336800839475,"syscw_s":33581.21071838311,"user_cores":3.861648599450559,"verified_bytes":10036248576,"verified_transfer":true,"voluntary_switches":30567,"window_s":5,"ws_read_buffer":16384,"yield_policy":""}
+--- PASS: TestHybridSample (7.05s)
+END 553 upload hybrid 0
+WINDOW 1048576
+BEGIN 553 upload wssmux 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+MEASURE {"B_op":124.03184672147064,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":17816.618335724084,"Tcp:RetransSegs":212,"TcpExt:TCPFastRetrans":208,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":8,"TcpExt:TCPOFOQueue":9,"TcpExt:TCPRcvCoalesce":479407,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.6075356451432574,"available_kB_at_ready":1039148,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.8402057971832235,"cpu_pct":584.0205797183223,"cpu_per_Gbps":0.32779541477144586,"elapsed_s":5.000779427,"errors":0,"fds":14,"frame_limit":65535,"gc":2,"gc_pause_ms":1.356118,"go":"go1.26.12","goroutines":73,"heap_MiB":22.30529022216797,"heap_idle_MiB":0,"heap_inuse_MiB":24.1640625,"involuntary_switches":3634,"kernel_cores":2.0614878441428206,"latency_kind":"write","latency_samples":65536,"max_ms":19.811903,"mode":"wssmux","n":16,"ops":169939,"p50_ms":0.285055,"p95_ms":1.597195,"p99_ms":3.798088,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.019025907,"procs":8,"ready_heap_B":5988048,"ready_heap_MiB":5.7106475830078125,"rss_B_per_conn":2457600,"rss_MiB":37.5,"setup_B_per_conn":1676065.5,"setup_allocs_per_conn":8202.3125,"setup_s":2.046362919,"size":65536,"stack_MiB":1.3125,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":0,"syscr_s":98681.41700783715,"syscw_s":174180.24784239297,"user_cores":3.7787373500166974,"verified_bytes":11137122304,"verified_transfer":true,"voluntary_switches":58355,"window_s":5,"ws_read_buffer":16384}
+--- PASS: TestHybridSample (7.06s)
+END 553 upload wssmux 0
+WINDOW 1048576
+BEGIN 553 upload hybrid-old 16 65536 5s
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC client cubic
+LAB_CC server cubic
+MEASURE {"B_op":131.6524804009391,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":17906.45269353942,"Tcp:RetransSegs":7128,"TcpExt:TCPFastRetrans":7127,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":7,"TcpExt:TCPOFOQueue":351,"TcpExt:TCPRcvCoalesce":1699,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.759811240112647,"available_kB_at_ready":1018940,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.514378618061237,"cpu_pct":551.4378618061237,"cpu_per_Gbps":0.3079548312799443,"elapsed_s":5.000871342,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5199194110,"received_bytes":1318885,"retransmissions":2719,"srtt_us":28,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":5167472558,"received_bytes":1250741,"retransmissions":2555,"srtt_us":52,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":3712737520,"received_bytes":613973,"retransmissions":2848,"srtt_us":14,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5199194110,"received_bytes":1318885,"retransmissions":2719,"srtt_us":28,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":2,"gc_pause_ms":0.965802,"go":"go1.26.12","goroutines":73,"heap_MiB":22.20594024658203,"heap_idle_MiB":0.0390625,"heap_inuse_MiB":24.1328125,"initial_carrier_paths":[[{"acked_bytes":1424794390,"received_bytes":1031685,"retransmissions":196,"srtt_us":24,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1435827914,"received_bytes":966741,"retransmissions":799,"srtt_us":18,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330536,"received_bytes":331453,"retransmissions":0,"srtt_us":23,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1424794390,"received_bytes":1031685,"retransmissions":196,"srtt_us":24,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":5315,"kernel_cores":2.096674615869372,"latency_kind":"write","latency_samples":65536,"max_ms":28.108185,"mode":"hybrid-old","n":16,"ops":170799,"p50_ms":0.268846,"p95_ms":1.771348,"p99_ms":3.484538,"per10k_ge_1000ms":0,"per10k_ge_100ms":0,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.014371953,"procs":8,"ready_heap_B":6546600,"ready_heap_MiB":6.243324279785156,"rss_B_per_conn":2853888,"rss_MiB":43.546875,"setup_B_per_conn":1794071.5,"setup_allocs_per_conn":8494.4375,"setup_s":2.033579136,"size":65536,"stack_MiB":1.46875,"stalls_ge_1000ms":0,"stalls_ge_100ms":0,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":106056.51770035079,"syscw_s":175063.89189566157,"user_cores":3.4177217990904274,"verified_bytes":11193483264,"verified_transfer":true,"voluntary_switches":67271,"window_s":5,"ws_read_buffer":16384}
+--- PASS: TestHybridSample (7.05s)
+END 553 upload hybrid-old 0
+WINDOW 1048576
+BEGIN 553 upload mptcpmux 16 65536 5s
+LAB_CC server cubic
+LAB_CC client cubic
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_sample_linux_test.go:646: selected carriers=3
+LAB_CC server cubic
+LAB_CC client cubic
+MEASURE {"B_op":115.44785138764549,"MPTcpExt:MPCapableFallbackACK":0,"MPTcpExt:MPCapableFallbackSYNACK":0,"MPTcpExt:MPFallbackTokenInit":0,"MPTcpExt:MPJoinAckRx":0,"MPTcpExt:MPJoinSynRx":0,"MPTcpExt:OFOQueue":0,"Mbps":18735.573059088227,"Tcp:RetransSegs":7627,"TcpExt:TCPFastRetrans":7626,"TcpExt:TCPLossProbeRecovery":0,"TcpExt:TCPLossProbes":1,"TcpExt:TCPOFOQueue":467,"TcpExt:TCPRcvCoalesce":3570,"TcpExt:TCPSpuriousRTOs":0,"TcpExt:TCPTimeouts":0,"allocs_op":2.8174071172784245,"available_kB_at_ready":1032864,"carriers":3,"case":"upload","client_cc":"cubic","cpu_cores":5.380570094442507,"cpu_pct":538.0570094442508,"cpu_per_Gbps":0.28718470886763225,"elapsed_s":5.00122153,"errors":0,"fds":14,"final_carrier_paths":[[{"acked_bytes":5882347979,"received_bytes":1339756,"retransmissions":3098,"srtt_us":23,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":5477340921,"received_bytes":1243717,"retransmissions":2588,"srtt_us":22,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":4023593943,"received_bytes":614117,"retransmissions":2168,"srtt_us":53,"unacked":0,"lost":0,"rto_retries":0}]],"final_paths":[{"acked_bytes":5882347979,"received_bytes":1339756,"retransmissions":3098,"srtt_us":23,"unacked":0,"lost":0,"rto_retries":0}],"frame_limit":65535,"gc":2,"gc_pause_ms":1.563751,"go":"go1.26.12","goroutines":76,"heap_MiB":18.729110717773438,"heap_idle_MiB":1.375,"heap_inuse_MiB":20.46875,"initial_carrier_paths":[[{"acked_bytes":1823637541,"received_bytes":1053356,"retransmissions":32,"srtt_us":26,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":1823897137,"received_bytes":987555,"retransmissions":195,"srtt_us":25,"unacked":0,"lost":0,"rto_retries":0}],[{"acked_bytes":330219,"received_bytes":330527,"retransmissions":0,"srtt_us":32,"unacked":0,"lost":0,"rto_retries":0}]],"initial_paths":[{"acked_bytes":1823637541,"received_bytes":1053356,"retransmissions":32,"srtt_us":26,"unacked":0,"lost":0,"rto_retries":0}],"involuntary_switches":294,"kernel_cores":2.191283656255075,"latency_kind":"write","latency_samples":65536,"max_ms":205.894909,"mode":"mptcpmux","n":16,"ops":178720,"p50_ms":0.379903,"p95_ms":0.824774,"p99_ms":1.621535,"per10k_ge_1000ms":0,"per10k_ge_100ms":0.5595344673231871,"per10k_ge_250ms":0,"per10k_ge_500ms":0,"pilot_s":2.013610954,"procs":8,"ready_heap_B":5935064,"ready_heap_MiB":5.660118103027344,"rss_B_per_conn":2407168,"rss_MiB":36.73046875,"setup_B_per_conn":1508537,"setup_allocs_per_conn":11238.4375,"setup_s":2.030174947,"size":65536,"stack_MiB":1.3125,"stalls_ge_1000ms":0,"stalls_ge_100ms":10,"stalls_ge_250ms":0,"stalls_ge_500ms":0,"subflows":3,"syscr_s":122100.37014697089,"syscw_s":176108.575618325,"user_cores":3.189314031446234,"verified_bytes":11712593920,"verified_transfer":true,"voluntary_switches":60091,"window_s":5}
+--- PASS: TestHybridSample (7.08s)
+END 553 upload mptcpmux 0
+SUITE_DONE

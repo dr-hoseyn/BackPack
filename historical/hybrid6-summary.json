@@ -1,0 +1,3450 @@
+[
+  {
+    "series": "lab6a",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.0819727616413175,
+      "cpu_per_Gbps": 10.310276490461662,
+      "cpu_cores": 0.05362902128432389,
+      "kernel_cores": 0.0257189242325129,
+      "p99_ms": 580.913241,
+      "max_ms": 644.317866,
+      "per10k_ge_250ms": 2341.772151898734,
+      "per10k_ge_500ms": 276.13412228796847,
+      "TcpExt:TCPTimeouts": 12,
+      "TcpExt:TCPSpuriousRTOs": 1,
+      "Tcp:RetransSegs": 167,
+      "rss_MiB": 27.34375,
+      "B_op": 2823.5105485232066,
+      "allocs_op": 5.18989898989899,
+      "syscr_s": 682.0156142175418,
+      "syscw_s": 176.89685545522903,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      644.317866,
+      636.486962,
+      644.820143
+    ],
+    "p99_ms": [
+      520.033111,
+      597.754725,
+      580.913241
+    ],
+    "rates_Mbps": [
+      5.0819727616413175,
+      5.201511456451984,
+      4.762008696123405
+    ],
+    "stalls500": 37,
+    "attempts_detail": [
+      {
+        "rep": 31,
+        "exit": 0,
+        "cpu_per_Gbps": 12.221765999842173,
+        "per10k_ge_500ms": 141.41414141414143,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      },
+      {
+        "rep": 32,
+        "exit": 0,
+        "cpu_per_Gbps": 10.310276490461662,
+        "per10k_ge_500ms": 276.13412228796847,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 14
+      },
+      {
+        "rep": 33,
+        "exit": 0,
+        "cpu_per_Gbps": 7.004234861220993,
+        "per10k_ge_500ms": 337.55274261603375,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 16
+      }
+    ]
+  },
+  {
+    "series": "lab6a",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "quick",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.1429002207186345,
+      "cpu_per_Gbps": 9.314183694907868,
+      "cpu_cores": 0.04790191738035558,
+      "kernel_cores": 0.02033503830782042,
+      "p99_ms": 546.600053,
+      "max_ms": 693.334851,
+      "per10k_ge_250ms": 2173.0382293762577,
+      "per10k_ge_500ms": 139.4422310756972,
+      "TcpExt:TCPTimeouts": 9,
+      "TcpExt:TCPSpuriousRTOs": 2,
+      "Tcp:RetransSegs": 172,
+      "rss_MiB": 25.33984375,
+      "B_op": 2874.555323590814,
+      "allocs_op": 5.306772908366534,
+      "syscr_s": 703.9250132616511,
+      "syscw_s": 187.014878982906,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms quickack 1"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      677.044914,
+      693.334851,
+      1799.014817
+    ],
+    "p99_ms": [
+      546.600053,
+      529.880394,
+      560.218602
+    ],
+    "rates_Mbps": [
+      5.260220149555088,
+      5.1429002207186345,
+      4.897577121350042
+    ],
+    "stalls500": 22,
+    "attempts_detail": [
+      {
+        "rep": 31,
+        "exit": 0,
+        "cpu_per_Gbps": 11.415508431448064,
+        "per10k_ge_500ms": 120.72434607645876,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 6
+      },
+      {
+        "rep": 32,
+        "exit": 0,
+        "cpu_per_Gbps": 9.314183694907868,
+        "per10k_ge_500ms": 139.4422310756972,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      },
+      {
+        "rep": 33,
+        "exit": 0,
+        "cpu_per_Gbps": 6.9807845018104135,
+        "per10k_ge_500ms": 187.89144050104383,
+        "stalls_ge_1000ms": 2,
+        "stalls_ge_500ms": 9
+      }
+    ]
+  },
+  {
+    "series": "lab6a",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "cubic",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.591482801617764,
+      "cpu_per_Gbps": 9.48174854156895,
+      "cpu_cores": 0.04959027797360444,
+      "kernel_cores": 0.026378055916359066,
+      "p99_ms": 501.430609,
+      "max_ms": 1241.847177,
+      "per10k_ge_250ms": 1894.9343339587242,
+      "per10k_ge_500ms": 110.09174311926606,
+      "TcpExt:TCPTimeouts": 8,
+      "TcpExt:TCPSpuriousRTOs": 1,
+      "Tcp:RetransSegs": 172,
+      "rss_MiB": 25.33984375,
+      "B_op": 2045.1031894934333,
+      "allocs_op": 4.778611632270169,
+      "syscr_s": 601.0479474490716,
+      "syscw_s": 197.64833376332146,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      577.412814,
+      2918.149699,
+      1241.847177
+    ],
+    "p99_ms": [
+      497.749458,
+      607.602595,
+      501.430609
+    ],
+    "rates_Mbps": [
+      5.591482801617764,
+      5.230077317089313,
+      5.686713047264119
+    ],
+    "stalls500": 20,
+    "attempts_detail": [
+      {
+        "rep": 31,
+        "exit": 0,
+        "cpu_per_Gbps": 10.802086061161546,
+        "per10k_ge_500ms": 74.487895716946,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 4
+      },
+      {
+        "rep": 32,
+        "exit": 0,
+        "cpu_per_Gbps": 9.48174854156895,
+        "per10k_ge_500ms": 187.6172607879925,
+        "stalls_ge_1000ms": 2,
+        "stalls_ge_500ms": 10
+      },
+      {
+        "rep": 33,
+        "exit": 0,
+        "cpu_per_Gbps": 6.53244158543578,
+        "per10k_ge_500ms": 110.09174311926606,
+        "stalls_ge_1000ms": 2,
+        "stalls_ge_500ms": 6
+      }
+    ]
+  },
+  {
+    "series": "lab6a",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.09572644874011,
+      "cpu_per_Gbps": 1.5726685523986816,
+      "cpu_cores": 0.16528074397742795,
+      "kernel_cores": 0.08117930311288812,
+      "p99_ms": 0.466647,
+      "max_ms": 0.823693,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 27.3671875,
+      "B_op": 312.3225,
+      "allocs_op": 1.83890625,
+      "syscr_s": 5036.4533216929485,
+      "syscw_s": 3322.5557734153485,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.665851,
+      0.823693,
+      7.43594
+    ],
+    "p99_ms": [
+      0.417769,
+      0.466647,
+      0.478728
+    ],
+    "rates_Mbps": [
+      105.09572644874011,
+      105.0845253825734,
+      105.09659857208965
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 41,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5726685523986816,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 42,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5428924560546873,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 43,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5741300582885742,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6a",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.08613968147255,
+      "cpu_per_Gbps": 1.4317893981933596,
+      "cpu_cores": 0.15045196273319597,
+      "kernel_cores": 0.0809259965827838,
+      "p99_ms": 0.588378,
+      "max_ms": 1.583871,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 25.0625,
+      "B_op": 227.6575,
+      "allocs_op": 1.179375,
+      "syscr_s": 2844.067336221437,
+      "syscw_s": 2729.017461155873,
+      "gc": 1
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      12.796234,
+      0.90122,
+      1.583871
+    ],
+    "p99_ms": [
+      1.014363,
+      0.474154,
+      0.588378
+    ],
+    "rates_Mbps": [
+      105.09103166754399,
+      105.08613968147255,
+      105.07967367479962
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 41,
+        "exit": 0,
+        "cpu_per_Gbps": 1.4581298828125,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 42,
+        "exit": 0,
+        "cpu_per_Gbps": 1.378636360168457,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 43,
+        "exit": 0,
+        "cpu_per_Gbps": 1.4317893981933596,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6a",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 4,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.09322794998825,
+      "cpu_per_Gbps": 1.5063810348510742,
+      "cpu_cores": 0.15830156915494,
+      "kernel_cores": 0.08562623128877911,
+      "p99_ms": 0.438287,
+      "max_ms": 0.787603,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 25.203125,
+      "B_op": 215.095,
+      "allocs_op": 1.46765625,
+      "syscr_s": 3918.285128311911,
+      "syscw_s": 3124.1824525007905,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.787603,
+      2.83536,
+      0.74124
+    ],
+    "p99_ms": [
+      0.427794,
+      0.581477,
+      0.438287
+    ],
+    "rates_Mbps": [
+      105.09322794998825,
+      105.09922166549467,
+      105.08733546993322
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 41,
+        "exit": 0,
+        "cpu_per_Gbps": 1.4653635025024414,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 42,
+        "exit": 0,
+        "cpu_per_Gbps": 1.557478904724121,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 43,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5063810348510742,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "yield",
+    "profile": "pace",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.08971991391687,
+      "cpu_per_Gbps": 1.6752123832702637,
+      "cpu_cores": 0.17607075190599195,
+      "kernel_cores": 0.08929945888081735,
+      "p99_ms": 0.62321,
+      "max_ms": 0.945721,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 29.41796875,
+      "B_op": 327.8225,
+      "allocs_op": 1.71515625,
+      "syscr_s": 4708.149258857756,
+      "syscw_s": 2719.721467852967,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.937369,
+      0.90991,
+      0.945721
+    ],
+    "p99_ms": [
+      0.62321,
+      0.670126,
+      0.543709
+    ],
+    "rates_Mbps": [
+      105.10354010294243,
+      105.07865356946914,
+      105.08971991391687
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 44,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6752123832702637,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 45,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6883087158203125,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 46,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5706825256347656,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.08845179542016,
+      "cpu_per_Gbps": 1.5935134887695312,
+      "cpu_cores": 0.16745986544990868,
+      "kernel_cores": 0.08201591748253875,
+      "p99_ms": 0.507593,
+      "max_ms": 1.43969,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 29.3515625,
+      "B_op": 318.305,
+      "allocs_op": 1.82875,
+      "syscr_s": 4992.72934102917,
+      "syscw_s": 3317.4614310562188,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.961179,
+      1.742212,
+      1.43969
+    ],
+    "p99_ms": [
+      0.426854,
+      0.546044,
+      0.507593
+    ],
+    "rates_Mbps": [
+      105.09397092239291,
+      105.08456682283888,
+      105.08845179542016
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 44,
+        "exit": 0,
+        "cpu_per_Gbps": 1.4735174179077148,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 45,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6200494766235352,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 46,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5935134887695312,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "yield",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.09213000794564,
+      "cpu_per_Gbps": 1.2864375114440918,
+      "cpu_cores": 0.13518694396263845,
+      "kernel_cores": 0.06827486635652807,
+      "p99_ms": 0.553895,
+      "max_ms": 1.486302,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.84375,
+      "B_op": 184.20125,
+      "allocs_op": 0.97,
+      "syscr_s": 2312.0314451429513,
+      "syscw_s": 1809.9387906060556,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      2.186379,
+      1.486302,
+      0.721662
+    ],
+    "p99_ms": [
+      0.648427,
+      0.553895,
+      0.475345
+    ],
+    "rates_Mbps": [
+      105.098344231628,
+      105.08628888696208,
+      105.09213000794564
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 44,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3081669807434082,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 45,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2864375114440918,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 46,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2403607368469236,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.0911627183175,
+      "cpu_per_Gbps": 1.394670009613037,
+      "cpu_cores": 0.1465803772023858,
+      "kernel_cores": 0.07908701910072168,
+      "p99_ms": 0.487372,
+      "max_ms": 0.817935,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.98046875,
+      "B_op": 178.81375,
+      "allocs_op": 1.15875,
+      "syscr_s": 2839.7112286677566,
+      "syscw_s": 2725.962428789941,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.817935,
+      17.430477,
+      0.747509
+    ],
+    "p99_ms": [
+      0.487372,
+      1.639051,
+      0.48455
+    ],
+    "rates_Mbps": [
+      105.10040094936559,
+      105.0911627183175,
+      105.08745513716327
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 44,
+        "exit": 0,
+        "cpu_per_Gbps": 1.394670009613037,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 45,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3759684562683105,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 46,
+        "exit": 0,
+        "cpu_per_Gbps": 1.395297050476074,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "yield",
+    "profile": "pace",
+    "carriers": 4,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.08709624160787,
+      "cpu_per_Gbps": 1.5184807777404785,
+      "cpu_cores": 0.15957273563144525,
+      "kernel_cores": 0.0867657348250151,
+      "p99_ms": 0.608034,
+      "max_ms": 1.162578,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 27.14453125,
+      "B_op": 195.18625,
+      "allocs_op": 1.25984375,
+      "syscr_s": 3385.1554137239127,
+      "syscw_s": 2220.443489626631,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      25.320432,
+      0.92549,
+      1.162578
+    ],
+    "p99_ms": [
+      0.787784,
+      0.608034,
+      0.560735
+    ],
+    "rates_Mbps": [
+      105.08709624160787,
+      105.09288594658688,
+      105.07971353170413
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 44,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5184807777404785,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 45,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5321874618530271,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 46,
+        "exit": 0,
+        "cpu_per_Gbps": 1.4830589294433592,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 4,
+    "n": 16,
+    "size": 4096,
+    "duration": "4s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.09493807938463,
+      "cpu_per_Gbps": 1.5519809722900393,
+      "cpu_cores": 0.163096310591044,
+      "kernel_cores": 0.08503358389601239,
+      "p99_ms": 0.633151,
+      "max_ms": 2.439235,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 27.23828125,
+      "B_op": 220.14625,
+      "allocs_op": 1.4675,
+      "syscr_s": 3869.6428465412614,
+      "syscw_s": 3126.387612459132,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.057409,
+      2.439235,
+      10.259208
+    ],
+    "p99_ms": [
+      0.539288,
+      0.633151,
+      0.973998
+    ],
+    "rates_Mbps": [
+      105.08911739451663,
+      105.09912885980313,
+      105.09493807938463
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 44,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5519809722900393,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 45,
+        "exit": 0,
+        "cpu_per_Gbps": 1.639242172241211,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 46,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5318608283996582,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "cubic",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.616335295813237,
+      "cpu_per_Gbps": 5.895907796959764,
+      "cpu_cores": 0.03290868669957164,
+      "kernel_cores": 0.016437749459722456,
+      "p99_ms": 524.039498,
+      "max_ms": 658.388042,
+      "per10k_ge_250ms": 1939.5017793594307,
+      "per10k_ge_500ms": 195.72953736654804,
+      "TcpExt:TCPTimeouts": 10,
+      "TcpExt:TCPSpuriousRTOs": 3,
+      "Tcp:RetransSegs": 180,
+      "rss_MiB": 27.33984375,
+      "B_op": 1991.8149466192172,
+      "allocs_op": 4.979296066252588,
+      "syscr_s": 694.111161187432,
+      "syscw_s": 221.45229947239125,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      658.388042,
+      901.89214,
+      535.215871
+    ],
+    "p99_ms": [
+      524.039498,
+      628.441441,
+      489.546422
+    ],
+    "rates_Mbps": [
+      4.965761009248415,
+      5.820699187679426,
+      5.616335295813237
+    ],
+    "stalls500": 24,
+    "attempts_detail": [
+      {
+        "rep": 51,
+        "exit": 0,
+        "cpu_per_Gbps": 6.451213828771998,
+        "per10k_ge_500ms": 207.0393374741201,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 10
+      },
+      {
+        "rep": 52,
+        "exit": 0,
+        "cpu_per_Gbps": 5.653734308969083,
+        "per10k_ge_500ms": 195.72953736654804,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 11
+      },
+      {
+        "rep": 53,
+        "exit": 0,
+        "cpu_per_Gbps": 5.895907796959764,
+        "per10k_ge_500ms": 54.249547920434,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 3
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "fast",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.809045242926247,
+      "cpu_per_Gbps": 6.142931888696332,
+      "cpu_cores": 0.036020513722214924,
+      "kernel_cores": 0.017052401710405986,
+      "p99_ms": 501.854735,
+      "max_ms": 657.874752,
+      "per10k_ge_250ms": 1946.4285714285713,
+      "per10k_ge_500ms": 125.22361359570662,
+      "TcpExt:TCPTimeouts": 17,
+      "TcpExt:TCPSpuriousRTOs": 7,
+      "Tcp:RetransSegs": 186,
+      "rss_MiB": 27.328125,
+      "B_op": 2496.790513833992,
+      "allocs_op": 5.0059288537549405,
+      "syscr_s": 717.3427320464476,
+      "syscw_s": 236.47617865785364,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms quickack 1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1299.505809,
+      657.874752,
+      570.829423
+    ],
+    "p99_ms": [
+      691.715781,
+      501.854735,
+      496.086837
+    ],
+    "rates_Mbps": [
+      5.033690521216558,
+      5.885528046017739,
+      5.809045242926247
+    ],
+    "stalls500": 30,
+    "attempts_detail": [
+      {
+        "rep": 51,
+        "exit": 0,
+        "cpu_per_Gbps": 5.633719824990736,
+        "per10k_ge_500ms": 355.7312252964427,
+        "stalls_ge_1000ms": 2,
+        "stalls_ge_500ms": 18
+      },
+      {
+        "rep": 52,
+        "exit": 0,
+        "cpu_per_Gbps": 6.142931888696332,
+        "per10k_ge_500ms": 125.22361359570662,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      },
+      {
+        "rep": 53,
+        "exit": 0,
+        "cpu_per_Gbps": 6.200763157435826,
+        "per10k_ge_500ms": 89.28571428571429,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 5
+      }
+    ]
+  },
+  {
+    "series": "lab6b",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "thin",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.480680592548412,
+      "cpu_per_Gbps": 6.181844075520832,
+      "cpu_cores": 0.031949132940212885,
+      "kernel_cores": 0.016053272626717043,
+      "p99_ms": 545.826392,
+      "max_ms": 651.048329,
+      "per10k_ge_250ms": 1945.4545454545455,
+      "per10k_ge_500ms": 236.36363636363637,
+      "TcpExt:TCPTimeouts": 14,
+      "TcpExt:TCPSpuriousRTOs": 5,
+      "Tcp:RetransSegs": 178,
+      "rss_MiB": 27.34765625,
+      "B_op": 2500.7571428571428,
+      "allocs_op": 5.027272727272727,
+      "syscr_s": 684.3856352944226,
+      "syscw_s": 217.87224884937405,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      651.048329,
+      825.464374,
+      617.736792
+    ],
+    "p99_ms": [
+      545.826392,
+      634.406874,
+      510.762796
+    ],
+    "rates_Mbps": [
+      5.168220445210939,
+      5.480680592548412,
+      5.963313224904029
+    ],
+    "stalls500": 33,
+    "attempts_detail": [
+      {
+        "rep": 51,
+        "exit": 0,
+        "cpu_per_Gbps": 6.181844075520832,
+        "per10k_ge_500ms": 254.90196078431373,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 13
+      },
+      {
+        "rep": 52,
+        "exit": 0,
+        "cpu_per_Gbps": 5.534335049715909,
+        "per10k_ge_500ms": 236.36363636363637,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 13
+      },
+      {
+        "rep": 53,
+        "exit": 0,
+        "cpu_per_Gbps": 6.883321489606584,
+        "per10k_ge_500ms": 125,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "r40",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.256189122039154,
+      "cpu_per_Gbps": 6.065738075657896,
+      "cpu_cores": 0.0329066755844309,
+      "kernel_cores": 0.017081803799920147,
+      "p99_ms": 578.697191,
+      "max_ms": 945.419185,
+      "per10k_ge_250ms": 2189.3491124260354,
+      "per10k_ge_500ms": 189.47368421052633,
+      "TcpExt:TCPTimeouts": 13,
+      "TcpExt:TCPSpuriousRTOs": 5,
+      "Tcp:RetransSegs": 178,
+      "rss_MiB": 27.29296875,
+      "B_op": 2762.031746031746,
+      "allocs_op": 5.094736842105263,
+      "syscr_s": 660.2912434953446,
+      "syscw_s": 215.45679770978902,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      580.874916,
+      1195.348775,
+      945.419185
+    ],
+    "p99_ms": [
+      474.920941,
+      655.170642,
+      578.697191
+    ],
+    "rates_Mbps": [
+      5.892784145221171,
+      5.256189122039154,
+      4.955702288917431
+    ],
+    "stalls500": 30,
+    "attempts_detail": [
+      {
+        "rep": 61,
+        "exit": 0,
+        "cpu_per_Gbps": 5.896270590484458,
+        "per10k_ge_500ms": 70.54673721340389,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 4
+      },
+      {
+        "rep": 62,
+        "exit": 0,
+        "cpu_per_Gbps": 6.2605577577970895,
+        "per10k_ge_500ms": 335.3057199211045,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 17
+      },
+      {
+        "rep": 63,
+        "exit": 0,
+        "cpu_per_Gbps": 6.065738075657896,
+        "per10k_ge_500ms": 189.47368421052633,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 9
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "r20",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.441864202004875,
+      "cpu_per_Gbps": 6.305448002688332,
+      "cpu_cores": 0.03501873145179579,
+      "kernel_cores": 0.017655724270406622,
+      "p99_ms": 529.347986,
+      "max_ms": 855.560581,
+      "per10k_ge_250ms": 2186.3117870722435,
+      "per10k_ge_500ms": 156.55577299412917,
+      "TcpExt:TCPTimeouts": 22,
+      "TcpExt:TCPSpuriousRTOs": 10,
+      "Tcp:RetransSegs": 197,
+      "rss_MiB": 27.26171875,
+      "B_op": 2438.4404332129966,
+      "allocs_op": 4.998098859315589,
+      "syscr_s": 653.5553383569807,
+      "syscw_s": 207.86517494300412,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 20ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      855.560581,
+      819.254928,
+      924.831084
+    ],
+    "p99_ms": [
+      501.815544,
+      629.982241,
+      529.347986
+    ],
+    "rates_Mbps": [
+      5.64700476025489,
+      5.441864202004875,
+      5.301732845154661
+    ],
+    "stalls500": 28,
+    "attempts_detail": [
+      {
+        "rep": 61,
+        "exit": 0,
+        "cpu_per_Gbps": 6.201293063938404,
+        "per10k_ge_500ms": 108.30324909747293,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 6
+      },
+      {
+        "rep": 62,
+        "exit": 0,
+        "cpu_per_Gbps": 6.305448002688332,
+        "per10k_ge_500ms": 266.1596958174905,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 14
+      },
+      {
+        "rep": 63,
+        "exit": 0,
+        "cpu_per_Gbps": 6.779590464851395,
+        "per10k_ge_500ms": 156.55577299412917,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 8
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "r10",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "6s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 5.6708985078857905,
+      "cpu_per_Gbps": 6.009697017813087,
+      "cpu_cores": 0.033282842962934114,
+      "kernel_cores": 0.01698921479249963,
+      "p99_ms": 540.015473,
+      "max_ms": 713.482148,
+      "per10k_ge_250ms": 1949.4584837545126,
+      "per10k_ge_500ms": 144.4043321299639,
+      "TcpExt:TCPTimeouts": 23,
+      "TcpExt:TCPSpuriousRTOs": 13,
+      "Tcp:RetransSegs": 190,
+      "rss_MiB": 27.359375,
+      "B_op": 1949.9061371841156,
+      "allocs_op": 5.017953321364453,
+      "syscr_s": 706.7743225148115,
+      "syscw_s": 233.82125100655753,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 10ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      713.482148,
+      970.453108,
+      591.170677
+    ],
+    "p99_ms": [
+      540.015473,
+      781.686363,
+      490.103699
+    ],
+    "rates_Mbps": [
+      5.6708985078857905,
+      5.538189839567927,
+      5.869306484248269
+    ],
+    "stalls500": 27,
+    "attempts_detail": [
+      {
+        "rep": 61,
+        "exit": 0,
+        "cpu_per_Gbps": 5.826929416036779,
+        "per10k_ge_500ms": 144.4043321299639,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 8
+      },
+      {
+        "rep": 62,
+        "exit": 0,
+        "cpu_per_Gbps": 6.009697017813087,
+        "per10k_ge_500ms": 300.7518796992481,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 16
+      },
+      {
+        "rep": 63,
+        "exit": 0,
+        "cpu_per_Gbps": 6.253035321055879,
+        "per10k_ge_500ms": 53.85996409335727,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 3
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 1,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.04607179218948,
+      "cpu_per_Gbps": 1.188232421875,
+      "cpu_cores": 0.12482426030669663,
+      "kernel_cores": 0.06664529828101227,
+      "p99_ms": 0.581737,
+      "max_ms": 1.13431,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 22.71484375,
+      "B_op": 153.856,
+      "allocs_op": 0.90525,
+      "syscr_s": 1852.8000036213655,
+      "syscw_s": 2072.402988802399,
+      "gc": 1
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.13431,
+      0.973426,
+      1.544206
+    ],
+    "p99_ms": [
+      0.559593,
+      0.581737,
+      0.638746
+    ],
+    "rates_Mbps": [
+      105.05037399141759,
+      105.04607179218948,
+      105.04145588796203
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 64,
+        "exit": 0,
+        "cpu_per_Gbps": 1.188232421875,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 65,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2095584869384766,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 66,
+        "exit": 0,
+        "cpu_per_Gbps": 1.182464599609375,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "yield",
+    "profile": "pace",
+    "carriers": 1,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.0452033169327,
+      "cpu_per_Gbps": 1.056955337524414,
+      "cpu_cores": 0.11103691095414314,
+      "kernel_cores": 0.054972176426061295,
+      "p99_ms": 0.850009,
+      "max_ms": 3.970606,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.58203125,
+      "B_op": 132.684,
+      "allocs_op": 0.76575,
+      "syscr_s": 1496.9022988234915,
+      "syscw_s": 1470.057423550158,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      3.970606,
+      19.448651,
+      1.354716
+    ],
+    "p99_ms": [
+      0.915122,
+      0.850009,
+      0.723306
+    ],
+    "rates_Mbps": [
+      105.03317886048859,
+      105.05355052580768,
+      105.0452033169327
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 64,
+        "exit": 0,
+        "cpu_per_Gbps": 1.0842609405517578,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 65,
+        "exit": 0,
+        "cpu_per_Gbps": 1.056955337524414,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 66,
+        "exit": 0,
+        "cpu_per_Gbps": 1.0437984466552734,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "control",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.04616105249252,
+      "cpu_per_Gbps": 1.3891239166259766,
+      "cpu_cores": 0.14590578561268408,
+      "kernel_cores": 0.08285646229048421,
+      "p99_ms": 0.506711,
+      "max_ms": 1.293081,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 25.03515625,
+      "B_op": 147.335,
+      "allocs_op": 1.134625,
+      "syscr_s": 2848.7950331145607,
+      "syscw_s": 2736.1114031464344,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.293081,
+      19.175044,
+      0.714893
+    ],
+    "p99_ms": [
+      0.506711,
+      0.621161,
+      0.430425
+    ],
+    "rates_Mbps": [
+      105.03439172444212,
+      105.04616105249252,
+      105.05189857091881
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 64,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3891239166259766,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 65,
+        "exit": 0,
+        "cpu_per_Gbps": 1.4080352783203127,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 66,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3180351257324217,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6c",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "yield",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.03905050609355,
+      "cpu_per_Gbps": 1.2870216369628906,
+      "cpu_cores": 0.13519055191237184,
+      "kernel_cores": 0.07184130280452358,
+      "p99_ms": 0.509888,
+      "max_ms": 0.847258,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.8984375,
+      "B_op": 161.542,
+      "allocs_op": 0.96325,
+      "syscr_s": 2388.036134975063,
+      "syscw_s": 1845.5881753199267,
+      "gc": 1
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.959028,
+      0.847258,
+      0.658701
+    ],
+    "p99_ms": [
+      0.532719,
+      0.49582,
+      0.509888
+    ],
+    "rates_Mbps": [
+      105.04139792971473,
+      105.0351249273327,
+      105.03905050609355
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 64,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2870216369628906,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 65,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3099536895751953,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 66,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2785205841064453,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "prior",
+    "profile": "pace",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.04672458926834,
+      "cpu_per_Gbps": 1.6031932830810547,
+      "cpu_cores": 0.16841603304621217,
+      "kernel_cores": 0.08905553428371359,
+      "p99_ms": 0.469279,
+      "max_ms": 1.264854,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 29.390625,
+      "B_op": 230.061,
+      "allocs_op": 1.8125,
+      "syscr_s": 5033.2618110790445,
+      "syscw_s": 3317.22028457961,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.264854,
+      0.800594,
+      1.453712
+    ],
+    "p99_ms": [
+      0.474551,
+      0.438329,
+      0.469279
+    ],
+    "rates_Mbps": [
+      105.04190303567522,
+      105.05036094122492,
+      105.04672458926834
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6666316986083984,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6031932830810547,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6007785797119138,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "wssmux",
+    "variant": "wssmux",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.0453693750937,
+      "cpu_per_Gbps": 1.5348548889160156,
+      "cpu_cores": 0.1612087705450655,
+      "kernel_cores": 0.0860286016870975,
+      "p99_ms": 0.543206,
+      "max_ms": 30.757032,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.578125,
+      "B_op": 145.901,
+      "allocs_op": 1.542625,
+      "syscr_s": 3731.1568008073828,
+      "syscw_s": 3364.7847910602377,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      30.757032,
+      47.786359,
+      1.488642
+    ],
+    "p99_ms": [
+      0.543206,
+      0.635747,
+      0.525862
+    ],
+    "rates_Mbps": [
+      105.05347386186033,
+      105.0453693750937,
+      105.03192953890152
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 1.562925338745117,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 1.480642318725586,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 1.5348548889160156,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "hybrid",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.05054505448493,
+      "cpu_per_Gbps": 1.287567138671875,
+      "cpu_cores": 0.13526540210593124,
+      "kernel_cores": 0.07117652906257559,
+      "p99_ms": 0.512676,
+      "max_ms": 0.730965,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.99609375,
+      "B_op": 154.181,
+      "allocs_op": 0.95025,
+      "syscr_s": 2371.355439605387,
+      "syscw_s": 1838.655355591277,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.687484,
+      0.799301,
+      0.730965
+    ],
+    "p99_ms": [
+      0.512676,
+      0.522808,
+      0.487664
+    ],
+    "rates_Mbps": [
+      105.03617959253744,
+      105.0550282336791,
+      105.05054505448493
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2928314208984377,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 1.287567138671875,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 1.2696685791015625,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "mptcp",
+    "variant": "mptcp",
+    "profile": "pace",
+    "carriers": 16,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.04435434489545,
+      "cpu_per_Gbps": 1.0060253143310547,
+      "cpu_cores": 0.10566850384500974,
+      "kernel_cores": 0.08409894431301321,
+      "p99_ms": 0.370742,
+      "max_ms": 0.700571,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 20.46875,
+      "B_op": 10.942,
+      "allocs_op": 0.024125,
+      "syscr_s": 6451.134412202853,
+      "syscw_s": 3252.9026125002447,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      1.450275,
+      0.700571,
+      0.603281
+    ],
+    "p99_ms": [
+      0.436785,
+      0.34806,
+      0.370742
+    ],
+    "rates_Mbps": [
+      105.04435434489545,
+      105.05468799448863,
+      105.03563115136207
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 1.0949592590332031,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 0.9096450805664062,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 1.0060253143310547,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "plain",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.04334192295653,
+      "cpu_per_Gbps": 1.3987560272216797,
+      "cpu_cores": 0.14694375516743108,
+      "kernel_cores": 0.08353692960176229,
+      "p99_ms": 0.472803,
+      "max_ms": 0.80196,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.91796875,
+      "B_op": 153.322,
+      "allocs_op": 1.1495,
+      "syscr_s": 2878.9879110452152,
+      "syscw_s": 2737.2400996235506,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.754669,
+      0.758277,
+      0.80196
+    ],
+    "p99_ms": [
+      0.580695,
+      0.432181,
+      0.472803
+    ],
+    "rates_Mbps": [
+      105.04334192295653,
+      105.0395834311812,
+      105.05317032256329
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 1.6069221496582031,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3761577606201172,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3987560272216797,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "mptcpmux",
+    "variant": "mptcpmux",
+    "profile": "pace",
+    "carriers": 2,
+    "n": 16,
+    "size": 4096,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 105.04525677539617,
+      "cpu_per_Gbps": 1.3637447357177732,
+      "cpu_cores": 0.14324320709296406,
+      "kernel_cores": 0.0787994174796939,
+      "p99_ms": 0.4529,
+      "max_ms": 1.152971,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 23.7421875,
+      "B_op": 93.755,
+      "allocs_op": 1.129,
+      "syscr_s": 2930.63539667839,
+      "syscw_s": 2758.327579549559,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.558238,
+      1.152971,
+      0.748979
+    ],
+    "p99_ms": [
+      0.498139,
+      0.4529,
+      0.43402
+    ],
+    "rates_Mbps": [
+      105.04525677539617,
+      105.03667097022489,
+      105.05226472496742
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 1.430074691772461,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3637447357177732,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 1.3428249359130862,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "prior",
+    "profile": "small",
+    "carriers": 8,
+    "n": 16,
+    "size": 512,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 13.130018359542632,
+      "cpu_per_Gbps": 11.15045166015625,
+      "cpu_cores": 0.14640563501504417,
+      "kernel_cores": 0.07758609407078747,
+      "p99_ms": 0.418874,
+      "max_ms": 0.884224,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 27.3515625,
+      "B_op": 133.072,
+      "allocs_op": 1.79225,
+      "syscr_s": 5057.089583267728,
+      "syscw_s": 3260.0764940926615,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.948293,
+      0.884224,
+      0.776947
+    ],
+    "p99_ms": [
+      0.448374,
+      0.412286,
+      0.418874
+    ],
+    "rates_Mbps": [
+      13.128720604065673,
+      13.130018359542632,
+      13.130062261360415
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 11.437271118164062,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 11.15045166015625,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 11.049636840820312,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "wssmux",
+    "variant": "wssmux",
+    "profile": "small",
+    "carriers": 2,
+    "n": 16,
+    "size": 512,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 13.130151065515475,
+      "cpu_per_Gbps": 10.14628601074219,
+      "cpu_cores": 0.13321545047374136,
+      "kernel_cores": 0.06983389966386094,
+      "p99_ms": 0.436892,
+      "max_ms": 0.890714,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.296875,
+      "B_op": 130.849,
+      "allocs_op": 1.249,
+      "syscr_s": 3192.417144974063,
+      "syscw_s": 3333.6935774270623,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      0.890714,
+      0.604794,
+      0.969542
+    ],
+    "p99_ms": [
+      0.437915,
+      0.418497,
+      0.436892
+    ],
+    "rates_Mbps": [
+      13.131991482254008,
+      13.129479134798883,
+      13.130151065515475
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 10.435043334960938,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 10.14628601074219,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 10.110015869140625,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "hybrid",
+    "profile": "small",
+    "carriers": 2,
+    "n": 16,
+    "size": 512,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 13.13179008585403,
+      "cpu_per_Gbps": 8.281021118164062,
+      "cpu_cores": 0.1087446310202547,
+      "kernel_cores": 0.05729604283614461,
+      "p99_ms": 0.521219,
+      "max_ms": 2.278585,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.80078125,
+      "B_op": 105.586,
+      "allocs_op": 0.789875,
+      "syscr_s": 2043.0256914576369,
+      "syscw_s": 1393.0084942147403,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      36.260196,
+      2.278585,
+      1.046065
+    ],
+    "p99_ms": [
+      0.688857,
+      0.495803,
+      0.521219
+    ],
+    "rates_Mbps": [
+      13.132008796664929,
+      13.13179008585403,
+      13.131576410548744
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 7.993865966796874,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 8.281021118164062,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 8.402175903320312,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "mptcp",
+    "variant": "mptcp",
+    "profile": "small",
+    "carriers": 16,
+    "n": 16,
+    "size": 512,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 13.130914678771056,
+      "cpu_per_Gbps": 7.305877685546875,
+      "cpu_cores": 0.09592221228384974,
+      "kernel_cores": 0.07065798305883325,
+      "p99_ms": 0.374181,
+      "max_ms": 3.346798,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 18.55859375,
+      "B_op": 11.172,
+      "allocs_op": 0.02475,
+      "syscr_s": 6465.07604888772,
+      "syscw_s": 3257.2827138180705,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      1.607177,
+      11.687484,
+      3.346798
+    ],
+    "p99_ms": [
+      0.363214,
+      0.374181,
+      0.444978
+    ],
+    "rates_Mbps": [
+      13.131400559307536,
+      13.130914678771056,
+      13.129457734231087
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 7.3973541259765625,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 6.508987426757813,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 7.305877685546875,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "hybrid",
+    "variant": "plain",
+    "profile": "small",
+    "carriers": 2,
+    "n": 16,
+    "size": 512,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 13.129839564405566,
+      "cpu_per_Gbps": 9.566650390625,
+      "cpu_cores": 0.1256049420273351,
+      "kernel_cores": 0.06988828381602308,
+      "p99_ms": 0.433811,
+      "max_ms": 1.561587,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 24.75,
+      "B_op": 145.614,
+      "allocs_op": 1.061875,
+      "syscr_s": 2715.6038490183223,
+      "syscw_s": 2651.8958428222454,
+      "gc": 1
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      1.561587,
+      1.176802,
+      1.628823
+    ],
+    "p99_ms": [
+      0.429339,
+      0.433811,
+      0.455144
+    ],
+    "rates_Mbps": [
+      13.13106396232001,
+      13.129458786371433,
+      13.129839564405566
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 9.718460083007812,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 9.566650390625,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 9.557205200195312,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6d",
+    "case": "paced",
+    "mode": "mptcpmux",
+    "variant": "mptcpmux",
+    "profile": "small",
+    "carriers": 2,
+    "n": 16,
+    "size": 512,
+    "duration": "5s",
+    "attempts": 3,
+    "successes": 3,
+    "medians": {
+      "Mbps": 13.12961977898301,
+      "cpu_per_Gbps": 9.5765380859375,
+      "cpu_cores": 0.125755375193161,
+      "kernel_cores": 0.06882772834303881,
+      "p99_ms": 0.423221,
+      "max_ms": 0.775189,
+      "per10k_ge_250ms": 0,
+      "per10k_ge_500ms": 0,
+      "TcpExt:TCPTimeouts": 0,
+      "TcpExt:TCPSpuriousRTOs": 0,
+      "Tcp:RetransSegs": 0,
+      "rss_MiB": 23.58984375,
+      "B_op": 58.937,
+      "allocs_op": 1.059375,
+      "syscr_s": 2776.6495045934107,
+      "syscw_s": 2718.4535175549313,
+      "gc": 0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 proto kernel scope link src 10.221.0.1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      0.601628,
+      0.775189,
+      0.984396
+    ],
+    "p99_ms": [
+      0.396428,
+      0.423221,
+      0.439223
+    ],
+    "rates_Mbps": [
+      13.12918484365323,
+      13.131611242461855,
+      13.12961977898301
+    ],
+    "stalls500": 0,
+    "attempts_detail": [
+      {
+        "rep": 71,
+        "exit": 0,
+        "cpu_per_Gbps": 9.5654296875,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 72,
+        "exit": 0,
+        "cpu_per_Gbps": 9.5765380859375,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      },
+      {
+        "rep": 73,
+        "exit": 0,
+        "cpu_per_Gbps": 9.69914245605469,
+        "per10k_ge_500ms": 0,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 0
+      }
+    ]
+  },
+  {
+    "series": "lab6e",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "prior",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 5.202578656360283,
+      "cpu_per_Gbps": 6.426649668485709,
+      "cpu_cores": 0.03336232865759513,
+      "kernel_cores": 0.01677630967183612,
+      "p99_ms": 555.5948315,
+      "max_ms": 899.808626,
+      "per10k_ge_250ms": 1928.04546344229,
+      "per10k_ge_500ms": 153.81239832177414,
+      "TcpExt:TCPTimeouts": 15.5,
+      "TcpExt:TCPSpuriousRTOs": 5.0,
+      "Tcp:RetransSegs": 197.5,
+      "rss_MiB": 27.310546875,
+      "B_op": 2046.613930987242,
+      "allocs_op": 5.181715408030344,
+      "syscr_s": 757.8150112413723,
+      "syscw_s": 210.59208240304696,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      1062.800585,
+      736.816667,
+      3143.469383,
+      652.333364
+    ],
+    "p99_ms": [
+      631.667647,
+      602.654947,
+      499.644529,
+      508.534716
+    ],
+    "rates_Mbps": [
+      5.345569993177691,
+      4.902354318194398,
+      5.09876886337887,
+      5.306388449341696
+    ],
+    "stalls500": 46,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.473922729492186,
+        "per10k_ge_500ms": 191.1764705882353,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 13
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.929904757277223,
+        "per10k_ge_500ms": 309.9510603588907,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 19
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 6.379376607479231,
+        "per10k_ge_500ms": 92.73570324574962,
+        "stalls_ge_1000ms": 2,
+        "stalls_ge_500ms": 6
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 6.172146859647926,
+        "per10k_ge_500ms": 116.44832605531296,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 8
+      }
+    ]
+  },
+  {
+    "series": "lab6e",
+    "case": "loss",
+    "mode": "wssmux",
+    "variant": "wssmux",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 6.133693669856571,
+      "cpu_per_Gbps": 5.888844559114802,
+      "cpu_cores": 0.03560470555312577,
+      "kernel_cores": 0.01724688722967381,
+      "p99_ms": 483.690707,
+      "max_ms": 634.688708,
+      "per10k_ge_250ms": 1481.2527613768727,
+      "per10k_ge_500ms": 64.71663252600715,
+      "TcpExt:TCPTimeouts": 27.0,
+      "TcpExt:TCPSpuriousRTOs": 14.5,
+      "Tcp:RetransSegs": 234.5,
+      "rss_MiB": 27.12890625,
+      "B_op": 848.3323158077948,
+      "allocs_op": 4.868311076096084,
+      "syscr_s": 737.5173155171033,
+      "syscw_s": 239.91108032448005,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 10ms"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      523.117733,
+      751.371679,
+      716.414405,
+      552.963011
+    ],
+    "p99_ms": [
+      430.218665,
+      500.329307,
+      495.576028,
+      471.805386
+    ],
+    "rates_Mbps": [
+      6.122643746953477,
+      5.526546938538573,
+      6.188521739457182,
+      6.144743592759665
+    ],
+    "stalls500": 21,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.073352902434592,
+        "per10k_ge_500ms": 38.75968992248062,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 3
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.497366768973214,
+        "per10k_ge_500ms": 114.28571428571429,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 8
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 5.704336215795013,
+        "per10k_ge_500ms": 90.67357512953367,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 5.4785945035582655,
+        "per10k_ge_500ms": 37.641154328732746,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 3
+      }
+    ]
+  },
+  {
+    "series": "lab6e",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "hybrid",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 5.735192535704305,
+      "cpu_per_Gbps": 6.092739305675893,
+      "cpu_cores": 0.03586381574972142,
+      "kernel_cores": 0.017226931086958226,
+      "p99_ms": 538.297665,
+      "max_ms": 777.9262095,
+      "per10k_ge_250ms": 1937.7540917205479,
+      "per10k_ge_500ms": 139.55354865809568,
+      "TcpExt:TCPTimeouts": 31.5,
+      "TcpExt:TCPSpuriousRTOs": 13.5,
+      "Tcp:RetransSegs": 237.5,
+      "rss_MiB": 27.3359375,
+      "B_op": 1801.6178612511242,
+      "allocs_op": 4.869673160072528,
+      "syscr_s": 718.557794051384,
+      "syscw_s": 234.25018336333932,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 10ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      767.791947,
+      788.060472,
+      523.358168,
+      823.743467
+    ],
+    "p99_ms": [
+      588.063607,
+      607.7559,
+      488.306742,
+      488.531723
+    ],
+    "rates_Mbps": [
+      5.437155393843836,
+      5.2264952733397605,
+      6.033229677564775,
+      6.193622723623293
+    ],
+    "stalls500": 40,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.500593912294053,
+        "per10k_ge_500ms": 200.5730659025788,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 14
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.155061373745438,
+        "per10k_ge_500ms": 218.97810218978103,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 15
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 6.030417237606348,
+        "per10k_ge_500ms": 78.53403141361257,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 6
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 5.965117436305734,
+        "per10k_ge_500ms": 63.69426751592356,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 5
+      }
+    ]
+  },
+  {
+    "series": "lab6e",
+    "case": "loss",
+    "mode": "mptcp",
+    "variant": "mptcp",
+    "profile": "long",
+    "carriers": 16,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 4.913997333981838,
+      "cpu_per_Gbps": 4.0649555044481875,
+      "cpu_cores": 0.01958004960757615,
+      "kernel_cores": 0.013121620277016195,
+      "p99_ms": 499.6230555,
+      "max_ms": 891.91678,
+      "per10k_ge_250ms": 1655.3139549763266,
+      "per10k_ge_500ms": 102.41586869340713,
+      "TcpExt:TCPTimeouts": 38.0,
+      "TcpExt:TCPSpuriousRTOs": 9.5,
+      "Tcp:RetransSegs": 247.0,
+      "rss_MiB": 20.4765625,
+      "B_op": 113.10689301371141,
+      "allocs_op": 0.241736915594642,
+      "syscr_s": 832.5466053332343,
+      "syscw_s": 285.1334629307196,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 10ms"
+    ],
+    "cc": [
+      "bbr"
+    ],
+    "maxima_ms": [
+      761.024339,
+      2258.257592,
+      1022.809221,
+      682.056716
+    ],
+    "p99_ms": [
+      517.527896,
+      530.04326,
+      475.061569,
+      481.718215
+    ],
+    "rates_Mbps": [
+      4.8013984038297695,
+      4.0753679668144915,
+      5.073398858916394,
+      5.026596264133906
+    ],
+    "stalls500": 29,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 4.173847083622227,
+        "per10k_ge_500ms": 110.93502377179081,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 4.024126671797393,
+        "per10k_ge_500ms": 182.11920529801324,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 11
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 3.7686365731754656,
+        "per10k_ge_500ms": 77.63975155279503,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 5
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 4.105784337098982,
+        "per10k_ge_500ms": 93.89671361502347,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 6
+      }
+    ]
+  },
+  {
+    "series": "lab6e",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "plain",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 5.758774103572016,
+      "cpu_per_Gbps": 5.980449669476483,
+      "cpu_cores": 0.03437260967756292,
+      "kernel_cores": 0.017388462237538826,
+      "p99_ms": 520.655078,
+      "max_ms": 814.1380220000001,
+      "per10k_ge_250ms": 1771.264367816092,
+      "per10k_ge_500ms": 149.6471082791274,
+      "TcpExt:TCPTimeouts": 16.0,
+      "TcpExt:TCPSpuriousRTOs": 6.5,
+      "Tcp:RetransSegs": 230.0,
+      "rss_MiB": 27.298828125,
+      "B_op": 1820.1664675428117,
+      "allocs_op": 4.88387760520377,
+      "syscr_s": 722.9700899518541,
+      "syscw_s": 248.26815575165628,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      858.863858,
+      1246.078269,
+      769.412186,
+      699.271093
+    ],
+    "p99_ms": [
+      526.152501,
+      743.894557,
+      465.307063,
+      515.157655
+    ],
+    "rates_Mbps": [
+      5.814277461266227,
+      4.951038251756798,
+      5.703270745877804,
+      5.995790930955847
+    ],
+    "stalls500": 50,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.002857851884002,
+        "per10k_ge_500ms": 178.32647462277092,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 13
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.281796274155472,
+        "per10k_ge_500ms": 389.4080996884735,
+        "stalls_ge_1000ms": 4,
+        "stalls_ge_500ms": 25
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 5.958041487068965,
+        "per10k_ge_500ms": 41.37931034482759,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 3
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 5.798216788999496,
+        "per10k_ge_500ms": 120.96774193548387,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 9
+      }
+    ]
+  },
+  {
+    "series": "lab6e",
+    "case": "loss",
+    "mode": "mptcpmux",
+    "variant": "mptcpmux",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 5.732265836638621,
+      "cpu_per_Gbps": 5.816574728677459,
+      "cpu_cores": 0.033471619749843216,
+      "kernel_cores": 0.018083845243440536,
+      "p99_ms": 537.317143,
+      "max_ms": 920.1956575,
+      "per10k_ge_250ms": 1917.2302485717319,
+      "per10k_ge_500ms": 157.4132462423176,
+      "TcpExt:TCPTimeouts": 31.0,
+      "TcpExt:TCPSpuriousRTOs": 12.5,
+      "Tcp:RetransSegs": 233.0,
+      "rss_MiB": 25.0703125,
+      "B_op": 468.251649437519,
+      "allocs_op": 4.698962813767659,
+      "syscr_s": 722.1622249465623,
+      "syscw_s": 240.3945726496068,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 10ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      709.736693,
+      1093.963377,
+      865.932531,
+      974.458784
+    ],
+    "p99_ms": [
+      503.509652,
+      528.095061,
+      657.534377,
+      546.539225
+    ],
+    "rates_Mbps": [
+      5.682523035253972,
+      5.455435183226672,
+      5.833968854131431,
+      5.782008638023272
+    ],
+    "stalls500": 44,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.10246038370937,
+        "per10k_ge_500ms": 110.65006915629323,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 8
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.370789854676573,
+        "per10k_ge_500ms": 139.86013986013987,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 10
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 5.530689073645549,
+        "per10k_ge_500ms": 176.6304347826087,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 13
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 5.4162540153411,
+        "per10k_ge_500ms": 174.9663526244953,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 13
+      }
+    ]
+  },
+  {
+    "series": "lab6f",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "plain",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 5.465368506190084,
+      "cpu_per_Gbps": 6.1115478576088496,
+      "cpu_cores": 0.033409503595605,
+      "kernel_cores": 0.016349479093421184,
+      "p99_ms": 543.8041885,
+      "max_ms": 862.8148745,
+      "per10k_ge_250ms": 2084.6039139467866,
+      "per10k_ge_500ms": 158.9412572883855,
+      "TcpExt:TCPTimeouts": 16.0,
+      "TcpExt:TCPSpuriousRTOs": 7.0,
+      "Tcp:RetransSegs": 233.5,
+      "rss_MiB": 27.330078125,
+      "B_op": 1804.2508024671934,
+      "allocs_op": 4.874201466469459,
+      "syscr_s": 683.0919351968178,
+      "syscw_s": 226.8355756423167,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      913.273603,
+      1222.34384,
+      812.356146,
+      732.758282
+    ],
+    "p99_ms": [
+      500.921473,
+      639.240939,
+      586.686904,
+      482.194127
+    ],
+    "rates_Mbps": [
+      5.4509771475612006,
+      5.0485907972511646,
+      5.479759864818968,
+      5.814587704684613
+    ],
+    "stalls500": 46,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.178611932798874,
+        "per10k_ge_500ms": 101.74418604651163,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 7
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.175470352172851,
+        "per10k_ge_500ms": 296.875,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 19
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 6.047625363044848,
+        "per10k_ge_500ms": 216.13832853025937,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 15
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 5.890904324625761,
+        "per10k_ge_500ms": 67.65899864682002,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 5
+      }
+    ]
+  },
+  {
+    "series": "lab6f",
+    "case": "loss",
+    "mode": "hybrid",
+    "variant": "fast",
+    "profile": "long",
+    "carriers": 8,
+    "n": 16,
+    "size": 4096,
+    "duration": "8s",
+    "attempts": 4,
+    "successes": 4,
+    "medians": {
+      "Mbps": 5.582633712341742,
+      "cpu_per_Gbps": 6.137168295372696,
+      "cpu_cores": 0.033995092467370536,
+      "kernel_cores": 0.01687770831695693,
+      "p99_ms": 555.710426,
+      "max_ms": 820.4076514999999,
+      "per10k_ge_250ms": 1912.291783963417,
+      "per10k_ge_500ms": 184.5277601988053,
+      "TcpExt:TCPTimeouts": 23.5,
+      "TcpExt:TCPSpuriousRTOs": 9.5,
+      "Tcp:RetransSegs": 239.0,
+      "rss_MiB": 27.353515625,
+      "B_op": 1962.0421285300758,
+      "allocs_op": 4.8645377020365,
+      "syscr_s": 693.4877768252577,
+      "syscw_s": 223.71852269291736,
+      "gc": 0.0
+    },
+    "routes": [
+      "10.221.0.0/24 dev c1 scope link rto_min lock 40ms quickack 1"
+    ],
+    "cc": [
+      "cubic"
+    ],
+    "maxima_ms": [
+      789.148728,
+      1053.976662,
+      851.666575,
+      763.384175
+    ],
+    "p99_ms": [
+      546.038002,
+      565.38285,
+      611.428229,
+      515.071266
+    ],
+    "rates_Mbps": [
+      5.587928505287267,
+      4.862847614679183,
+      5.577338919396217,
+      5.882475363287489
+    ],
+    "stalls500": 49,
+    "attempts_detail": [
+      {
+        "rep": 81,
+        "exit": 0,
+        "cpu_per_Gbps": 6.056427128933339,
+        "per10k_ge_500ms": 194.1747572815534,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 14
+      },
+      {
+        "rep": 82,
+        "exit": 0,
+        "cpu_per_Gbps": 6.353720951535174,
+        "per10k_ge_500ms": 174.88076311605724,
+        "stalls_ge_1000ms": 1,
+        "stalls_ge_500ms": 11
+      },
+      {
+        "rep": 83,
+        "exit": 0,
+        "cpu_per_Gbps": 6.122508177157003,
+        "per10k_ge_500ms": 212.16407355021215,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 15
+      },
+      {
+        "rep": 84,
+        "exit": 0,
+        "cpu_per_Gbps": 6.15182841358839,
+        "per10k_ge_500ms": 118.7335092348285,
+        "stalls_ge_1000ms": 0,
+        "stalls_ge_500ms": 9
+      }
+    ]
+  }
+]

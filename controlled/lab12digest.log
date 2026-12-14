@@ -1,0 +1,397 @@
+WINDOW 1048576
+BEGIN 541 digest hybrid 1 1048576 10s
+qdisc netem 8001: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61185
+qdisc netem 8002: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61708
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=290.201 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=290.988 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=671.716 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=485.019 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=3116.739 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=6356.069 verified=true
+--- PASS: TestHybridDigest (14.22s)
+END 541 digest hybrid 0
+WINDOW 1048576
+BEGIN 541 digest wssmux 1 1048576 10s
+qdisc netem 8003: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61185
+qdisc netem 8004: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61708
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=286.144 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=285.279 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=882.724 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=489.571 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=3035.992 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=6466.999 verified=true
+--- PASS: TestHybridDigest (14.35s)
+END 541 digest wssmux 0
+WINDOW 1048576
+BEGIN 541 digest hybrid-old 1 1048576 10s
+qdisc netem 8005: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61185
+qdisc netem 8006: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61708
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=289.837 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=287.838 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=1043.599 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=485.217 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=5023.566 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1057.461 verified=true
+--- PASS: TestHybridDigest (11.98s)
+END 541 digest hybrid-old 0
+WINDOW 1048576
+BEGIN 541 digest mptcpmux 1 1048576 10s
+qdisc netem 8007: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61185
+qdisc netem 8008: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61708
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=289.478 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=292.660 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=676.947 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=1799.420 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=6335.056 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=3790.605 verified=true
+--- PASS: TestHybridDigest (15.94s)
+END 541 digest mptcpmux 0
+WINDOW 1048576
+BEGIN 541 digest mptcp 1 1048576 10s
+qdisc netem 8009: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61185
+qdisc netem 800a: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61708
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=285.293 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=289.274 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=1227.470 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=681.198 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=2821.389 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=3308.690 verified=true
+--- PASS: TestHybridDigest (10.42s)
+END 541 digest mptcp 0
+WINDOW 1048576
+BEGIN 542 digest mptcp 1 1048576 10s
+qdisc netem 800b: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61298
+qdisc netem 800c: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61821
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=289.494 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=287.556 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=484.628 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=481.995 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=4813.646 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=5368.398 verified=true
+--- PASS: TestHybridDigest (13.53s)
+END 542 digest mptcp 0
+WINDOW 1048576
+BEGIN 542 digest mptcpmux 1 1048576 10s
+qdisc netem 800d: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61298
+qdisc netem 800e: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61821
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=288.728 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=288.326 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=478.377 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=479.104 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=702.556 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=3912.661 verified=true
+--- PASS: TestHybridDigest (8.96s)
+END 542 digest mptcpmux 0
+WINDOW 1048576
+BEGIN 542 digest hybrid-old 1 1048576 10s
+qdisc netem 800f: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61298
+qdisc netem 8010: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61821
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=290.109 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=288.271 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=481.239 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=485.252 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=688.196 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=4442.817 verified=true
+--- PASS: TestHybridDigest (9.36s)
+END 542 digest hybrid-old 0
+WINDOW 1048576
+BEGIN 542 digest wssmux 1 1048576 10s
+qdisc netem 8011: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61298
+qdisc netem 8012: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61821
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=290.947 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=287.385 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=474.148 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=475.034 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=702.603 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=4150.327 verified=true
+--- PASS: TestHybridDigest (9.08s)
+END 542 digest wssmux 0
+WINDOW 1048576
+BEGIN 542 digest hybrid 1 1048576 10s
+qdisc netem 8013: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61298
+qdisc netem 8014: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61821
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=306.405 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=288.757 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=479.130 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=490.187 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=751.127 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=3685.066 verified=true
+--- PASS: TestHybridDigest (8.73s)
+END 542 digest hybrid 0
+WINDOW 1048576
+BEGIN 543 digest hybrid-old 1 1048576 10s
+qdisc netem 8015: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61411
+qdisc netem 8016: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61934
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=384.947 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=290.514 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=479.854 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=479.412 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1453.516 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=686.461 verified=true
+--- PASS: TestHybridDigest (6.48s)
+END 543 digest hybrid-old 0
+WINDOW 1048576
+BEGIN 543 digest mptcp 1 1048576 10s
+qdisc netem 8017: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61411
+qdisc netem 8018: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61934
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=289.583 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=288.406 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=480.121 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=473.015 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=964.789 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=871.116 verified=true
+--- PASS: TestHybridDigest (5.18s)
+END 543 digest mptcp 0
+WINDOW 1048576
+BEGIN 543 digest hybrid 1 1048576 10s
+qdisc netem 8019: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61411
+qdisc netem 801a: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61934
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=384.006 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=291.581 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=480.665 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=483.292 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1558.820 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_sample_linux_test.go:147: yield opener=false responder=true
+    hybrid_sample_linux_test.go:148: sender opener=false/false responder=false/false
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1825.986 verified=true
+--- PASS: TestHybridDigest (7.71s)
+END 543 digest hybrid 0
+WINDOW 1048576
+BEGIN 543 digest wssmux 1 1048576 10s
+qdisc netem 801b: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61411
+qdisc netem 801c: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61934
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=382.232 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=291.847 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=480.950 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=479.776 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1170.676 verified=true
+LAB_CC client cubic
+LAB_CC server cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1910.377 verified=true
+--- PASS: TestHybridDigest (7.42s)
+END 543 digest wssmux 0
+WINDOW 1048576
+BEGIN 543 digest mptcpmux 1 1048576 10s
+qdisc netem 801d: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61411
+qdisc netem 801e: root refcnt 9 limit 1000 delay 46.5ms  2ms loss 1% rate 60Mbit seed 61934
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=379.358 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 65536 sent=65536 received=65536 digest_written=32 digest_read=32 elapsed_ms=291.041 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=476.361 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 262144 sent=262144 received=262144 digest_written=32 digest_read=32 elapsed_ms=483.807 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST download 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1262.395 verified=true
+LAB_CC server cubic
+LAB_CC client cubic
+    hybrid_digest_linux_test.go:127: DIGEST upload 1048576 sent=1048576 received=1048576 digest_written=32 digest_read=32 elapsed_ms=1024.629 verified=true
+--- PASS: TestHybridDigest (6.60s)
+END 543 digest mptcpmux 0
+SUITE_DONE
