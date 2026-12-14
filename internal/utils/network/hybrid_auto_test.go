@@ -9,6 +9,7 @@ import (
 )
 
 func TestHybridAutoPolicy(t *testing.T) {
+	t.Setenv("BP_HYBRID_AUTO_CC", "")
 	t.Setenv("BP_HYBRID_AUTO", "1")
 	t.Setenv("BP_HYBRID_CC", "bbr")
 	t.Setenv("BP_HYBRID_DIRECT", "1")
@@ -95,5 +96,27 @@ func TestHybridAutoPool(t *testing.T) {
 		if _, ok := p.Target(t0, sample, 20, 2, 16); ok {
 			t.Fatal("missing or unsupported observations")
 		}
+	}
+}
+
+func TestHybridAutoCongestionScope(t *testing.T) {
+	original := TCPCongestion
+	t.Setenv("BP_HYBRID_AUTO", "1")
+	t.Setenv("BP_HYBRID_CC", "cubic")
+	for _, test := range []struct{ env, want string }{
+		{"", "cubic"}, {"invalid", "cubic"}, {"bbr", "bbr"}, {"cubic", "cubic"},
+	} {
+		t.Setenv("BP_HYBRID_AUTO_CC", test.env)
+		if got := hybridCongestion(true); got != test.want {
+			t.Errorf("AUTO_CC=%q: got %q want %q", test.env, got, test.want)
+		}
+		if hybridCongestion(false) != original || TCPCongestion != original {
+			t.Fatal("auto leaked to other transports")
+		}
+	}
+	t.Setenv("BP_HYBRID_AUTO", "0")
+	t.Setenv("BP_HYBRID_AUTO_CC", "bbr")
+	if hybridCongestion(true) != "cubic" {
+		t.Fatal("auto leaked to manual mode")
 	}
 }

@@ -42,6 +42,11 @@ func WSMuxSessionConfig(version int, settings MuxSettings, secure bool) *smux.Co
 func hybridCongestion(hybrid bool) string {
 	if hybrid {
 		if os.Getenv("BP_HYBRID_AUTO") == "1" {
+			// Keep the existing auto policy independent of manual tuning.
+			// Change only new strict data dials, before MPTCP negotiation.
+			if os.Getenv("BP_HYBRID_AUTO_CC") == "bbr" {
+				return "bbr"
+			}
 			return "cubic"
 		}
 		switch cc := os.Getenv("BP_HYBRID_CC"); cc {
