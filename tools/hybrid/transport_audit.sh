@@ -29,6 +29,7 @@ for profile_id in ${HY_PROFILES:-clean mild medium severe hold10 hold25}; do
   mild) delay=3ms jitter=500us loss=1;;
   medium) delay=5ms jitter=1ms loss=3;;
   severe) delay=10ms jitter=2ms loss=5;;
+  wancontrol) HY_HIGH_RTT=1 delay=46500us jitter=2ms loss=0;;
   wanlab) HY_HIGH_RTT=1 delay=46500us jitter=2ms loss=5;;
   hold10) profile=hold HY_HOLD=10000;;
   hold25) profile=hold HY_HOLD=25000;;

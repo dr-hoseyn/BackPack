@@ -115,7 +115,7 @@ CGO_ENABLED=0 go test -c -ldflags="-s -w" -o "$d/net.test" ./internal/utils/netw
 cp tools/hybrid/{controlled_lab,transport_audit}.sh "$d/"
 cd "$d"
 export HY_BIN="$d/net.test" HY_BASE="$d/base.test" HY_ISOLATED=1
-for profile in clean mild medium severe hold10 hold25 dual echo tail regress wanlab
+for profile in clean mild medium severe hold10 hold25 dual echo tail regress wancontrol wanlab
 do
   status=0
   HY_PROFILES="$profile" unshare -mn sh ./controlled_lab.sh audit >"$profile.log" 2>&1 || status=$?
