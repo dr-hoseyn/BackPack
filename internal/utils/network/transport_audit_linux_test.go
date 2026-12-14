@@ -180,7 +180,7 @@ func TestTransportAudit(t *testing.T) {
 		t.Skip("requires tools/hybrid/transport_audit.sh")
 	}
 	mode := os.Getenv("HY_MODE")
-	strict := mode == "hybrid"
+	strict := mode == "hybrid" || mode == "hybrid-old"
 	p := makeHybridPair(t, mode)
 	defer p.close()
 	paths := auditPaths(t, p, strict)
@@ -202,7 +202,11 @@ func TestTransportAudit(t *testing.T) {
 		return
 	}
 	rnd := rand.New(rand.NewSource(317))
-	for _, dir := range []string{"download", "upload", "duplex"} {
+	directions := []string{"download", "upload", "duplex"}
+	if os.Getenv("HY_DIAG") == "first" {
+		directions = []string{"upload", "download", "duplex"}
+	}
+	for _, dir := range directions {
 		for _, size := range []int{16384, 32768, 65536, 262144, 1048576} {
 			if os.Getenv("HY_HIGH_RTT") == "1" && (dir == "duplex" || size != 65536 && size != 1048576) {
 				continue
@@ -229,6 +233,10 @@ func TestTransportAudit(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
+			var stop func() ([]deliveryPoint, error)
+			if os.Getenv("HY_DIAG") != "" && dir == "upload" {
+				stop = traceUpload(p.carrier, strict)
+			}
 			peer := make(chan auditReceipt, 1)
 			go func() { peer <- auditEndpoint(b, up, down, dstB, start) }()
 			ra := auditEndpoint(a, down, up, dstA, start)
@@ -236,6 +244,24 @@ func TestTransportAudit(t *testing.T) {
 			dt := time.Since(start)
 			cpu = auditCPU(t) - cpu
 			runtime.ReadMemStats(&m1)
+			if stop != nil {
+				points, err := stop()
+				if err != nil {
+					t.Fatal(err)
+				}
+				auditLog(t, map[string]any{"trace": points, "size": size})
+			}
+			if os.Getenv("HY_AUTO_PAIR") == "bulk-bbr" {
+				want := "cubic"
+				if dir != "download" {
+					want = "bbr"
+				}
+				cc := labCongestion(p.carrier)
+				t.Logf("after %s/%d client congestion=%s", dir, size, cc)
+				if cc != want {
+					t.Errorf("want %s, got %s", want, cc)
+				}
+			}
 			after := hybridSnapshot()
 			fds, e := os.ReadDir("/proc/self/fd")
 			if e != nil {

@@ -129,7 +129,8 @@ Each process has a 220 s test deadline and 230 s external kill limit or
 less. The digest transaction deadline is 10 s. A nonzero exit is expected
 if a transaction fails. Use the data branch's `analyze.py` next to the
 logs named `lab13*.log` for the first audit or `lab14*.log` for the
-congestion follow-up. The console logs include individual measurements
+congestion follow-up. For the pacing experiment use the new analyzer with
+logs named `lab15*.log`. The console logs include individual measurements
 and failure stages. The `original` arm requires the archived release binary.
 `hybrid-tcp` exists only in the test fixture. It runs the optimized paths
 without requesting MPTCP. The strict arm requires successful MPTCP inspection.
@@ -202,6 +203,32 @@ read timeout and no digest bytes. The harness restores the link and
 checks the late digest under the original ten-second overall deadline.
 This fault test is separate from all transfer success rates.
 
+### Measuring delivery before a direction change
+
+Use the isolated guest and release adapter above. With BBR enabled in
+the guest, export `HY_AUDIT_CC=bbr`. First run `HY_PROFILES=diagnose`
+with `HY_BULK_COMPARE` unset. This diagnostic samples the upload-side
+send queue, buffer and TCP_INFO every 50 ms, including one sample before
+and after the transfer. It requires a recent Linux kernel with exactly
+one established subflow for the strict arms. The flag in byte seven of
+TCP_INFO is interpreted for the little-endian amd64 guest. Do not use
+diagnostic CPU or allocation counts for a transport comparison.
+
+- `first` runs the two uploads before either download.
+- `fixed` disables smux receive window growth.
+- `hybrid-old` uses strict MPTCP without the optimized record wrapper
+  or Hybrid sender options. It uses the current code, distinct from
+  the archived WSSMux baseline.
+
+For timed trials export `HY_BULK_COMPARE=1` and use the same profile
+loop for `wancontrol wanlab clean mild medium severe hold10 hold25 tail
+echo dual full93`. The two additional arms are strict Hybrid with automatic
+sender settings and either `bbr` or `bulk-bbr` on the dialer. The dual
+profile exercises only the latter. Keep the listener fixed at BBR.
+Only compare the matched three transport arms to isolate MPTCP overhead.
+Use the two automatic arms to isolate the effect of delaying BBR.
+Each test still uses a single carrier. No sampler runs in the timed trials.
+
 ## Automatic Hybrid
 
 For an isolated trial, set `BP_HYBRID_AUTO=1` on both endpoints of mode C
@@ -214,13 +241,22 @@ ownership and yielding per session. Unset AUTO for manual settings.
 
 Auto requests CUBIC on new strict Hybrid data dials by default. To test
 BBR on a high-delay lossy route while keeping automatic pool sizing and
-batching enabled, set `BP_HYBRID_AUTO_CC=bbr` on the client. Unset it to
-restore the previous behavior. Other values select the original CUBIC
-policy. The manual `BP_HYBRID_CC` setting remains independent. No existing
-socket, control channel, listener or ordinary WSSMux dial changes. The
-server retains its own global TCP setting. Linux congestion control is a
-best-effort hint. Check the active algorithm at both endpoints. Strict
-MPTCP verification remains mandatory even when BBR is unavailable.
+batching enabled, set `BP_HYBRID_AUTO_CC=bbr` on the client.
+
+The experimental `BP_HYBRID_AUTO_CC=bulk-bbr` starts with CUBIC and
+requests BBR once on the same socket before the first encrypted write
+of at least 16 KiB. This threshold counts encrypted bytes in a single
+write. A fragmented upload may switch late or stay on CUBIC. A large
+handshake or a batch of smaller messages may trigger the request early.
+There is no timer, retry or return to CUBIC after later idle periods.
+The flag applies to new strict Hybrid data dials. Unset it and reconnect
+to restore the default. Unknown values also select the default.
+
+The manual `BP_HYBRID_CC` setting remains independent. Control channels,
+listeners and ordinary WSSMux dials keep their existing settings. Linux
+congestion control is a best-effort hint. Check the active algorithm at
+both endpoints. Strict MPTCP verification remains mandatory even when
+BBR is unavailable.
 
 The client samples up to 16 active carrier sockets per sizing tick outside
 the session registry lock. It uses the lowest positive subflow RTT and the

@@ -8,7 +8,7 @@ dst = Path(sys.argv[1]) / src
 if dst.resolve() == src.resolve() or (dst / "hybrid_sample_linux_test.go").exists():
     raise SystemExit("use a separate baseline archive")
 
-for name in ("transport_audit_linux_test.go", "ws_announcement_test.go"):
+for name in ("delivery_trace_linux_test.go", "transport_audit_linux_test.go", "ws_announcement_test.go"):
     shutil.copyfile(src / name, dst / name)
 s = (src / "hybrid_sample_linux_test.go").read_text()
 adapter = """package network

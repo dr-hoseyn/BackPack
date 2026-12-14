@@ -41,7 +41,7 @@ type labCCListener struct{ net.Listener }
 func labExpectedCC(side string) string {
 	// The auto-policy control keeps the listener fixed at BBR while
 	// letting the real Hybrid dial policy choose the client algorithm.
-	if side == "client" && os.Getenv("HY_AUDIT_MATRIX") == "1" && os.Getenv("HY_AUTO_PAIR") == "default" {
+	if side == "client" && os.Getenv("HY_AUDIT_MATRIX") == "1" && (os.Getenv("HY_AUTO_PAIR") == "default" || os.Getenv("HY_AUTO_PAIR") == "bulk-bbr") {
 		return "cubic"
 	}
 	if os.Getenv("HY_AUDIT_MATRIX") == "1" && os.Getenv("HY_AUDIT_CC") == "bbr" {
@@ -135,7 +135,9 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		c, e := dial(ctx, n, a)
 		if e == nil {
 			raw = c.(*net.TCPConn)
-			if optimized {
+			if mode == "hybrid" {
+				c = hybridClientRecords(c)
+			} else if optimized {
 				c = &hybridRecordConn{Conn: c}
 			}
 		}

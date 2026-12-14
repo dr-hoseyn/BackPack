@@ -42,6 +42,7 @@ for profile_id in ${HY_PROFILES:-clean mild medium severe hold10 hold25}; do
    [ "$HY_AUDIT_CC" = bbr ] || exit 2
    BP_HYBRID_AUTO=1 HY_HIGH_RTT=1 delay=46500us jitter=2ms loss=5;;
   full93) delay=46500us jitter=2ms loss=5;;
+  diagnose) HY_HIGH_RTT=1 delay=46500us jitter=2ms loss=0;;
   wancontrol) HY_HIGH_RTT=1 delay=46500us jitter=2ms loss=0;;
   wanlab) HY_HIGH_RTT=1 delay=46500us jitter=2ms loss=5;;
   hold10) profile=hold HY_HOLD=10000;;
@@ -59,8 +60,40 @@ for profile_id in ${HY_PROFILES:-clean mild medium severe hold10 hold25}; do
    modes="default bbr"
    if [ "$rep" = 2 ];then modes="bbr default";fi
   fi
+  if [ "$profile_id" = diagnose ];then
+   case "$rep" in
+    1) modes="hybrid hybrid-old hybrid-tcp first fixed";;
+    2) modes="first fixed hybrid hybrid-tcp hybrid-old";;
+    3) modes="hybrid-tcp hybrid-old fixed first hybrid";;
+   esac
+  fi
+  if [ "${HY_BULK_COMPARE:-0}" = 1 ];then
+   [ "$HY_AUDIT_CC" = bbr ] || exit 2
+   case "$profile_id" in
+    diagnose|policy) exit 2;;
+    dual) modes=bulk-bbr;;
+    *)
+     case "$rep" in
+      1) modes="$modes bbr bulk-bbr";;
+      2) modes="bulk-bbr $modes bbr";;
+      3) modes="bbr bulk-bbr $modes";;
+     esac;;
+   esac
+  fi
   for arm in $modes; do
    HY_MODE=$arm
+   export HY_DIAG="" BP_HYBRID_GROW_WINDOW=1
+   if [ "${HY_BULK_COMPARE:-0}" = 1 ];then
+    BP_HYBRID_AUTO=0 BP_HYBRID_AUTO_CC="" HY_AUTO_PAIR=""
+    case "$arm" in
+     bbr|bulk-bbr) HY_MODE=hybrid BP_HYBRID_AUTO=1 HY_AUTO_PAIR=$arm BP_HYBRID_AUTO_CC=$arm;;
+    esac
+   fi
+   if [ "$profile_id" = diagnose ];then
+    HY_DIAG=$arm
+    if [ "$arm" = first ];then HY_MODE=hybrid;fi
+    if [ "$arm" = fixed ];then HY_MODE=hybrid BP_HYBRID_GROW_WINDOW=0;fi
+   fi
    if [ "$profile_id" = policy ]; then
     HY_MODE=hybrid HY_AUTO_PAIR=$arm BP_HYBRID_AUTO_CC=""
     if [ "$arm" = bbr ];then BP_HYBRID_AUTO_CC=bbr;fi
