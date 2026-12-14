@@ -111,7 +111,7 @@ func (p tcpTunnelPort) accept(listener net.Listener) {
 		}
 		p.tune(tcpConn)
 		if p.mptcp && !p.strict {
-			p.log.Debugf("tunnel socket to %s: %s", tcpConn.RemoteAddr(), network.MPTCPStatus(tcpConn))
+			network.ReportMPTCP(tcpConn)
 		}
 
 		// Held until admit has judged the connection: admit returns once it

@@ -311,13 +311,22 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 
 		if tr == config.MPTCPMUX {
 			secure, err := mptcpmux.Server(s.config.TLSCertFile, s.config.TLSKeyFile)
+			if err == nil {
+				secure, err = mptcpmux.WithCongestion(secure, s.config.MPTCPCongestion)
+			}
 			if err != nil {
 				s.logger.Errorf("mptcpmux: %v", err)
 				return nil
 			}
 			tcpMuxConfig.Secure = secure
+			tcpMuxConfig.Scheduler = s.config.MPTCPScheduler
+			tcpMuxConfig.InteractivePort = s.config.MPTCPInteractivePort
 			tcpMuxConfig.HalfClose = time.Duration(s.config.HalfCloseTimeout) * time.Second
-			tcpMuxConfig.MaxSessions = s.config.WSSMuxMaxSessions
+			tcpMuxConfig.MaxSessions, err = mptcpmux.SessionLimit(s.config.WSSMuxMaxSessions, 0, s.config.MaxReceiveBuffer, s.config.MPTCPReceiveBudget)
+			if err != nil {
+				s.logger.Error(err)
+				return nil
+			}
 			tcpMuxConfig.MPTCP = true
 			tcpMuxConfig.MuxVersion = 2
 		}

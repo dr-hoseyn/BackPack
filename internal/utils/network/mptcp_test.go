@@ -12,6 +12,7 @@ import (
 )
 
 func TestMPTCPRequestStillTransfersToATCPOnlyPeer(t *testing.T) {
+	before := ordinary.Load()
 	var plain net.ListenConfig
 	plain.SetMultipathTCP(false)
 	l, err := plain.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -47,6 +48,9 @@ func TestMPTCPRequestStillTransfersToATCPOnlyPeer(t *testing.T) {
 	b := make([]byte, len("verified fallback"))
 	if _, err := io.ReadFull(c, b); err != nil || string(b) != "verified fallback" {
 		t.Fatalf("payload %q: %v", b, err)
+	}
+	if s := MPTCPNegotiations(); s == nil || s.Fallback <= before {
+		t.Fatal("missing TCP fallback count")
 	}
 	if !strings.Contains(MPTCPStatus(c.(*net.TCPConn)), "TCP") {
 		t.Fatal("negotiation status absent")

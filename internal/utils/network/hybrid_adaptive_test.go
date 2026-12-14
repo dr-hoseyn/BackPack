@@ -10,11 +10,11 @@ import (
 func TestHybridTrend(t *testing.T) {
 	var h hybridTrend
 	now := time.Unix(1, 0)
-	path := mptcpmux.Path{Unacked: 1, RTTUS: 90000}
+	path := mptcpmux.Path{InFlight: 1, RTT: 90000}
 	check := func(ms uint32, want int) {
 		t.Helper()
 		now = now.Add(50 * time.Millisecond)
-		path.RTTUS = ms * 1000
+		path.RTT = ms * 1000
 		if got := h.observe([]mptcpmux.Path{path}, now); got != want {
 			t.Fatalf("%d ms penalty %d want %d", ms, got, want)
 		}
@@ -28,9 +28,9 @@ func TestHybridTrend(t *testing.T) {
 	check(160, 0)
 	now = now.Add(wsMuxRTTMaxAge)
 	check(160, 0)
-	path.Unacked = 0
+	path.InFlight = 0
 	check(1000, 0)
-	path.Unacked = 1
+	path.InFlight = 1
 	check(80, 0)
 	check(160, 0)
 	if h.observe([]mptcpmux.Path{path, path}, now) != 0 {
@@ -40,9 +40,9 @@ func TestHybridTrend(t *testing.T) {
 }
 func TestHybridPoolLoss(t *testing.T) {
 	idle := mptcpmux.Path{Lost: 8}
-	live := mptcpmux.Path{Unacked: 1, Retrans: 500}
-	lost := mptcpmux.Path{Unacked: 4, Lost: 1}
-	retry := mptcpmux.Path{Unacked: 4, Retransmits: 1}
+	live := mptcpmux.Path{InFlight: 1, Retrans: 500}
+	lost := mptcpmux.Path{InFlight: 4, Lost: 1}
+	retry := mptcpmux.Path{InFlight: 4, Retransmits: 1}
 	for _, tc := range []struct {
 		p    []mptcpmux.Path
 		want bool

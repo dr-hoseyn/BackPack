@@ -67,11 +67,11 @@ type hybridTrend struct {
 }
 
 func (h *hybridTrend) observe(paths []mptcpmux.Path, now time.Time) int {
-	if len(paths) != 1 || paths[0].Unacked == 0 || paths[0].RTTUS == 0 {
+	if len(paths) != 1 || paths[0].InFlight == 0 || paths[0].RTT == 0 {
 		*h = hybridTrend{}
 		return 0
 	}
-	rtt := time.Duration(paths[0].RTTUS) * time.Microsecond
+	rtt := time.Duration(paths[0].RTT) * time.Microsecond
 	if h.at.IsZero() || now.Sub(h.at) >= wsMuxRTTMaxAge {
 		*h = hybridTrend{at: now, baseline: rtt}
 		return 0
@@ -109,7 +109,7 @@ func hybridStalled(paths []mptcpmux.Path) bool {
 	// A healthy active sibling can still carry traffic.
 	stalled := false
 	for _, p := range paths {
-		if p.Unacked == 0 {
+		if p.InFlight == 0 {
 			continue
 		}
 		if p.Retransmits == 0 && p.Lost == 0 {
@@ -138,11 +138,11 @@ func (h *hybridHealth) observe(paths []mptcpmux.Path, now time.Time) (int, time.
 	}
 	var fastest, slowest, activeMin time.Duration
 	for _, p := range paths {
-		rtt := time.Duration(p.RTTUS) * time.Microsecond
+		rtt := time.Duration(p.RTT) * time.Microsecond
 		if rtt > 0 && (fastest == 0 || rtt < fastest) {
 			fastest = rtt
 		}
-		if p.Unacked == 0 {
+		if p.InFlight == 0 {
 			continue
 		}
 		if p.Retransmits != 0 {

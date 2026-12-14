@@ -22,8 +22,8 @@ func hybridDelay(conn net.Conn) (time.Duration, bool) {
 	}
 	var best uint32
 	for _, p := range paths {
-		if p.RTTUS > 0 && (best == 0 || p.RTTUS < best) {
-			best = p.RTTUS
+		if p.RTT > 0 && (best == 0 || p.RTT < best) {
+			best = p.RTT
 		}
 	}
 	return time.Duration(best) * time.Microsecond, hybridStalled(paths)

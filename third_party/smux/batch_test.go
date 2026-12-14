@@ -238,7 +238,7 @@ func TestBatchVectorsAccountForPartialWrites(t *testing.T) {
 		s.writePayloads.Add(1)
 		req := []writeRequest{
 			{frame: Frame{2, cmdPSH, 1, *data}, result: first, payload: data},
-			s.windowUpdateRequest(3, 123),
+			s.windowUpdateRequest(3, 123, uint32(s.config.MaxStreamBuffer)),
 			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: last},
 		}
 		var v frameVectors

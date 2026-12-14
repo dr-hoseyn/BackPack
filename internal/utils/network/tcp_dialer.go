@@ -217,6 +217,9 @@ func attemptTcpDialer(
 		return nil, fmt.Errorf("failed to convert net.Conn to *net.TCPConn")
 	}
 
+	if out != nil && out.MPTCP && !out.StrictMPTCP {
+		ReportMPTCP(tcpConn)
+	}
 	if !nodelay {
 		err = tcpConn.SetNoDelay(false)
 		if err != nil {

@@ -21,35 +21,35 @@ const (
 	KCP      TransportType = "kcp"
 	// QUIC carries the tunnel inside QUIC streams over UDP. Like KCP it survives
 	// paths where a long-lived TCP flow stalls, but it brings its own TLS 1.3,
-	// stream multiplexing, congestion control and loss recovery — so there is
+	// stream multiplexing, congestion control and loss recovery â€” so there is
 	// nothing to hand-tune and every byte is encrypted. The certificate is a
 	// throwaway self-signed one; the tunnel token is the shared secret.
 	QUIC TransportType = "quic"
 	// STEALTH is a TCP tunnel wrapped in a Noise (NNpsk0) record layer. It has
-	// no TLS fingerprint and no recognisable handshake — on the wire it is
-	// indistinguishable from random — so deep packet inspection has nothing to
+	// no TLS fingerprint and no recognisable handshake â€” on the wire it is
+	// indistinguishable from random â€” so deep packet inspection has nothing to
 	// match. The pre-shared key is derived from the tunnel token.
 	STEALTH TransportType = "stealth"
-	// XDI carries the KCP transport inside ICMP echo instead of UDP —
+	// XDI carries the KCP transport inside ICMP echo instead of UDP â€”
 	// experimental. It is for the network that filters UDP and TCP but not
 	// ICMP, where the tunnel rides in ping packets. Linux only, and needs a raw
 	// socket. Everything above the packet layer is identical to KCP.
 	XDI TransportType = "xdi"
 	// SPOOF carries the KCP transport inside raw IPv4 packets whose source
-	// address is forged — experimental "IP Spoofing". It is for a path that
+	// address is forged â€” experimental "IP Spoofing". It is for a path that
 	// filters on the real flow's source, or that only lets a particular address
 	// pair through: the datagrams route to the real peer as normal, but on the
 	// wire they appear to come from spoof_src_ip. Like xdi it is KCP over a
 	// hand-built raw socket, so encryption, error correction and the whole
 	// tunnel stack sit on top unchanged. Linux only, needs a raw socket, and
 	// only works where the upstream network does not drop forged-source packets
-	// (no BCP38 egress filtering) — which must be proven on the real route.
+	// (no BCP38 egress filtering) â€” which must be proven on the real route.
 	SPOOF TransportType = "spoof"
 	// PCK carries the KCP transport inside TCP segments this process builds and
 	// reads through a packet socket, instead of through the kernel's TCP stack.
-	// It is a TCP transport in everything the wire can see — real source
+	// It is a TCP transport in everything the wire can see â€” real source
 	// address, real ports, a header with the options and numbering a Linux
-	// stack produces — but no socket, no handshake and no connection state
+	// stack produces â€” but no socket, no handshake and no connection state
 	// exist on either host, so nothing in netfilter or connection tracking is
 	// in a position to interfere with it. That is the point: on a path where a
 	// kernel TCP flow is reset, throttled or dropped, this one is not visible
@@ -102,7 +102,7 @@ type KCPConfig struct {
 }
 
 // WithDefaults returns a copy with any unset field filled in, so a config
-// written by an older version — or by hand — can never produce a KCP session
+// written by an older version â€” or by hand â€” can never produce a KCP session
 // with a zero window or a zero tick interval.
 func (k KCPConfig) WithDefaults() KCPConfig {
 	// Settled before the MTU, because whether FEC is on decides what the MTU
@@ -120,7 +120,7 @@ func (k KCPConfig) WithDefaults() KCPConfig {
 		// slips its small packets through will drop every one of them. Without
 		// FEC the larger value costs nothing and is worth the payload.
 		//
-		// This is the fallback for a config that never named the key — one
+		// This is the fallback for a config that never named the key â€” one
 		// written by hand, or by a version that predated it. A config with
 		// kcp_mtu in it keeps whatever it says; see applyKCPPreset for what a
 		// freshly generated one gets.
@@ -150,17 +150,17 @@ func (k KCPConfig) WithDefaults() KCPConfig {
 // when carrier = "spoof"; every field is ignored otherwise.
 //
 // It used to be embedded in [server] and [client] as well, when spoofing was a
-// reverse transport. It is not any more — see checkSpoof in cmd/defaults.go for
-// why a reverse tunnel over this carrier could never work — and [l3] is the
+// reverse transport. It is not any more â€” see checkSpoof in cmd/defaults.go for
+// why a reverse tunnel over this carrier could never work â€” and [l3] is the
 // only table these keys are read from.
 //
 // The carrier forges the source address of the raw packets it sends. Routing
-// still uses the real peer — the server's bind address, the client's remote
-// address — so the packet actually arrives; only the source in the on-wire
+// still uses the real peer â€” the server's bind address, the client's remote
+// address â€” so the packet actually arrives; only the source in the on-wire
 // header is replaced with SpoofSrcIP. The two ends must agree on the profile
 // and, where it matters, on the spoofed addresses.
-// Relay mode — a bare datagram relay to a local UDP socket rather than a
-// tunnel — was a shape of the reverse spoof transport and went with it. The
+// Relay mode â€” a bare datagram relay to a local UDP socket rather than a
+// tunnel â€” was a shape of the reverse spoof transport and went with it. The
 // direct tunnel carries a whole private network, which is what the relay was
 // reached for: an inner transport that brings its own reliability (WireGuard,
 // most often) is routed over the tunnel rather than piped through it. Kept as a
@@ -174,9 +174,9 @@ type SpoofConfig struct {
 	// SpoofUplink/SpoofDownlink override them.
 	SpoofProfile string `toml:"spoof_profile"`
 	// SpoofUplink and SpoofDownlink set the profile per direction, for a path
-	// whose filtering is not symmetric — e.g. ICMP survives client→server while
-	// UDP survives server→client. Uplink is client→server, downlink is
-	// server→client; both ends must set the same pair. Empty falls back to
+	// whose filtering is not symmetric â€” e.g. ICMP survives clientâ†’server while
+	// UDP survives serverâ†’client. Uplink is clientâ†’server, downlink is
+	// serverâ†’client; both ends must set the same pair. Empty falls back to
 	// SpoofProfile, which is the symmetric case.
 	SpoofUplink string `toml:"spoof_uplink"`
 	// SpoofDownlink is the same for the listening side. For a symmetric tunnel
@@ -190,7 +190,7 @@ type SpoofConfig struct {
 	// a single address a firewall might rate-limit or block. SpoofSrcIP, if set,
 	// is always a member. Empty means use SpoofSrcIP alone.
 	SpoofSrcPool []string `toml:"spoof_src_pool"`
-	// SpoofPeerIP is the peer's REAL IPv4 address — where the forged packets are
+	// SpoofPeerIP is the peer's REAL IPv4 address â€” where the forged packets are
 	// actually routed. On the server it is REQUIRED: because the client forges
 	// its source, the server cannot learn where to send replies from the packets
 	// themselves and must be told the client's real address. On the client it is
@@ -202,7 +202,7 @@ type SpoofConfig struct {
 	SpoofInterface string `toml:"spoof_interface"`
 	// SpoofXDPInterface, when set to a NIC name (e.g. "eth0"), attaches an XDP/eBPF
 	// program to that device to receive the tunnel's forged-source packets in the
-	// kernel fast path, before the normal socket stack — higher throughput and
+	// kernel fast path, before the normal socket stack â€” higher throughput and
 	// lower CPU under load than the default raw-socket receive. Pure Go (no clang
 	// or libbpf), opt-in, and best-effort: if the kernel is too old or the attach
 	// or verifier fails, the carrier logs it and silently falls back to the
@@ -273,20 +273,20 @@ type SpoofConfig struct {
 // and the defaults are what an ordinary data-carrying connection looks like.
 // They exist to correct a wrong guess on an unusual host, not to be filled in.
 type PckConfig struct {
-	// PckInterface pins the carrier to a named egress device. Empty — the
-	// normal case — lets the route to the peer choose, which is right on every
+	// PckInterface pins the carrier to a named egress device. Empty â€” the
+	// normal case â€” lets the route to the peer choose, which is right on every
 	// host with one uplink and on most with several.
 	PckInterface string `toml:"pck_interface"`
 	// PckGatewayMAC is the next hop's hardware address, used when frames are
 	// injected at the link layer. Empty means read it from the kernel's
 	// neighbour table, which is where it already is. Set it only where that
-	// lookup is wrong — some virtualised networks answer ARP with an address
+	// lookup is wrong â€” some virtualised networks answer ARP with an address
 	// the hypervisor then rewrites.
 	PckGatewayMAC string `toml:"pck_gateway_mac"`
 	// PckFlags is the cycle of TCP flag combinations stamped on outgoing
 	// segments, one per packet, spelled as in tcpdump: ["PA"] is push+ack, the
 	// flags bulk data carries and the default. A longer cycle varies the
-	// pattern for a path that matches on it. Both ends may differ — each side
+	// pattern for a path that matches on it. Both ends may differ â€” each side
 	// only decides what it sends.
 	PckFlags []string `toml:"pck_flags"`
 }
@@ -310,8 +310,16 @@ type ServerConfig struct {
 	// MPTCPRequired rejects TCP fallback for direct tcp or wssmux.
 	MPTCPRequired bool `toml:"mptcp_required"`
 	// MPTCPMinSubflows counts the initial path. Zero preserves one-path
-	// admission. Values 2–32 wait up to five seconds for additional paths.
+	// admission. Values 2â€“32 wait up to five seconds for additional paths.
 	MPTCPMinSubflows int `toml:"mptcp_min_subflows"`
+	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
+	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits.
+	MPTCPReceiveBudget int64 `toml:"mptcp_receive_budget"`
+	// MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux.
+	MPTCPScheduler string `toml:"mptcp_scheduler"`
+	// MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification.
+	MPTCPInteractivePort int `toml:"mptcp_interactive_port"`
 	// Naive optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty.
 	Naive NaiveServerConfig `toml:"naive"`
 	// Xray optionally wraps the loopback reverse TCP listener in XHTTP/TLS or RAW/REALITY using a tunnel-owned official helper.
@@ -319,7 +327,7 @@ type ServerConfig struct {
 	// Sing selects a restricted managed Hysteria2, AnyTLS, ShadowTLS or TUIC carrier.
 	Sing SingServerConfig `toml:"sing"`
 	// BindAddr is the address and port this server listens on for the
-	// control channel — "0.0.0.0:443" for every interface, or one address to pin
+	// control channel â€” "0.0.0.0:443" for every interface, or one address to pin
 	// it to a single local IP. The client's remote_addr must name the same port.
 	BindAddr string `toml:"bind_addr"`
 	// Transport is the carrier this tunnel uses. Both ends must name the same
@@ -327,15 +335,15 @@ type ServerConfig struct {
 	Transport TransportType `toml:"transport"`
 	// FallbackTransports are additional carriers this tunnel may fall back to
 	// when the configured one stops getting through. Both ends carry the same
-	// list and rotate through it — see internal/tunnel/chain for how they meet
-	// without negotiating — so a filtered carrier is recovered from without an
+	// list and rotate through it â€” see internal/tunnel/chain for how they meet
+	// without negotiating â€” so a filtered carrier is recovered from without an
 	// operator. Empty (the default) means one transport, exactly as before.
 	FallbackTransports []TransportType `toml:"fallback_transports"`
 	// FallbackDwell is how many seconds the server holds one candidate before
 	// trying the next. 0 uses DefaultFallbackDwell.
 	FallbackDwell int `toml:"fallback_dwell"`
 	// Token is the shared secret. Both ends must hold exactly the same one, and
-	// a mismatch is refused without saying so — a peer without the token learns
+	// a mismatch is refused without saying so â€” a peer without the token learns
 	// nothing, not even that something is listening.
 	Token string `toml:"token"`
 	// Nodelay disables Nagle's algorithm on the tunnel's sockets. Off unless
@@ -343,7 +351,7 @@ type ServerConfig struct {
 	// is what an interactive session wants and what a bulk transfer does not notice.
 	Nodelay bool `toml:"nodelay"`
 	// Keepalive is how often, in seconds, an idle connection is probed. It also
-	// decides how long a dead peer takes to notice — too low tears down a tunnel
+	// decides how long a dead peer takes to notice â€” too low tears down a tunnel
 	// that is merely slow, which on a bad path is the difference between a
 	// working tunnel and one that flaps.
 	Keepalive int `toml:"keepalive_period"`
@@ -400,8 +408,8 @@ type ServerConfig struct {
 	ACMEEmail string `toml:"acme_email"`
 	// SimpleAuth authorises a wss tunnel by the raw token instead of a proof
 	// bound to the TLS session. It exists for one deployment the binding
-	// otherwise makes impossible: a TLS-terminating reverse proxy — typically
-	// NGINX — in front of the tunnel, which holds a different TLS session from
+	// otherwise makes impossible: a TLS-terminating reverse proxy â€” typically
+	// NGINX â€” in front of the tunnel, which holds a different TLS session from
 	// the client so a bound proof can never match. It is off by default because
 	// it hands the token to whoever terminates the TLS; turn it on only when a
 	// trusted proxy is doing so, and set it on both ends.
@@ -452,7 +460,7 @@ type ServerConfig struct {
 	// Purely local: nothing about it reaches the wire, so the two ends need not
 	// agree and it is safe to enable on one side first. It applies only to the
 	// plain `tcp` transport on Linux, and only when the tunnel has no bandwidth
-	// limit — anything else quietly keeps the buffered path.
+	// limit â€” anything else quietly keeps the buffered path.
 	ZeroCopy bool `toml:"zero_copy"`
 
 	// ProxyProtocol prefixes each forwarded connection with a PROXY protocol
@@ -479,16 +487,16 @@ type ServerConfig struct {
 // ForwardsUDP reports whether the forwarded ports should carry UDP as well as
 // TCP. It is off unless the operator turns it on.
 //
-// It was briefly the other way — on unless turned off — so that Xray and
+// It was briefly the other way â€” on unless turned off â€” so that Xray and
 // Shadowsocks UDP would work without a hidden switch. That default did more harm
 // than the problem it solved: a browser's QUIC is UDP on port 443, so every web
 // tunnel silently began carrying every QUIC flow, and on the connection-pooled
 // transports (ws/wss and the mux family) those long-lived flows each hold a
-// pooled connection for as long as the browser keeps them — which starves the
+// pooled connection for as long as the browser keeps them â€” which starves the
 // TCP forwards sharing the pool. The visible symptom was a site half-loading
 // (images stalled while audio played) that a restart fixed for a while. So the
-// default is back to off: the tunnels that genuinely need UDP — a VPN, a game,
-// an Xray inbound — turn it on, and a plain web or proxy tunnel is not made to
+// default is back to off: the tunnels that genuinely need UDP â€” a VPN, a game,
+// an Xray inbound â€” turn it on, and a plain web or proxy tunnel is not made to
 // carry traffic nobody asked it to.
 func (s ServerConfig) ForwardsUDP() bool {
 	return s.AcceptUDP != nil && *s.AcceptUDP
@@ -512,8 +520,12 @@ type ClientConfig struct {
 	// MPTCPRequired rejects TCP fallback for direct tcp or wssmux.
 	MPTCPRequired bool `toml:"mptcp_required"`
 	// MPTCPMinSubflows counts the initial path. Zero preserves one-path
-	// admission. Values 2–32 wait up to five seconds for additional paths.
+	// admission. Values 2â€“32 wait up to five seconds for additional paths.
 	MPTCPMinSubflows int `toml:"mptcp_min_subflows"`
+	// MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice.
+	MPTCPCongestion string `toml:"mptcp_congestion"`
+	// MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits.
+	MPTCPReceiveBudget int64 `toml:"mptcp_receive_budget"`
 	// Naive optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty.
 	Naive NaiveClientConfig `toml:"naive"`
 	// Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP/TLS or RAW/REALITY helper.
@@ -536,7 +548,7 @@ type ClientConfig struct {
 	// the next is tried. 0 uses DefaultFallbackDwell.
 	FallbackDwell int `toml:"fallback_dwell"`
 	// Token is the shared secret. Both ends must hold exactly the same one, and
-	// a mismatch is refused without saying so — a peer without the token learns
+	// a mismatch is refused without saying so â€” a peer without the token learns
 	// nothing, not even that something is listening.
 	Token string `toml:"token"`
 	// ConnectionPool is how many spare connections the client keeps warm, so a
@@ -551,7 +563,7 @@ type ClientConfig struct {
 	// is what an interactive session wants and a bulk transfer does not notice.
 	Nodelay bool `toml:"nodelay"`
 	// Keepalive is how often, in seconds, an idle connection is probed. It also
-	// decides how long a dead peer takes to notice — too low tears down a tunnel
+	// decides how long a dead peer takes to notice â€” too low tears down a tunnel
 	// that is merely slow, which on a bad path is the difference between a
 	// working tunnel and one that flaps.
 	Keepalive int `toml:"keepalive_period"`
@@ -589,7 +601,7 @@ type ClientConfig struct {
 	// SnifferLog is a legacy compatibility field; no per-port usage log is written.
 	SnifferLog string `toml:"sniffer_log"`
 	// DialTimeout is how many seconds a single connection attempt may take. It is
-	// also what a filtered address costs before the next one is tried — see
+	// also what a filtered address costs before the next one is tried â€” see
 	// fallback_addrs.
 	DialTimeout int `toml:"dial_timeout"`
 	// AggressivePool lets the pool grow faster under load, at the cost of holding
@@ -602,8 +614,8 @@ type ClientConfig struct {
 	WSSMuxRoutes map[string]WSSMuxRoute `toml:"wssmux_routes"`
 	// SimpleAuth authorises a wss tunnel by the raw token instead of a proof
 	// bound to the TLS session. It exists for one deployment the binding
-	// otherwise makes impossible: a TLS-terminating reverse proxy — typically
-	// NGINX — in front of the tunnel, which holds a different TLS session from
+	// otherwise makes impossible: a TLS-terminating reverse proxy â€” typically
+	// NGINX â€” in front of the tunnel, which holds a different TLS session from
 	// the client so a bound proof can never match. It is off by default because
 	// it hands the token to whoever terminates the TLS; turn it on only when a
 	// trusted proxy is doing so, and set it on both ends.
@@ -647,7 +659,7 @@ type ClientConfig struct {
 	// "http://user:pass@10.0.0.1:8080". Empty means dial the server directly.
 	//
 	// It applies only to the connections that reach the server. The dial to the
-	// local backend never goes through it — that traffic does not leave the
+	// local backend never goes through it â€” that traffic does not leave the
 	// machine, so sending it out and back would be both slower and wrong.
 	Proxy string `toml:"proxy"`
 	// LocalAddr binds the connections that reach the server to a chosen source
@@ -659,7 +671,7 @@ type ClientConfig struct {
 	// address alone does not settle the route. Linux, and needs CAP_NET_RAW.
 	Interface string `toml:"interface"`
 	// SOMark stamps an fwmark on their packets, which is what `ip rule` matches
-	// on — the way to put the tunnel on a routing table of its own without
+	// on â€” the way to put the tunnel on a routing table of its own without
 	// changing routing for the rest of the machine. Linux, and needs
 	// CAP_NET_ADMIN. Zero means none.
 	SOMark int `toml:"so_mark"`
@@ -676,7 +688,7 @@ type ClientConfig struct {
 	// Purely local: nothing about it reaches the wire, so the two ends need not
 	// agree and it is safe to enable on one side first. It applies only to the
 	// plain `tcp` transport on Linux, and only when the tunnel has no bandwidth
-	// limit — anything else quietly keeps the buffered path.
+	// limit â€” anything else quietly keeps the buffered path.
 	ZeroCopy bool `toml:"zero_copy"`
 
 	// Preset records the performance profile: balance, turbo, aggressive or
@@ -686,8 +698,8 @@ type ClientConfig struct {
 	Preset string `toml:"preset"`
 	// LoadBalance spreads the pool's data connections over every configured
 	// address instead of putting them all on the live one. All the addresses
-	// must reach the SAME server, since the control channel — and therefore
-	// the tunnel's identity — lives on one of them.
+	// must reach the SAME server, since the control channel â€” and therefore
+	// the tunnel's identity â€” lives on one of them.
 	LoadBalance bool `toml:"load_balance"`
 	// HealthFailover scores the primary and backup addresses. WebSocket
 	// carriers steer new data dials and keep the active control channel and
@@ -721,7 +733,7 @@ type Config struct {
 	// without an [l3] table leaves this zero, L3.Enabled() reads false, and
 	// the reverse tunnel runs exactly as it always has. See config/l3.go.
 	L3 L3Config `toml:"l3"`
-	// Direct is a direct layer-4 tunnel — the same forwarded ports, dialled
+	// Direct is a direct layer-4 tunnel â€” the same forwarded ports, dialled
 	// the other way round. Present only in a configuration that asks for one,
 	// on the same terms as L3 above. See config/direct.go.
 	Direct DirectConfig `toml:"direct"`

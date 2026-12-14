@@ -312,6 +312,9 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 		}
 		if tr == config.MPTCPMUX {
 			secure, err := mptcpmux.Client(c.config.RemoteAddr, c.config.ServerName, c.config.WSSCAFile, tcpMuxConfig.DialTimeOut)
+			if err == nil {
+				secure, err = mptcpmux.WithCongestion(secure, c.config.MPTCPCongestion)
+			}
 			if err != nil {
 				c.logger.Errorf("mptcpmux: %v", err)
 				return nil
@@ -325,10 +328,15 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 				return nil
 			}
 			native.MPTCP = true
+			native.StrictMPTCP = true
 			tcpMuxConfig.Outbound = &native
 			tcpMuxConfig.Secure = secure
 			tcpMuxConfig.HalfClose = time.Duration(c.config.HalfCloseTimeout) * time.Second
-			tcpMuxConfig.MaxSessions = c.config.WSMuxMaxSessions
+			tcpMuxConfig.MaxSessions, err = mptcpmux.SessionLimit(c.config.WSMuxMaxSessions, c.config.EffectiveConnectionPool(), c.config.MaxReceiveBuffer, c.config.MPTCPReceiveBudget)
+			if err != nil {
+				c.logger.Error(err)
+				return nil
+			}
 		}
 		tcpMuxClient := transport.NewMuxClient(ctx, tcpMuxConfig, c.logger)
 		return start(tcpMuxClient)
