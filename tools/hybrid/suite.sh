@@ -83,6 +83,15 @@ run(){
   echo "END $rep $HY_CASE $HY_MODE $rc"
  done
 }
+if [ "${HY_VERIFY:-0}" = 1 ]; then
+ HY_CASE=verify
+ setup
+ # Exercise the two-path tests before withdrawing the advertised address.
+ HY_AUDIT=1 HY_REJOIN=1 timeout -k 5s 180s ip netns exec bpclient "$HY_BIN" -test.run '^TestHybrid(CarrierFailure|CancelChurn|Rejoin)$' -test.v -test.timeout=165s
+ ip -n bpserver mptcp endpoint flush
+ HY_CASE=digest HY_MODE=hybrid HY_SINGLE_PATH=1 HY_DIGEST_CUT=1 timeout -k 5s 100s ip netns exec bpclient "$HY_BIN" -test.run '^TestHybridDigest(ReturnCut)?$' -test.v -test.timeout=90s
+ exit 0
+fi
 if [ "${HY_REJOIN:-0}" = 1 ]; then
  HY_CASE=rejoin
  setup

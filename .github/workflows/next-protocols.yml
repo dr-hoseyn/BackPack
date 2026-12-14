@@ -32,6 +32,21 @@ jobs:
             echo "CASE $spec"
             BP_MUX_MODE="${spec#*:}" "$RUNNER_TEMP/${spec%:*}" -test.run '^TestMuxRelayQuality$' -test.v -test.timeout 1m
           done
+  wssmux-mptcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Verify ordinary TCP and strict MPTCP transport selection
+        run: |
+          go test ./cmd ./internal/client ./internal/manage/tunnelspec -run 'Test(StrictTransport|WSSMuxTransportSocketPolicy)' -count=1 -v
+      - name: Verify path rejoin, cancellation and digest delivery
+        run: |
+          go test -c -o "$RUNNER_TEMP/hybrid.test" ./internal/utils/network
+          sudo unshare --net --mount --fork env HY_ISOLATED=1 HY_VERIFY=1 HY_BIN="$RUNNER_TEMP/hybrid.test" sh tools/hybrid/suite.sh
   mptcpmux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
