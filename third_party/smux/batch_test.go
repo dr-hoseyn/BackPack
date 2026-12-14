@@ -110,3 +110,60 @@ func TestBatchAndSingleDequeueReportFullTransition(t *testing.T) {
 		t.Fatal("missing wakeup after drain")
 	}
 }
+
+type vectorBatchSink struct {
+	batchSink
+	cause error
+}
+
+func (w *vectorBatchSink) WriteFrameBatch(parts [][]byte) (int, error) {
+	n, err := w.Write(bytes.Join(parts, nil))
+	if w.cause != nil {
+		return n, w.cause
+	}
+	return n, err
+}
+
+func TestBatchVectorsAccountForPartialWrites(t *testing.T) {
+	for _, tc := range []struct {
+		short       bool
+		cause, want error
+		last        int
+	}{{false, nil, nil, 3}, {true, nil, io.ErrShortWrite, 1}, {true, io.ErrUnexpectedEOF, io.ErrUnexpectedEOF, 1}} {
+		sink := &vectorBatchSink{cause: tc.cause}
+		sink.short = tc.short
+		s := &Session{config: DefaultConfig()}
+		first, last := make(chan writeResult, 1), make(chan writeResult, 1)
+		data := defaultAllocator.Get(3)
+		copy(*data, "one")
+		s.writePayloads.Add(1)
+		req := []writeRequest{
+			{frame: Frame{2, cmdPSH, 1, *data}, result: first, payload: data},
+			s.windowUpdateRequest(3, 123),
+			{frame: Frame{2, cmdPSH, 5, []byte("two")}, result: last},
+		}
+		var v frameVectors
+		err := s.writeVectors(sink, &v, req)
+		if err != tc.want || sink.calls != 1 || s.writePayloads.Load() != 0 {
+			t.Fatal(err, sink.calls, s.writePayloads.Load())
+		}
+		a, b := <-first, <-last
+		if a.n != 3 || a.err != tc.want || b.n != tc.last || b.err != tc.want {
+			t.Fatal(a, b)
+		}
+		raw := sink.Bytes()
+		if string(raw[8:11]) != "one" || raw[12] != cmdUPD || updHeader(raw[19:27]).Consumed() != 123 || rawHeader(raw[27:35]).StreamID() != 5 {
+			t.Fatal(raw)
+		}
+		for _, part := range v.parts {
+			if part != nil {
+				t.Fatal("retained vector payload")
+			}
+		}
+		for _, r := range req {
+			if r.result != nil || r.frame.data != nil || r.payload != nil {
+				t.Fatal("retained request")
+			}
+		}
+	}
+}

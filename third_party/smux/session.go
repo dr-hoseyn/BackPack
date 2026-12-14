@@ -1082,30 +1082,33 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 }
 
 func waitWriteFrame[T any](s *Session, resultCh chan writeResult, deadline <-chan T, admittedBytes int, stop writeCancellation) (int, error) {
+	var pending writeResult
 	select {
 	case result := <-resultCh:
 		resultChanPool.Put(resultCh)
 		return result.n, result.err
 	case <-s.die:
-		// sendLoop may still deliver this request's result; keep the channel
-		// out of the pool to prevent another request from reusing it.
-		return 0, io.ErrClosedPipe
-	case <-stop.local:
-		// The admitted data frame still belongs to sendLoop and can reach
-		// the peer before FIN. Do not lose its byte count on stream close.
-		return admittedBytes, io.ErrClosedPipe
+		pending.err = io.ErrClosedPipe
 	case <-stop.peer:
-		return 0, io.ErrClosedPipe
+		pending.err = io.ErrClosedPipe
+	case <-stop.local:
+		pending = writeResult{n: admittedBytes, err: io.ErrClosedPipe}
 	case <-s.chSocketWriteError:
-		// sendLoop may still deliver this request's result; keep the channel
-		// out of the pool to prevent another request from reusing it.
-		return 0, s.socketWriteError
+		pending.err = s.socketWriteError
 	case <-deadline:
-		// sendLoop may still deliver this request's result; keep the channel
-		// out of the pool to prevent another request from reusing it.
-		// The admitted data frame can still be sent. Count those bytes so
-		// callers can retry the unwritten suffix without duplicating them.
-		return admittedBytes, ErrTimeout
+		pending = writeResult{n: admittedBytes, err: ErrTimeout}
+	}
+	// The sender publishes a frame's exact result before reporting a
+	// carrier failure. Both cases can be ready in the select above.
+	select {
+	case result := <-resultCh:
+		resultChanPool.Put(resultCh)
+		return result.n, result.err
+	default:
+		// Never recycle the channel until its sole sender has finished.
+		// Local cancellation and deadlines leave the admitted frame queued,
+		// so its caller must not retry those bytes.
+		return pending.n, pending.err
 	}
 }
 
