@@ -97,6 +97,46 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Matched congestion control and digest verification
+
+Use [controlled_lab.sh](controlled_lab.sh) only inside a disposable Linux
+guest with an isolated mount namespace and no external network. Build
+the Linux amd64 network test executable from the repository root with
+`GOOS=linux CGO_ENABLED=0 go test -c -o net.test ./internal/utils/network`.
+The guest needs root, eight virtual CPUs, MPTCP, veth, netem and iproute2.
+For each profile use a fresh mount and network namespace inside the guest.
+
+```sh
+export HY_ISOLATED=1 HY_BIN="$PWD/net.test"
+for profile in loss paced download upload digest paths
+do
+  unshare -mn sh tools/hybrid/controlled_lab.sh "$profile" >"$profile.log" 2>&1 || echo "$profile failed"
+done
+```
+
+The runner uses CUBIC in both namespaces. With `HY_CHECK_CUBIC=1` the test
+process also checks the actual algorithm on every accepted and dialed socket.
+Keep the BEGIN/END lines and stderr, including unsuccessful samples.
+The `hybrid-old` control enables strict MPTCP on an otherwise ordinary WSSMux
+carrier. The 256 KiB Hybrid arm changes only the maximum stream window.
+The paths profile compares one versus two virtual paths, with 60 Mbps of
+capacity per path. Inspect both initial and final subflow counters.
+The digest test sends one block on a fresh stream and checks the SHA-256
+response at the original sender. This guest cannot establish a conclusion
+about independent physical paths or the previous WAN failures.
+
+The [historical measurements](https://github.com/dr-hoseyn/BackPack/tree/115d6460f88ddf7217f0577521c4523a1d214839/tools/hybrid)
+are pinned outside the current source tree. To verify the original JSON
+exports without downloading them individually, use a checkout containing
+that commit and run the following from the repository root.
+
+```sh
+dest=$(mktemp -d)
+git archive 115d6460f88ddf7217f0577521c4523a1d214839 tools/hybrid | tar -x -C "$dest"
+manifest="$PWD/tools/hybrid/results.sha256"
+(cd "$dest/tools/hybrid" && sha256sum -c "$manifest")
+```
+
 ## Automatic Hybrid
 
 For an isolated trial, set `BP_HYBRID_AUTO=1` on both endpoints of mode C

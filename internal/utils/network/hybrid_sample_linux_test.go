@@ -34,9 +34,55 @@ type hybridPair struct {
 	close        func()
 }
 
+// Inspect the accepted socket before handing it to TLS or smux. The
+// underlying TCPConn must stay visible for strict MPTCP verification.
+type labCCListener struct{ net.Listener }
+
+func labCheckCubic(c net.Conn, side string) error {
+	tcp, ok := c.(*net.TCPConn)
+	if !ok {
+		return fmt.Errorf("expected TCP socket on %s, got %T", side, c)
+	}
+	cc := labCongestion(tcp)
+	fmt.Printf("LAB_CC %s %s\n", side, cc)
+	if cc != "cubic" {
+		return fmt.Errorf("expected cubic on %s, got %s", side, cc)
+	}
+	return nil
+}
+
+func (l labCCListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		if err = labCheckCubic(c, "server"); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	return c, err
+}
+
 func makeHybridPair(t *testing.T, mode string) hybridPair {
+	controlled := os.Getenv("HY_ISOLATED") == "1" && os.Getenv("HY_CHECK_CUBIC") == "1"
+	wrap := func(l net.Listener) net.Listener {
+		if controlled {
+			return labCCListener{l}
+		}
+		return l
+	}
+
 	if mode == "mptcpmux" {
-		a, b, raw := comparisonPairWithSocket(t, mode, pathListener)
+		a, b, raw := comparisonPairWithSocket(t, mode, func(t *testing.T, multi bool) (net.Listener, string) {
+			l, addr := pathListener(t, multi)
+			return wrap(l), addr
+		})
+		if controlled {
+			if err := labCheckCubic(raw, "client"); err != nil {
+				a.Close()
+				b.Close()
+				t.Fatal(err)
+			}
+		}
 		return hybridPair{open: func() (net.Conn, error) { return a.OpenStream() }, accept: func() (net.Conn, error) { return b.AcceptStream() }, carrier: raw, close: func() { a.Close(); b.Close() }}
 	}
 	multi := mode != "wssmux"
@@ -48,9 +94,21 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 			t.Fatal(err)
 		}
 	}
+	l = wrap(l)
 	t.Cleanup(func() { l.Close() })
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return tcpDialerVia(ctx, &Outbound{MPTCP: multi, MPTCPRequired: multi}, addr, 10*time.Second, 30*time.Second, true, 1, 0, 0, 0, false, hybridCongestion(mode == "hybrid"))
+		cc := hybridCongestion(mode == "hybrid")
+		if controlled {
+			cc = "cubic"
+		}
+		c, err := tcpDialerVia(ctx, &Outbound{MPTCP: multi, MPTCPRequired: multi}, addr, 10*time.Second, 30*time.Second, true, 1, 0, 0, 0, false, cc)
+		if err == nil && controlled {
+			if err = labCheckCubic(c, "client"); err != nil {
+				c.Close()
+				return nil, err
+			}
+		}
+		return c, err
 	}
 	if mode == "mptcp" {
 		return hybridPair{open: func() (net.Conn, error) { return dial(t.Context(), "", "") }, accept: l.Accept, close: func() { l.Close() }}
@@ -735,7 +793,7 @@ func TestHybridSample(t *testing.T) {
 	if pilotTime != 0 {
 		result["pilot_s"] = pilotTime.Seconds()
 	}
-	if mode == "wssmux" || mode == "hybrid" {
+	if mode == "wssmux" || mode == "hybrid" || mode == "hybrid-old" {
 		result["ws_read_buffer"] = wsReadBufferSize
 	}
 	if mode == "hybrid" && os.Getenv("HY_ISOLATED") == "1" {
