@@ -2,9 +2,112 @@
 
 14 December 2026 • original WSSMux f7c84a5f • primary matrix 8cb624e4 • admission, instrumentation and release comparison a3291480
 
+## Congestion and delivery follow-up
+
+**NOT READY** · 14 December 2026 · production changes through d24676b9 · audit fixtures through 849a2499.
+
+Keep the production default unchanged. An explicit BBR request on new automatic Hybrid data connections resolved the three observed upload timeouts in a paired virtual test. Strict Hybrid still took 4.0× as long as optimized TCP to upload 1 MiB in the short high-loss comparison. The earlier physical WAN failures remain open.
+
+[Per-run measurements](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/runs.csv) · [Medians by direction and size](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/medians.csv) · [Failed transactions](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/failed.json) · [Raw events and checksums](https://github.com/dr-hoseyn/BackPack/tree/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit) · [Reproduction and flags](README.md#comparing-congestion-policies)
+
+### Two different error paths
+
+**smux completion and shutdown.** The writer publishes its result before signaling a carrier write failure. When both channels were ready, the waiter could choose shutdown at random and discard the exact result. With 3 of 7 payload bytes written, [the old waiter](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/unit-before.txt) returned zero on a carrier error or seven on a concurrent deadline. The new waiter first honors a published result on any terminal wakeup. If none exists it exits immediately, leaving the channel owned by the sender. The ordinary completed-write path has no additional channel operation. The reproducer covers session close, local abort, peer close, deadline and socket failure. [Fifty repetitions passed](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/unit-after.txt). This fixes an accounting race. It does not explain the WAN cutoffs or guarantee delivery of a still-pending write.
+
+**Automatic Hybrid.** Previously the automatic policy always requested CUBIC for the strict data dial, including when a manual BBR setting existed. The server independently uses its own TCP setting. With the new opt-in `BP_HYBRID_AUTO_CC=bbr` alongside `BP_HYBRID_AUTO=1`, the client requests BBR while keeping automatic pool and sender decisions. This is a per-dial hint. It leaves established sockets, other transports, the server and strict MPTCP verification intact. Unset the new option for the previous behavior. No protocol change, additional buffer, background sampler or user-space retransmission was introduced.
+
+### Isolating loss at 93 ms RTT
+
+Before refers to fb9c8ff0 with additional test instrumentation. After uses the new code. The original release stays fixed at f7c84a5f. The first nine rows use matched congestion algorithms and fixed sender settings. Only the final two rows use automatic mode. They hold the listener at BBR and change the client policy on the same build. Both socket algorithms were read back for every pair. Three repetitions, one virtual link, 2 ms jitter and 5% loss per direction at 60 Mbit/s. Each direction cell shows successful 1 MiB transfers out of three and median elapsed ms across all three attempts. Timeouts count at observed duration. Throughput, gap and digest statistics cover the entire short profile, including the 64 KiB transactions.
+
+| Arm | Policy | Upload · ms | Download · ms | Mbps | Gap ms | Digest read timeouts | After digest write |
+|---|---|---|---|---|---|---|---|
+| Original | CUBIC before | 0/3 · 10000 | 0/3 · 10001 | 0.049 | 1860 | 6 | 0 |
+| Original | BBR before | 3/3 · 871 | 3/3 · 845 | 7.392 | 328 | 0 | 0 |
+| Original | BBR after | 3/3 · 753 | 3/3 · 809 | 6.064 | 503 | 0 | 0 |
+| Optimized TCP | CUBIC before | 0/3 · 10001 | 1/3 · 10001 | 0.048 | 2043 | 5 | 0 |
+| Optimized TCP | BBR before | 3/3 · 955 | 3/3 · 1063 | 5.713 | 423 | 0 | 0 |
+| Optimized TCP | BBR after | 3/3 · 1159 | 3/3 · 1013 | 5.069 | 673 | 0 | 0 |
+| Strict Hybrid | CUBIC before | 0/3 · 10001 | 0/3 · 10001 | 0.049 | 2090 | 6 | 0 |
+| Strict Hybrid | BBR before | 3/3 · 4912 | 3/3 · 999 | 2.102 | 1319 | 0 | 0 |
+| Strict Hybrid | BBR after | 3/3 · 4617 | 3/3 · 1081 | 2.026 | 1963 | 0 | 0 |
+| Strict Hybrid | Auto CUBIC | 0/3 · 10000 | 3/3 · 1120 | 0.758 | 1505 | 3 | 0 |
+| Strict Hybrid | Auto BBR | 3/3 · 4663 | 3/3 · 1165 | 2.043 | 1710 | 0 | 0 |
+
+* On the checkpoint code, CUBIC failed 17 of 18 large transfers. BBR completed all 18 on that same code. The last application progress on failed transfers occurred 9.296–9.977 seconds into the ten-second budget. No receiver had a complete payload. The congestion-control comparison accounts for the lab improvement independently of the smux fix.
+* With automatic sender settings and a BBR server, the CUBIC client delivered 524288, 655360 and 589824 upload bytes before expiry. All three senders timed out inside Write. None of the receivers emitted a digest. With the BBR client all three uploads passed in 4.663, 5.475 and 4.347 seconds. Both arms completed all three downloads. The result supports an opt-in on this profile. It does not establish a general advantage for BBR or MPTCP.
+* On the fixed BBR comparison, Hybrid upload first progress had a median of 922 ms. Median last payload progress was 4554 ms, local digest write completed at 4565 ms and the sender had the digest at 4611 ms. The payload phase accounts for most elapsed time. Even with loss removed, the respective Hybrid and optimized TCP median 1 MiB upload times were 1799 and 511 ms with zero retransmissions. The lossless median first read was already delayed at 418 ms for Hybrid versus 104 ms for optimized TCP. No evidence yet separates the contributions of subflow pacing, flow control and virtual scheduling to this residual delay.
+
+### Return-path fault injection
+
+The new [return-path regression](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/lab14r.log) blocks all client egress only after the receiving application has verified 1048576 bytes. In three race-instrumented trials the receiver's Write accepted all 32 digest bytes, the remote read timed out at the intentional one-second check with zero bytes and the subflow retransmission counter increased by three. After restoring egress the exact digest arrived on the same connection under the original ten-second overall deadline. The application did not write the file or the digest twice. These are diagnostic assertions, excluded from all benchmark success counts. They reproduce a mechanism for a missing digest after receipt. They do not prove this mechanism occurred on the historical WAN.
+
+### Fresh BBR matrix
+
+**675/675 verified transactions.** The 93 ms row below includes all five sizes and duplex. It is a longer workload on a persistent carrier than the short diagnostic above. Three rotated repetitions per arm, 15 transactions per repetition. Both endpoints verify each payload with SHA-256. A digest is only sent after local comparison and the sender must verify it within the original ten seconds. No failed trial was replaced.
+
+| RTT / loss % | Arm | Verified | Mbps | Cores | Cores/Gbps | RSS MiB | Heap MiB | Allocs/op | p50 ms | p99 ms | Gap ms | Retrans |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2 / 0 | Original | 45/45 | 54.925 | 0.1998 | 3.62 | 27.01 | 6.13 | 67.2 | 13.1 | 281.5 | 126.2 | 0 |
+| 2 / 0 | Optimized TCP | 45/45 | 59.187 | 0.1928 | 3.21 | 28.68 | 6.90 | 71.9 | 12.8 | 220.4 | 67.2 | 0 |
+| 2 / 0 | Strict Hybrid | 45/45 | 54.991 | 0.1994 | 3.60 | 27.50 | 6.52 | 73.0 | 15.9 | 229.5 | 64.5 | 1 |
+| 6 / 1 | Original | 45/45 | 49.588 | 0.1847 | 3.63 | 27.28 | 6.26 | 68.5 | 18.0 | 280.2 | 125.1 | 10 |
+| 6 / 1 | Optimized TCP | 45/45 | 53.864 | 0.1808 | 3.36 | 27.55 | 6.63 | 72.0 | 17.1 | 232.4 | 71.2 | 24 |
+| 6 / 1 | Strict Hybrid | 45/45 | 42.629 | 0.1567 | 3.45 | 27.72 | 6.40 | 69.5 | 34.1 | 253.3 | 75.4 | 28 |
+| 10 / 3 | Original | 45/45 | 42.121 | 0.1539 | 3.65 | 26.55 | 5.78 | 68.5 | 27.9 | 311.2 | 166.7 | 90 |
+| 10 / 3 | Optimized TCP | 45/45 | 36.898 | 0.1159 | 3.64 | 29.58 | 6.80 | 69.9 | 32.9 | 261.8 | 231.8 | 98 |
+| 10 / 3 | Strict Hybrid | 45/45 | 25.186 | 0.0987 | 3.92 | 29.21 | 6.69 | 72.9 | 77.5 | 380.7 | 120.7 | 153 |
+| 20 / 5 | Original | 45/45 | 16.604 | 0.0525 | 3.21 | 27.25 | 6.35 | 63.7 | 86.8 | 763.3 | 588.3 | 188 |
+| 20 / 5 | Optimized TCP | 45/45 | 25.527 | 0.0714 | 2.72 | 27.25 | 6.45 | 69.1 | 67.7 | 351.3 | 302.8 | 217 |
+| 20 / 5 | Strict Hybrid | 45/45 | 10.287 | 0.0391 | 3.96 | 28.79 | 6.48 | 70.9 | 198.6 | 930.8 | 532.6 | 236 |
+| 93 / 5 | Original | 45/45 | 7.126 | 0.0245 | 3.43 | 26.56 | 6.19 | 64.6 | 293.1 | 1157.0 | 745.1 | 235 |
+| 93 / 5 | Optimized TCP | 45/45 | 6.869 | 0.0234 | 3.57 | 28.19 | 6.78 | 73.4 | 345.7 | 1519.1 | 713.3 | 240 |
+| 93 / 5 | Strict Hybrid | 45/45 | 3.140 | 0.0161 | 5.03 | 29.54 | 6.98 | 70.9 | 568.0 | 3033.5 | 961.9 | 240 |
+
+At 93 ms and 5% loss, median upload time for Hybrid was 1880 ms at 256 KiB and 3033 ms at 1 MiB. Optimized TCP took 502 and 702 ms. Median 1 MiB duplex completion was 3007 ms for Hybrid, 1519 ms for optimized TCP and 1157 ms for the original. The short and full profiles have different preceding transfers and loss sequences. A single time from one profile cannot describe both.
+
+All traffic measurements in this follow-up ran in an isolated Linux 6.18.60 guest with eight vCPUs. The guest used veth, netem, TLS 1.3, binary WebSocket and smux v2. Both optimized arms use identical framing options. Optimized TCP is a test control. One carrier per run, one verified established subflow for strict Hybrid, no MPTCP on TCP controls. RTT values are nominal. Per-egress jitter was 0.2, 0.5, 1, 2 and 2 ms in order. The first four profiles vary several parameters. No real network was contacted by the harness. The longest of 126 matrix processes took 25.78 s in the guest. The process kill limit was 230 s. Twelve processes had nonzero status, accounting for 17 failed CUBIC transactions on the checkpoint and three failed default-auto uploads. All are preserved. WHPX reported an MSI injection warning in guest stderr. Its contribution to timing variability is unknown.
+
+Figures are medians of run statistics except summed counts. Verified payload bits divided by all timed seconds yield goodput. CPU includes the two endpoints, driver and hashing. CPU/Gbps is at achieved throughput. This does not isolate transport CPU at identical rates. RSS and heap use the maximum end-of-operation snapshot per run. Retransmissions sum both namespace TCP segment deltas. Gap measures maximum interval without receiver read progress, including the first read and the duplex digest. Percentiles use nearest rank. At 15 observations p95, p99 and p99.9 coincide with the maximum. All percentiles, GC, descriptors and goroutines are available in the linked tables.
+
+### Echo, resource limits and recovery
+
+| Payload | Arm | Verified | p50 ms | p95 ms | p99 ms | p99.9 ms |
+|---|---|---|---|---|---|---|
+| 16 KiB | Original | 3075 | 7.43 | 7.92 | 8.21 | 8.50 |
+| 16 KiB | Optimized TCP | 3075 | 7.41 | 7.92 | 8.17 | 8.50 |
+| 16 KiB | Strict Hybrid | 3075 | 8.67 | 9.73 | 12.00 | 13.48 |
+| 256 KiB | Original | 483 | 95.54 | 96.26 | 187.97 | 254.94 |
+| 256 KiB | Optimized TCP | 483 | 95.53 | 96.16 | 193.16 | 254.37 |
+| 256 KiB | Strict Hybrid | 483 | 96.96 | 113.55 | 384.31 | 498.01 |
+| 256 KiB faults | Strict Hybrid | 483 | 84.77 | 119.19 | 317.29 | 404.38 |
+
+| Open streams | Arm | Seconds | Cores | RSS MiB | Heap MiB | Allocs/stream | Goroutines | FDs |
+|---|---|---|---|---|---|---|---|---|
+| 10K | Original | 1.07 | 1.98 | 68.52 | 41.55 | 68.4 | 20 | 9 |
+| 10K | Optimized TCP | 0.98 | 1.80 | 68.49 | 40.82 | 66.0 | 18 | 9 |
+| 10K | Strict Hybrid | 1.01 | 1.80 | 68.49 | 40.19 | 66.1 | 18 | 9 |
+| 25K | Original | 2.41 | 1.99 | 133.39 | 96.50 | 68.3 | 20 | 9 |
+| 25K | Optimized TCP | 2.30 | 1.83 | 127.41 | 93.59 | 65.9 | 18 | 9 |
+| 25K | Strict Hybrid | 2.38 | 1.80 | 131.50 | 98.96 | 65.9 | 18 | 9 |
+
+Each 16 KiB repetition used 1024 verified round trips plus a check on a second previously idle stream. The clean-link Hybrid p99 was 47% above optimized TCP. The counts above 20 ms were 0, 3 and 0 in Hybrid and zero in both TCP controls. The 256 KiB workload used 160 round trips plus an idle probe at 20 ms RTT. Hybrid p99 was nearly twice the TCP control despite a similar median. No corruption occurred. Three repetitions are insufficient to attribute the spikes to one layer.
+
+The two-link fault test dropped all egress traffic on the second server interface, withdrew its endpoint and advertised it again. The same socket observed 2 → 1 → 2 established subflows three times. The rejoined subflow recorded 6.21, 10.26 and 5.30 million received bytes after rejoin. All 483 echoes verified. These were two virtual links in one guest, with no evidence of physically independent routing.
+
+The resource cohorts held both ends of 10000 and 25000 logical streams on one unshaped carrier. Each completed a distinct verified 32-byte transfer and digest before the count check. Up to 64 transactions were active at once. The counts describe open-stream capacity. They do not measure independent MPTCP sockets or simultaneous saturation of every stream.
+
+Linux race detection passed for the smux short suite with concurrent queue stress, selected network tests and client pool tests. [The race log](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/lab14r.log) records all twelve initial skips. Reruns included cancellation during backpressure, abrupt closure with sixteen outstanding reads, digest return loss, health sampling and withdrawal/rejoin with their required namespaces. Three sets of 24 carrier replacements after warm-up returned to six descriptors and eleven goroutines. The two 8 GiB transfers and three WS and WSSMux eight-generation churn checks ran without race instrumentation. Go vet passed for the three affected packages.
+
+[Additional race checks](https://github.com/dr-hoseyn/BackPack/blob/664451e9dfbab9a529e40574b87829971782dea9/congestion-audit/extra14x.log) exercised automatic BBR, verified duplex, the original digest fixture, buffered small frames and the separate TLS Mux primary-link removal fixture. The policy target moved 2 → 14 → 2 in three trials. This measures the target computed while observing two carriers. It does not show fourteen simultaneous carrier creations. The older optional TestHybridSample throughput driver was not run. Its previous numbers are historical only.
+
+### What is still unknown on the real route
+
+The [historical WAN evidence](#historical-wan-evidence-and-unresolved-causes) remains separate. Two aligned 65520-byte frames explain the visible 131040-byte prefix. A partial third frame is withheld by smux until complete. The original reason that frame stopped progressing is unproven. The paired WAN samples recorded complete Hybrid downloads and local digest submission, unlike the incomplete CUBIC transfers above. No current two-host trace establishes where those digest responses or the historical echo stopped. Physical retesting was outside the laboratory-only scope. Keep this PR unmerged.
+
 ## Delivery audit on 14 December 2026
 
-**NOT READY**. Keep the existing WSSMux default and the explicit strict MPTCP switch. On the high-delay loss test Hybrid missed six of six 1 MiB deadlines. Each TCP control missed four of six. The historical WAN failures still block release. All traffic stayed in the isolated guest. No independent physical interfaces were available.
+The preceding checkpoint used CUBIC on both endpoints. On the high-delay loss test Hybrid missed six of six 1 MiB deadlines. Each TCP control missed four of six. The historical WAN failures still block release. All traffic stayed in the isolated guest. No independent physical interfaces were available.
 
 [Run summaries](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/runs.csv) · [Per-size and direction medians](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/medians.csv) · [Every failed transfer](https://github.com/dr-hoseyn/BackPack/blob/7fac8126376492a4cea30c52371d14f26764f48f/production-audit/failed.json) · [Measurements, checksums and analysis](https://github.com/dr-hoseyn/BackPack/tree/7fac8126376492a4cea30c52371d14f26764f48f/production-audit) · [Reproduction](README.md#reproduce-the-delivery-audit)
 
