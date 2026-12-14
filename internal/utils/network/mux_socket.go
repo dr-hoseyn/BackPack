@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -29,6 +30,14 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 	var progress *MuxWriteProgress
 	if len(writes) != 0 {
 		progress = writes[0]
+	}
+	// Only the secure data path supplies a carrier. Legacy raw peers
+	// and plain WebSockets keep their original sender. The base config
+	// may be shared by sessions negotiating different versions.
+	if ws, ok := conn.(*webSocketStream); ok && ws != nil && carrier != nil && cfg != nil && cfg.Version == 2 && os.Getenv("BP_WSSMUX_BATCH") == "1" {
+		copyCfg := *cfg
+		copyCfg.BatchWrites = true
+		cfg = &copyCfg
 	}
 	tune := newWSMuxBacklogTuner(carrier)
 	if cfg != nil && cfg.BatchWrites && cfg.Version == 2 && cfg.DelayedWrites != nil {
