@@ -85,7 +85,9 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		}
 		return hybridPair{open: func() (net.Conn, error) { return a.OpenStream() }, accept: func() (net.Conn, error) { return b.AcceptStream() }, carrier: raw, close: func() { a.Close(); b.Close() }}
 	}
-	multi := mode != "wssmux"
+	// hybrid-tcp isolates the framing and batching changes in lab tests.
+	multi := mode != "wssmux" && mode != "hybrid-tcp"
+	optimized := mode == "hybrid" || mode == "hybrid-tcp"
 	l, addr := pathListener(t, multi)
 	if multi {
 		var err error
@@ -97,7 +99,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 	l = wrap(l)
 	t.Cleanup(func() { l.Close() })
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		cc := hybridCongestion(mode == "hybrid")
+		cc := hybridCongestion(optimized)
 		if controlled {
 			cc = "cubic"
 		}
@@ -114,14 +116,14 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 		return hybridPair{open: func() (net.Conn, error) { return dial(t.Context(), "", "") }, accept: l.Accept, close: func() { l.Close() }}
 	}
 	var raw *net.TCPConn
-	if mode == "hybrid" {
+	if optimized {
 		l = HybridRecordListener{l}
 	}
 	server, client, _ := announcementPairWithDial(t, true, true, l, addr, func(ctx context.Context, n, a string) (net.Conn, error) {
 		c, e := dial(ctx, n, a)
 		if e == nil {
 			raw = c.(*net.TCPConn)
-			if mode == "hybrid" {
+			if optimized {
 				c = &hybridRecordConn{Conn: c}
 			}
 		}
@@ -139,7 +141,7 @@ func makeHybridPair(t *testing.T, mode string) hybridPair {
 	wire := WSMuxAnnouncementStream(server)
 	peerWire := WSMuxStream(client)
 	peerCfg := *cfg
-	if mode == "hybrid" {
+	if optimized {
 		// Run the same role-specific configuration as independent peers.
 		EnableHybridBatching(cfg, wire)
 		EnableHybridBatching(&peerCfg, peerWire)

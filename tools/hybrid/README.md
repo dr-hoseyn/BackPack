@@ -97,6 +97,44 @@ remains separate. The 93 ms download control leaves route timers at the
 kernel default. See [the report](BENCHMARK_REPORT.md) for the controls,
 limitations and measured stall rates.
 
+## Reproduce the delivery audit
+
+Use an isolated, disposable Linux guest with eight vCPUs, MPTCP, veth,
+iproute2, netem and Go. Build the original binary from a fresh release
+archive. The adapter installs only test files there. Run from the repository
+root with an empty temporary directory for the baseline.
+
+```sh
+set -eu
+d=$(mktemp -d)
+mkdir "$d/base"
+git archive f7c84a5ff9a8e9c62b43c1d452b018bd27728276 | tar xf - -C "$d/base"
+python3 tools/hybrid/audit_baseline.py "$d/base"
+(cd "$d/base" && CGO_ENABLED=0 go test -c -ldflags="-s -w" -o "$d/base.test" ./internal/utils/network)
+CGO_ENABLED=0 go test -c -ldflags="-s -w" -o "$d/net.test" ./internal/utils/network
+cp tools/hybrid/{controlled_lab,transport_audit}.sh "$d/"
+cd "$d"
+export HY_BIN="$d/net.test" HY_BASE="$d/base.test" HY_ISOLATED=1
+for profile in clean mild medium severe hold10 hold25 dual echo tail regress wanlab
+do
+  status=0
+  HY_PROFILES="$profile" unshare -mn sh ./controlled_lab.sh audit >"$profile.log" 2>&1 || status=$?
+  printf '%s exit %s\n' "$profile" "$status"
+done
+```
+
+The guest must allow namespace creation and mounts. Run with guest root
+privileges. Use Bash for the commands above. Keep the logs even on failure.
+Each process has a 220 s test deadline and 230 s external kill limit or
+less. The digest transaction deadline is 10 s. A nonzero exit is expected
+if a transaction fails. Use the data branch's `analyze.py` next to the
+logs named `lab13*.log`. The console logs include individual measurements
+and failure stages. The `original` arm requires the archived release binary.
+`hybrid-tcp` exists only in the test fixture. It runs the optimized paths
+without requesting MPTCP. The strict arm requires successful MPTCP inspection.
+The experiment fixes the carrier count at one and disables automatic sender
+selection so both optimized arms use identical flags.
+
 ## Matched congestion control and digest verification
 
 Use [controlled_lab.sh](controlled_lab.sh) only inside a disposable Linux

@@ -44,6 +44,8 @@ setup() {
   seed=$((rep*113+52))
   if [ "$side" = server ]; then seed=$((seed+523)); fi
   case "$profile" in
+   audit)
+    ip netns exec "$ns" tc qdisc replace dev "$dev" root netem delay "$delay" "$jitter" loss "$loss%" rate 60mbit seed "$seed";;
    loss)
     ip netns exec "$ns" sh -ec 'echo 3 > /proc/sys/net/ipv4/tcp_recovery'
     ip -n "$ns" route replace 10.221.0.0/24 dev "$dev" rto_min 10ms
@@ -73,6 +75,7 @@ setup() {
  fi
 }
 case "${1:-}" in
+ audit) . ./transport_audit.sh;;
  paths) reps="561 562 563";;
  loss) reps="511 512 513";;
  download) reps="521 522 523";;
