@@ -3,6 +3,7 @@ package network
 import (
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -28,6 +29,14 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 	var progress *MuxWriteProgress
 	if len(writes) != 0 {
 		progress = writes[0]
+	}
+	// Only the secure data path supplies a carrier. Legacy raw peers
+	// and plain WebSockets keep their original sender. The base config
+	// may be shared by sessions negotiating different versions.
+	if ws, ok := conn.(*webSocketStream); ok && ws != nil && carrier != nil && cfg != nil && cfg.Version == 2 && os.Getenv("BP_WSSMUX_BATCH") == "1" {
+		copyCfg := *cfg
+		copyCfg.BatchWrites = true
+		cfg = &copyCfg
 	}
 	return newWatchedMuxSession(conn, cfg, start, newWSMuxBacklogTuner(carrier), onClose, progress)
 }
@@ -165,6 +174,28 @@ func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
 	want := muxVectorBytes(p)
 	n, err := c.writer.WriteBuffers(p)
 	return c.writeResult(n, want, err, p[0])
+}
+
+// WriteFrameBatch receives complete header/body pairs from the sole smux
+// sender. Report progress for each successful data frame, never for a
+// different stream, an update, or a partially failed WebSocket message.
+func (c *muxVectorSocket) WriteFrameBatch(parts [][]byte) (int, error) {
+	if len(parts) == 2 {
+		return c.WriteBuffers(parts)
+	}
+	if err := c.prepareWrite(); err != nil {
+		return c.result(0, err)
+	}
+	n, err := c.writer.WriteBuffers(parts)
+	if err == nil && n != muxVectorBytes(parts) {
+		err = io.ErrShortWrite
+	}
+	if err == nil && c.progress != nil {
+		for i := 0; i < len(parts); i += 2 {
+			c.progress.wrote(parts[i], len(parts[i])+len(parts[i+1]))
+		}
+	}
+	return c.result(n, err)
 }
 
 // Only a concrete TCP socket takes this path. Passing TLS or WebSocket
