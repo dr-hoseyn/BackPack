@@ -22,9 +22,9 @@ func (cfg *Config) ValidateWSSPrivateToken() error {
 		if side.addr == "" {
 			continue
 		}
-		secure := side.primary == WSS || side.primary == WSSMUX
+		secure := side.primary == WSS || side.primary == WSSMUX || side.primary == WSSMUXMPTCP
 		for _, tr := range side.fallbacks {
-			secure = secure || tr == WSS || tr == WSSMUX
+			secure = secure || tr == WSS || tr == WSSMUX || tr == WSSMUXMPTCP
 		}
 		token := strings.TrimSpace(side.token)
 		if secure && (token == "" || token == DefaultReverseToken) {

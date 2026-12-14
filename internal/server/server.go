@@ -363,9 +363,13 @@ func (s *Server) startTransport(ctx context.Context, tr config.TransportType) ru
 		go wsServer.Start()
 		return wsServer
 
-	case config.WSMUX, config.WSSMUX:
+	case config.WSMUX, config.WSSMUX, config.WSSMUXMPTCP:
+		strict := tr == config.WSSMUXMPTCP
+		if strict {
+			tr = config.WSSMUX
+		}
 		wsMuxConfig := &transport.WsMuxConfig{
-			MPTCPRequired:    s.config.MPTCPRequired,
+			MPTCPRequired:    strict,
 			MPTCPMinSubflows: s.config.MPTCPMinSubflows,
 			MaxSessions:      s.config.WSSMuxMaxSessions,
 			AcceptUDP:        s.config.ForwardsUDP(),

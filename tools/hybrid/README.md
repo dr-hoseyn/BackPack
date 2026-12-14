@@ -8,7 +8,7 @@ Set the same keys in the existing server and client TOML tables.
 |---|---|---|---|
 | A. WSSMux | "wssmux" | false | false |
 | B. Independent native connections | "tcp" | true | true |
-| C. Shared WebSocket carriers | "wssmux" | true | true |
+| C. Shared WebSocket carriers | "wssmux-mptcp" | omit | omit |
 | D. MPTCP TLS Mux | "mptcpmux" | omit | omit |
 
 Mode D uses the existing strict TLS 1.3 and smux v2 transport. Follow the
@@ -18,14 +18,14 @@ MPTCP socket, without WebSocket encapsulation.
 
 Mode B uses the native reverse TCP protocol with no application multiplexing
 and no TLS. Use it only where that protection model is appropriate.
+To migrate an earlier Hybrid configuration, change the transport on both peers and remove the two MPTCP booleans. Ordinary `wssmux` stays on TCP.
+
 Mode C keeps the existing WSS credentials and TLS settings. An example change
 to both sides of an existing working WSSMux pair follows.
 
 ```toml
-transport = "wssmux"
+transport = "wssmux-mptcp"
 mux_version = 2
-mptcp = true
-mptcp_required = true
 ```
 
 Set `connection_pool` and `wsmux_max_sessions` on the client and
@@ -45,8 +45,7 @@ wait up to five seconds, bounded by the connection or request context.
 One explicitly permits delayed additional paths. Omission or zero
 preserves the original single-path admission policy. This counts the
 initial subflow and checks admission only. A surviving path can carry
-traffic after withdrawal. The setting requires `mptcp_required` and
-applies to direct TCP and WSSMux. It cannot verify physical diversity. The application adds
+traffic after withdrawal. This setting applies to `wssmux-mptcp` and direct TCP with `mptcp_required`. It cannot verify physical diversity. The application adds
 no per-stream socket, polling goroutine, buffer or write queue in C.
 Checks are at admission. Use `ss -Mnti`, `ss -nti`, and path counters for
 ongoing observations. See [the existing deployment notes](../../docs/mptcp.md)

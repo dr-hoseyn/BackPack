@@ -14,7 +14,7 @@ import "strings"
 // IsMux reports whether a transport multiplexes several streams over one
 // connection.
 func IsMux(t string) bool {
-	return t == "tcpmux" || t == "tcpfwd-xmpp" || t == "wsmux" || t == "wssmux" || t == "dns" || t == "kcp" || t == "xdi" || t == "pck"
+	return t == "tcpmux" || t == "tcpfwd-xmpp" || t == "wsmux" || t == "wssmux" || t == "wssmux-mptcp" || t == "dns" || t == "kcp" || t == "xdi" || t == "pck"
 }
 
 // IsKCP reports whether a transport is carried by KCP, and so takes the KCP
@@ -54,7 +54,7 @@ func IsDatagram(t string) bool {
 // protocol header that tells the service behind the tunnel the real client IP.
 func SupportsProxyProtocol(t string) bool {
 	switch t {
-	case "tls", "grpc", "ssh", "dns", "tcp", "tcpfwd", "tcpfwd-xmpp", "tcpmux", "kcp", "wsmux", "wssmux", "stealth", "quic", "pck":
+	case "tls", "grpc", "ssh", "dns", "tcp", "tcpfwd", "tcpfwd-xmpp", "tcpmux", "kcp", "wsmux", "wssmux", "wssmux-mptcp", "stealth", "quic", "pck":
 		return true
 	}
 	return false
@@ -62,20 +62,20 @@ func SupportsProxyProtocol(t string) bool {
 
 // IsWS reports whether a transport is a WebSocket one.
 func IsWS(t string) bool {
-	return t == "ws" || t == "wss" || t == "wsmux" || t == "wssmux"
+	return t == "ws" || t == "wss" || t == "wsmux" || t == "wssmux" || t == "wssmux-mptcp"
 }
 
 // NeedsTLS reports whether a transport terminates TLS and so needs a
 // certificate.
 func NeedsTLS(t string) bool {
-	return t == "tls" || t == "grpc" || t == "wss" || t == "wssmux"
+	return t == "tls" || t == "grpc" || t == "wss" || t == "wssmux" || t == "wssmux-mptcp"
 }
 
 // ValidTransport reports whether a name is one of the reverse tunnel's
 // carriers.
 func ValidTransport(t string) bool {
 	switch t {
-	case "tls", "grpc", "ssh", "dns", "tcp", "tcpfwd", "tcpfwd-xmpp", "tcpmux", "udp", "kcp", "ws", "wss", "wsmux", "wssmux", "stealth", "xdi", "quic", "pck":
+	case "tls", "grpc", "ssh", "dns", "tcp", "tcpfwd", "tcpfwd-xmpp", "tcpmux", "udp", "kcp", "ws", "wss", "wsmux", "wssmux", "wssmux-mptcp", "stealth", "xdi", "quic", "pck":
 		return true
 	}
 	return false

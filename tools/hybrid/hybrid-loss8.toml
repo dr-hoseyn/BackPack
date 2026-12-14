@@ -2,25 +2,21 @@
 # Eight sessions limit how many streams share a stalled carrier.
 # This file cannot change a route or TCP timers. loss_lab.sh tests those separately.
 [server]
-transport = "wssmux"
+transport = "wssmux-mptcp"
 mux_version = 2
 mux_framesize = 65535
 mux_recievebuffer = 33554432
 mux_streambuffer = 1048576
-mptcp = true
-mptcp_required = true
 mptcp_min_subflows = 1
 wssmux_max_sessions = 8
 mux_con = 16384
 
 [client]
-transport = "wssmux"
+transport = "wssmux-mptcp"
 mux_version = 2
 mux_framesize = 65535
 mux_recievebuffer = 33554432
 mux_streambuffer = 1048576
-mptcp = true
-mptcp_required = true
 mptcp_min_subflows = 1
 connection_pool = 8
 wsmux_max_sessions = 8

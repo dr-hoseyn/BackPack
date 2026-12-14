@@ -33,7 +33,7 @@ var ctTransportNames = map[string]string{
 	"xhttp-reality": "XHTTP REALITY", "trusttunnel": "TrustTunnel", "webtransport": "WebTransport", "tailcat": "Tailcat",
 	"awg": "AmneziaWG",
 	"tcp": "TCP", "tcpmux": "TCP MUX", "stealth": "Stealth", "pck": "PCK",
-	"ws": "WS", "wss": "WSS", "wsmux": "WS MUX", "wssmux": "WSS MUX",
+	"ws": "WS", "wss": "WSS", "wsmux": "WS MUX", "wssmux": "WSS MUX", "wssmux-mptcp": "WSS MUX + MPTCP",
 	"kcp": "KCP FEC", "quic": "QUIC", "udp": "UDP", "xdi": "xDi", "sni": "SNI",
 	"hysteria2": "Hy2", "anytls": "AnyTLS", "shadowtls": "ShadowTLS", "tuic": "TUIC",
 	"masque": "MASQUE H3", "masque-h2": "MASQUE H2", "short-https": "Short HTTPS", "naive": "Naive H2", "xhttp": "XHTTP", "reality": "REALITY",

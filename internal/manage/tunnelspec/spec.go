@@ -183,14 +183,15 @@ type Spec struct {
 
 // writeTuning emits the throughput/latency knobs shared by server and client.
 func (s Spec) writeTuning(p func(string, ...any)) {
-	if s.MPTCP {
+	hybrid := s.Transport == "wssmux-mptcp"
+	if !hybrid && s.MPTCP {
 		p("mptcp = true\n")
 	}
-	if s.MPTCPRequired {
+	if !hybrid && s.MPTCPRequired {
 		p("mptcp_required = true\n")
-		if s.MPTCPMinSubflows != 0 {
-			p("mptcp_min_subflows = %d\n", s.MPTCPMinSubflows)
-		}
+	}
+	if (hybrid || s.MPTCPRequired) && s.MPTCPMinSubflows != 0 {
+		p("mptcp_min_subflows = %d\n", s.MPTCPMinSubflows)
 	}
 	if s.SkipOptz {
 		p("skip_optz = true\n")
@@ -348,7 +349,7 @@ func (s Spec) Render() string {
 			p("mux_recievebuffer = %d\n", s.MuxRecvBuffer)
 			p("mux_streambuffer = %d\n", s.MuxStreamBuffer)
 		}
-		if s.WSSMuxMaxSessions > 0 && (s.Transport == "wssmux" || slices.Contains(s.FallbackTransports, "wssmux")) {
+		if s.WSSMuxMaxSessions > 0 && (s.Transport == "wssmux" || s.Transport == "wssmux-mptcp" || slices.Contains(s.FallbackTransports, "wssmux")) {
 			p("wssmux_max_sessions = %d\n", s.WSSMuxMaxSessions)
 		}
 		if s.HalfCloseTimeout != 0 {
@@ -533,7 +534,7 @@ func (s Spec) writeHelpers(b *strings.Builder) {
 }
 
 func (s Spec) usesWSMux() bool {
-	return s.Transport == "wsmux" || s.Transport == "wssmux" || s.hasWSMuxFallback()
+	return s.Transport == "wsmux" || s.Transport == "wssmux" || s.Transport == "wssmux-mptcp" || s.hasWSMuxFallback()
 }
 
 func (s Spec) hasWSMuxFallback() bool {

@@ -60,6 +60,7 @@ var transportGroups = []transportGroup{
 		{"WS Mux", "WebSocket — multiplexed", "wsmux"},
 		{"WSS", "secure WebSocket — TLS encrypted", "wss"},
 		{"WSS Mux", "TLS WebSocket — multiplexed", "wssmux"},
+		{"WSS Mux + MPTCP", "Experimental, direct Linux peers with MPTCP required", "wssmux-mptcp"},
 	}},
 	{"ICMP", "ping packets — Linux, root or CAP_NET_RAW, ICMP must pass", []transportEntry{
 		{"xDi (ICMP)", "reverse KCP over ICMP echo — experimental, subject to ICMP rate limits", "xdi"},
@@ -1153,7 +1154,7 @@ func routableInterfaces() []string {
 // binding to turn off. Off by default, because without such a proxy it hands
 // the token to whoever terminates the TLS.
 func askSimpleAuth(s *TunnelSpec, transport string) {
-	if transport != "wss" && transport != "wssmux" {
+	if transport != "wss" && transport != "wssmux" && transport != "wssmux-mptcp" {
 		return
 	}
 	// Behind a reverse proxy that terminates TLS (NGINX and the like) the

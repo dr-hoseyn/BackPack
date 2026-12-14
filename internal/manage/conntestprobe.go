@@ -38,7 +38,7 @@ func ctProbe(ctx context.Context, c *connTestCase, l3Echo int, report func(ConnT
 		}
 		if connectCtx.Err() != nil {
 			r.Status, r.Detail = ctDown, fmt.Sprintf("never carried traffic in %s", connectWaitFor(c))
-			if c.tr == "wssmux" {
+			if c.tr == "wssmux" || c.tr == "wssmux-mptcp" {
 				if entryAccepted {
 					r.Detail = "forwarded TCP entry accepted a connection, but no verified backend echo arrived"
 				} else {

@@ -17,8 +17,10 @@ const (
 	WSS      TransportType = "wss"
 	WSMUX    TransportType = "wsmux"
 	WSSMUX   TransportType = "wssmux"
-	UDP      TransportType = "udp"
-	KCP      TransportType = "kcp"
+	// WSSMUXMPTCP uses secure WebSocket framing over verified Linux MPTCP only.
+	WSSMUXMPTCP TransportType = "wssmux-mptcp"
+	UDP         TransportType = "udp"
+	KCP         TransportType = "kcp"
 	// QUIC carries the tunnel inside QUIC streams over UDP. Like KCP it survives
 	// paths where a long-lived TCP flow stalls, but it brings its own TLS 1.3,
 	// stream multiplexing, congestion control and loss recovery â€” so there is
@@ -307,7 +309,7 @@ type ServerConfig struct {
 	// MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets.
 	// Unsupported kernels and peers fall back to TCP; host routing is unchanged.
 	MPTCP bool `toml:"mptcp"`
-	// MPTCPRequired rejects TCP fallback for direct tcp or wssmux.
+	// MPTCPRequired rejects TCP fallback for direct tcp. The wssmux-mptcp transport always requires MPTCP.
 	MPTCPRequired bool `toml:"mptcp_required"`
 	// MPTCPMinSubflows counts the initial path. Zero preserves one-path
 	// admission. Values 2â€“32 wait up to five seconds for additional paths.
@@ -517,7 +519,7 @@ type ClientConfig struct {
 	Short ShortClientConfig `toml:"short"`
 	// MPTCP requests Multipath TCP on native tcp/stealth/tcpmux tunnel sockets.
 	MPTCP bool `toml:"mptcp"`
-	// MPTCPRequired rejects TCP fallback for direct tcp or wssmux.
+	// MPTCPRequired rejects TCP fallback for direct tcp. The wssmux-mptcp transport always requires MPTCP.
 	MPTCPRequired bool `toml:"mptcp_required"`
 	// MPTCPMinSubflows counts the initial path. Zero preserves one-path
 	// admission. Values 2â€“32 wait up to five seconds for additional paths.

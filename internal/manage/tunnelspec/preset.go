@@ -45,7 +45,7 @@ func PresetSuitsTransport(preset, transport string) bool {
 		return true
 	}
 	switch transport {
-	case "tcp", "tcpfwd", "tcpfwd-xmpp", "tcpmux", "stealth", "ws", "wss", "wsmux", "wssmux", "kcp", "xdi", "pck", "udp", "quic":
+	case "tcp", "tcpfwd", "tcpfwd-xmpp", "tcpmux", "stealth", "ws", "wss", "wsmux", "wssmux", "wssmux-mptcp", "kcp", "xdi", "pck", "udp", "quic":
 		return true
 	}
 	return false
@@ -79,7 +79,7 @@ func presetLabel(value string) string {
 func ApplyPreset(s *Spec, preset string) {
 	defer func() {
 		if s.Role != "server" && s.WSMuxMaxSessions > 0 &&
-			(s.Transport == string(config.WSMUX) || s.Transport == string(config.WSSMUX) || s.hasWSMuxFallback()) {
+			(s.Transport == string(config.WSMUX) || s.Transport == string(config.WSSMUX) || s.Transport == string(config.WSSMUXMPTCP) || s.hasWSMuxFallback()) {
 			// Primary and fallback WebSocket mux transports share the warm pool.
 			s.ConnectionPool = min(s.ConnectionPool, s.WSMuxMaxSessions)
 		}
@@ -133,7 +133,7 @@ func ApplyPreset(s *Spec, preset string) {
 		s.MuxFrameSize = 65535
 		s.MuxRecvBuffer, s.MuxStreamBuffer = 32<<20, 32<<20
 		switch config.TransportType(s.Transport) {
-		case config.WSMUX, config.WSSMUX:
+		case config.WSMUX, config.WSSMUX, config.WSSMUXMPTCP:
 			// Leave room in the shared receive window for other streams
 			// when one stream's consumer stops reading.
 			s.MuxStreamBuffer = 16 << 20

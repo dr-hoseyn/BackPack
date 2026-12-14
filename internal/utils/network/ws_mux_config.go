@@ -109,11 +109,11 @@ func ValidateWSMuxSessionSettings(cfg *config.Config) error {
 		if side.addr == "" {
 			continue
 		}
-		for _, mode := range []config.TransportType{config.WSMUX, config.WSSMUX} {
+		for _, mode := range []config.TransportType{config.WSMUX, config.WSSMUX, config.WSSMUXMPTCP} {
 			if mode != side.primary && !slices.Contains(side.fallbacks, mode) {
 				continue
 			}
-			session := WSMuxSessionConfig(side.version, side.settings, mode == config.WSSMUX)
+			session := WSMuxSessionConfig(side.version, side.settings, mode != config.WSMUX)
 			if err := smux.VerifyConfig(session); err != nil {
 				return fmt.Errorf("[%s] %s: %w", side.name, mode, err)
 			}

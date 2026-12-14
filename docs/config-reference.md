@@ -231,7 +231,7 @@ them both ends have to agree on. This says what exists.
 | `mptcp_congestion` | `string` | MPTCPCongestion requests a Linux TCP congestion algorithm on strict mptcpmux sockets. Empty retains the system choice. |
 | `mptcp_min_subflows` | `int` | MPTCPMinSubflows counts the initial path. Zero preserves one-path admission. Values 2â€“32 wait up to five seconds for additional paths. |
 | `mptcp_receive_budget` | `int64` | MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits. |
-| `mptcp_required` | `bool` | MPTCPRequired rejects TCP fallback for direct tcp or wssmux. |
+| `mptcp_required` | `bool` | MPTCPRequired rejects TCP fallback for direct tcp. The wssmux-mptcp transport always requires MPTCP. |
 | `mss` | `int` | MSS clamps the TCP maximum segment size on the tunnel's connections. Set it when the path cannot carry full-sized packets: that failure looks like a tunnel that connects and then stalls on the first real transfer. See docs/mss-clamp.md. |
 | `mux_framesize` | `int` | MaxFrameSize caps one smux frame, in bytes. Filled from a preset. |
 | `mux_recievebuffer` | `int` | MaxReceiveBuffer is the per-session receive window, in bytes. Filled from a preset. (The spelling is a typo that shipped; it cannot be corrected without breaking every existing config.) |
@@ -531,7 +531,7 @@ them both ends have to agree on. This says what exists.
 | `mptcp_interactive_port` | `int` | MPTCPInteractivePort gives one forwarded TCP port latency priority in adaptive mode. Zero disables classification. |
 | `mptcp_min_subflows` | `int` | MPTCPMinSubflows counts the initial path. Zero preserves one-path admission. Values 2â€“32 wait up to five seconds for additional paths. |
 | `mptcp_receive_budget` | `int64` | MPTCPReceiveBudget caps aggregate smux receive credit plus one maximum frame per session in bytes. Zero keeps session limits. |
-| `mptcp_required` | `bool` | MPTCPRequired rejects TCP fallback for direct tcp or wssmux. |
+| `mptcp_required` | `bool` | MPTCPRequired rejects TCP fallback for direct tcp. The wssmux-mptcp transport always requires MPTCP. |
 | `mptcp_scheduler` | `string` | MPTCPScheduler selects adaptive (default), min-rtt, throughput, congestion or backup admission for mptcpmux. |
 | `mss` | `int` | MSS clamps the TCP maximum segment size on the tunnel's connections. Set it when the path cannot carry full-sized packets: that failure looks like a tunnel that connects and then stalls on the first real transfer. See docs/mss-clamp.md. |
 | `mux_con` | `int` | MuxCon is how many concurrent streams one multiplexed session may carry before the next connection waits. |
