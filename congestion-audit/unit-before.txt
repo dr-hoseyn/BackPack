@@ -1,0 +1,18 @@
+--- FAIL: TestCompletedFrameWinsShutdown (0.00s)
+    --- FAIL: TestCompletedFrameWinsShutdown/write-error (0.00s)
+        stream_internal_test.go:1133: got (0,partial carrier write), want (3,partial carrier write)
+    --- FAIL: TestCompletedFrameWinsShutdown/session (0.00s)
+        stream_internal_test.go:1133: got (0,io: read/write on closed pipe), want (3,partial carrier write)
+    --- FAIL: TestCompletedFrameWinsShutdown/abort (0.00s)
+        stream_internal_test.go:1133: got (7,io: read/write on closed pipe), want (3,partial carrier write)
+    --- FAIL: TestCompletedFrameWinsShutdown/peer (0.00s)
+        stream_internal_test.go:1133: got (0,io: read/write on closed pipe), want (3,partial carrier write)
+    --- FAIL: TestCompletedFrameWinsShutdown/timeout (0.00s)
+        stream_internal_test.go:1133: got (7,timeout), want (3,partial carrier write)
+FAIL
+FAIL	github.com/xtaci/smux	0.960s
+--- FAIL: TestHybridAutoCongestionScope (0.00s)
+    hybrid_auto_test.go:111: AUTO_CC="bbr": got "cubic" want "bbr"
+FAIL
+FAIL	github.com/backpack/backpack/internal/utils/network	0.165s
+FAIL
