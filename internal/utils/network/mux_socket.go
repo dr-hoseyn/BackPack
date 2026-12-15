@@ -34,15 +34,24 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 	// Only the secure data path supplies a carrier. Legacy raw peers
 	// and plain WebSockets keep their original sender. The base config
 	// may be shared by sessions negotiating different versions.
-	if ws, ok := conn.(*webSocketStream); ok && ws != nil && carrier != nil && cfg != nil && cfg.Version == 2 && os.Getenv("BP_WSSMUX_BATCH") == "1" {
-		copyCfg := *cfg
-		copyCfg.BatchWrites = true
-		cfg = &copyCfg
-	}
-	// Only the reverse WSSMux single-frame sender serializes an open
-	// with its target or cancellation. Batch vectors may mix streams.
-	if ws, ok := conn.(*webSocketStream); ok && ws != nil && carrier != nil && ws.announceOpen {
-		ws.pairTarget = cfg != nil && !cfg.BatchWrites
+	if ws, ok := conn.(*webSocketStream); ok && ws != nil && carrier != nil && cfg != nil {
+		if cfg.Version == 2 && os.Getenv("BP_WSSMUX_BATCH") == "1" {
+			local := *cfg
+			local.BatchWrites = true
+			cfg = &local
+		}
+		// Only the reverse single-frame sender serializes an open with
+		// its target or cancellation. Batch vectors may mix streams.
+		ws.pairTarget = ws.announceOpen && !cfg.BatchWrites
+		if cfg.Version == 2 && !cfg.BatchWrites {
+			if layer := recordLayer(carrier); layer != nil && layer.lan {
+				// Preserve smaller limits and the shared peer config.
+				local := *cfg
+				local.MaxStreamBuffer = min(local.MaxStreamBuffer, 512<<10)
+				cfg = &local
+				ws.lanWriter = layer
+			}
+		}
 	}
 	tune := newWSMuxBacklogTuner(carrier)
 	if cfg != nil && cfg.BatchWrites && cfg.Version == 2 && cfg.DelayedWrites != nil {

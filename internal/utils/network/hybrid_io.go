@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"os"
 	"sync"
 )
 
@@ -11,6 +12,7 @@ import (
 // authenticates every record. Never wait for more than the first byte.
 type hybridRecordConn struct {
 	net.Conn
+	lan     bool // ordinary WSSMux, write gathering only
 	readMu  sync.Mutex
 	records *bufio.Reader
 	scatter *hybridScatter
@@ -26,6 +28,9 @@ type hybridRecordConn struct {
 
 func (c *hybridRecordConn) UnderlyingConn() net.Conn { return c.Conn }
 func (c *hybridRecordConn) Read(p []byte) (int, error) {
+	if c.lan {
+		return c.Conn.Read(p)
+	}
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if len(p) == 0 {
@@ -44,6 +49,32 @@ func (c *hybridRecordConn) Read(p []byte) (int, error) {
 		return c.scatter.Read(p)
 	}
 	return c.records.Read(p)
+}
+
+// WSSMuxLANListener installs the optional record writer below TLS. Until
+// the upgrade selects a framed v2 data session, writes pass straight through.
+func WSSMuxLANListener(l net.Listener) net.Listener {
+	if os.Getenv("BP_WSSMUX_FAST_LAN") == "1" {
+		return lanRecordListener{l}
+	}
+	return l
+}
+
+type lanRecordListener struct{ net.Listener }
+
+func (l lanRecordListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &hybridRecordConn{Conn: c, lan: true}, nil
+}
+
+func lanRecordDial(c net.Conn) net.Conn {
+	if os.Getenv("BP_WSSMUX_FAST_LAN") == "1" {
+		return &hybridRecordConn{Conn: c, lan: true}
+	}
+	return c
 }
 
 // HybridRecordListener buffers encrypted reads above strict MPTCP verification

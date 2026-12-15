@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -44,7 +45,14 @@ func auditCarrier(t *testing.T, version int) auditPair {
 	}
 	l, err := net.Listen("tcp4", addr)
 	auditCheck(t, err)
-	server, client, raw := announcementPairWithDial(t, true, true, l, l.Addr().String(), new(net.Dialer).DialContext)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := new(net.Dialer).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return lanRecordDial(c), nil
+	}
+	server, client, raw := announcementPairWithDial(t, true, true, WSSMuxLANListener(l), l.Addr().String(), dial)
 	cfg := WSMuxSessionConfig(version, MuxSettings{}, true)
 	if os.Getenv("BP_AUDIT_UNALIGNED") == "1" {
 		cfg.MaxFrameSize = 32768

@@ -1,0 +1,94 @@
+package network
+
+import (
+	"crypto/sha256"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/xtaci/smux"
+)
+
+func TestWSSMuxLANSelection(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	t.Setenv("BP_WSSMUX_FAST_LAN", "")
+	if lanRecordDial(a) != a || WSSMuxLANListener(nil) != nil {
+		t.Fatal("inactive profile changed transport")
+	}
+	t.Setenv("BP_WSSMUX_FAST_LAN", "1")
+	lan := lanRecordDial(a)
+	const large = 16 << 20
+	for _, tc := range []struct {
+		name                 string
+		carrier              net.Conn
+		version, limit, want int
+		batch, enabled       bool
+	}{
+		{"v2", lan, 2, large, 512 << 10, false, true},
+		{"lower limit", lan, 2, 256 << 10, 256 << 10, false, true},
+		{"v1", lan, 1, large, large, false, false},
+		{"batch", lan, 2, large, large, true, false},
+		{"plain", nil, 2, large, large, false, false},
+		{"ordinary", a, 2, large, large, false, false},
+		{"other record layer", &hybridRecordConn{Conn: a}, 2, large, large, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BP_WSSMUX_BATCH", "")
+			cfg := WSMuxSessionConfig(tc.version, MuxSettings{MaxStreamBuffer: tc.limit}, true)
+			cfg.BatchWrites = tc.batch
+			ws := &webSocketStream{}
+			start := func(_ io.ReadWriteCloser, c *smux.Config) (*smux.Session, error) {
+				if c.MaxStreamBuffer != tc.want || (ws.lanWriter != nil) != tc.enabled || c.BatchWrites != tc.batch {
+					t.Fatalf("limit=%d writer=%t batch=%t", c.MaxStreamBuffer, ws.lanWriter != nil, c.BatchWrites)
+				}
+				return nil, io.EOF
+			}
+			if _, err := NewWatchedWSMuxSession(ws, tc.carrier, cfg, start, nil); err != io.EOF || cfg.MaxStreamBuffer != tc.limit {
+				t.Fatal(err, cfg.MaxStreamBuffer)
+			}
+		})
+	}
+}
+
+func TestWSSMuxLANTransfer(t *testing.T) {
+	t.Setenv("BP_WSSMUX_FAST_LAN", "1")
+	t.Setenv("BP_WSSMUX_BATCH", "")
+	p := auditCarrier(t, 2)
+	layer := recordLayer(p.wire)
+	if layer == nil || !layer.lan {
+		t.Fatal("missing record writer")
+	}
+	s := p.open(t)
+	defer s.close()
+	deadline := time.Now().Add(10 * time.Second)
+	auditCheck(t, s.a.SetDeadline(deadline))
+	auditCheck(t, s.b.SetDeadline(deadline))
+	for i, ends := range []auditStream{s, {s.b, s.a}} {
+		// Cross the window repeatedly, including an odd tail and FIN.
+		src := make([]byte, 2<<20+37)
+		auditFill(src, i)
+		want := sha256.Sum256(src)
+		done := make(chan error, 1)
+		go func() {
+			err := auditSend(ends.a, src)
+			if err == nil {
+				err = ends.a.CloseWrite()
+			}
+			done <- err
+		}()
+		got, err := io.ReadAll(io.LimitReader(ends.b, int64(len(src)+1)))
+		auditCheck(t, err)
+		auditCheck(t, <-done)
+		if sha256.Sum256(got) != want || sha256.Sum256(src) != want {
+			t.Fatal("changed payload")
+		}
+	}
+	layer.outputMu.Lock()
+	defer layer.outputMu.Unlock()
+	if cap(layer.pending) == 0 || len(layer.pending) != 0 || layer.stageLimit != 0 || layer.writeErr != nil {
+		t.Fatal("record writer did not gather and drain")
+	}
+}

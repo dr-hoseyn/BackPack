@@ -99,6 +99,7 @@ type webSocketStream struct {
 	smallMessage [wsMuxSmallMessageSize]byte
 	announceOpen bool
 	pairTarget   bool
+	lanWriter    *hybridRecordConn
 	openPending  bool
 	openFrame    [smuxHeaderSize]byte
 	readBulk     wsMuxBulkSample // owned by readMu
@@ -277,7 +278,20 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 			return c.writeSmallMessage(message, n)
 		}
 	}
+	// Gather encrypted records of this one message only. Always drain the
+	// last record before reporting completion, including after a short write.
+	burst := c.lanWriter
+	if burst != nil && size > tlsRecordPlaintextSize {
+		burst.startMessage(size)
+	} else {
+		burst = nil
+	}
 	n, err := c.conn.WriteUncompressedBinaryBuffers(prefix, v)
+	if burst != nil {
+		if flushErr := burst.endBurst(); err == nil && flushErr != nil {
+			return c.failWrite(0, flushErr)
+		}
+	}
 	if err != nil {
 		// A broken frame cannot resume. Close the socket to wake an
 		// otherwise idle reader and let the mux session retire.
