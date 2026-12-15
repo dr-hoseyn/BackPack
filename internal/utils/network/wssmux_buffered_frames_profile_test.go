@@ -30,17 +30,8 @@ func TestWSSMuxBufferedSmallFramesProfile(t *testing.T) {
 	config.KeepAliveDisabled = true
 	deadline := time.Now().Add(time.Minute)
 	for range carriers {
-		server, client, _ := announcementPair(t, true, true)
-		send, err := NewWatchedWSMuxSession(WSMuxAnnouncementStream(server), server.NetConn(), config, smux.Client, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { send.Close() })
-		receive, err := NewWatchedWSMuxSession(WSMuxStream(client), client.NetConn(), config, smux.Server, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { receive.Close() })
+		pair := auditCarrierWithConfig(t, "127.0.0.1:0", config)
+		send, receive := pair.a, pair.b
 		receive.SetDeadline(deadline)
 		for range streamsPerCarrier {
 			writer, err := send.OpenStream()

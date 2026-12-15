@@ -26,21 +26,12 @@ func BenchmarkWSSMuxStreamWorkloads(b *testing.B) {
 		{name: "BulkDuplex", size: 256 << 10},
 	} {
 		b.Run(workload.name, func(b *testing.B) {
-			server, client, _ := announcementPair(b, true, true)
 			cfg := WSMuxSessionConfig(2, MuxSettings{
 				MaxReceiveBuffer: 8 << 20, MaxStreamBuffer: 1 << 20,
 			}, true)
 			cfg.KeepAliveDisabled = true
-			dialer, err := NewWatchedWSMuxSession(WSMuxAnnouncementStream(server), server.NetConn(), cfg, smux.Client, nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() { _ = dialer.Close() })
-			listener, err := NewWatchedWSMuxSession(WSMuxStream(client), client.NetConn(), cfg, smux.Server, nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() { _ = listener.Close() })
+			pair := auditCarrierWithConfig(b, "127.0.0.1:0", cfg)
+			dialer, listener := pair.a, pair.b
 			var echo sync.WaitGroup
 			echo.Go(func() {
 				for {
@@ -70,6 +61,7 @@ func BenchmarkWSSMuxStreamWorkloads(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
+				clock := newAuditClock()
 				request := bytes.Repeat([]byte{0x5a}, workload.size)
 				reply := make([]byte, len(request))
 				var stream *smux.Stream
@@ -80,7 +72,11 @@ func BenchmarkWSSMuxStreamWorkloads(b *testing.B) {
 				}()
 				for pb.Next() {
 					index := int(operations.Add(1)) - 1
-					start := time.Now()
+					sample := index%stride == 0
+					var start time.Duration
+					if sample {
+						start = clock()
+					}
 					if stream == nil {
 						var err error
 						stream, err = dialer.OpenStream()
@@ -101,8 +97,13 @@ func BenchmarkWSSMuxStreamWorkloads(b *testing.B) {
 						_ = stream.Close()
 						stream = nil
 					}
-					if index%stride == 0 {
-						latency[index/stride] = time.Since(start)
+					if sample {
+						elapsed := clock() - start
+						if elapsed < 0 {
+							b.Error("sample clock moved backwards")
+							return
+						}
+						latency[index/stride] = elapsed
 					}
 				}
 			})
