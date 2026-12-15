@@ -1,0 +1,86 @@
+"""Run two already-built network test binaries, preserving every raw sample."""
+import argparse
+import csv
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+
+
+def run(binary, dest, mode, pattern):
+    env = dict(os.environ, BP_WSSMUX_AUDIT="1", BP_AUDIT_SHAPED="0",
+               BP_WSSMUX_BATCH=str(int(mode == "batch")),
+               BP_AUDIT_UNALIGNED=str(int(mode == "unaligned")))
+    with dest.open("x") as log:
+        subprocess.run([str(binary.resolve()), "-test.run", pattern,
+                        "-test.timeout", "100s", "-test.v"],
+                       env=env, stdout=log, stderr=subprocess.STDOUT,
+                       timeout=120, check=True)
+
+
+def collect(directory):
+    rows = []
+    for path in sorted(directory.glob("*.log")):
+        data = path.read_text()
+        if not data.strip().endswith("PASS"):
+            raise ValueError(f"incomplete run in {path}")
+        cases = data.split("=== RUN   TestWSSMuxAudit/")[1:]
+        if not cases:
+            raise ValueError(f"no audit cases in {path}")
+        for case in cases:
+            name = case.splitlines()[0]
+            text = case.split("--- PASS")[0]
+            parts = [text] if name != "idle" else [
+                line for line in text.splitlines() if "RES name=" in line]
+            for part in parts:
+                label = name if name != "idle" else "idle-" + part.split("name=")[1].split()[0]
+                metrics = {k: float(v) for k, v in re.findall(r"(\w+)=([\d.]+)", part)}
+                rows.append(dict(file=path.name, name=label, **metrics))
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    with (directory / "pairs.csv").open("x", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    groups = {}
+    for row in rows:
+        mode = row["file"].split(".")[0].rstrip("0123456789")
+        groups.setdefault((mode, row["name"]), []).append(row)
+    with (directory / "medians.csv").open("x", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=["variant", "name"] + columns[2:])
+        writer.writeheader()
+        for (mode, name), samples in groups.items():
+            metrics = {k: statistics.median(s[k] for s in samples)
+                       for k in columns[2:] if k in samples[0]}
+            writer.writerow(dict(variant=mode, name=name, **metrics))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--mixed-pairs", type=int, default=0,
+                        help="run only short and sustained mixed workloads, candidate first on odd pairs")
+    args = parser.parse_args()
+    if args.mixed_pairs < 0:
+        parser.error("--mixed-pairs must be nonnegative")
+    args.output.mkdir()
+    if args.mixed_pairs:
+        for i in range(1, args.mixed_pairs + 1):
+            for key in ("cb" if i % 2 else "bc"):
+                binary = args.baseline if key == "b" else args.candidate
+                run(binary, args.output / f"{key}{i}.log", "standard",
+                    "^TestWSSMuxAudit/(mixed|sustained)$")
+        collect(args.output)
+        raise SystemExit
+    for i in range(1, 6):
+        for key in ("bc" if i % 2 else "cb"):
+            binary = args.baseline if key == "b" else args.candidate
+            run(binary, args.output / f"{key}{i}.log", "standard",
+                "^TestWSSMuxAudit/(duplex|mixed|churn|idle)")
+    for i in range(1, 4):
+        for mode in ("batch", "unaligned", "standard"):
+            run(args.candidate, args.output / f"{mode}{i}.log", mode,
+                "^TestWSSMuxAudit/(duplex-262144-4|mixed)$")
+    collect(args.output)

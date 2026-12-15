@@ -39,6 +39,11 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 		copyCfg.BatchWrites = true
 		cfg = &copyCfg
 	}
+	// Only the reverse WSSMux single-frame sender serializes an open
+	// with its target or cancellation. Batch vectors may mix streams.
+	if ws, ok := conn.(*webSocketStream); ok && ws != nil && carrier != nil && ws.announceOpen {
+		ws.pairTarget = cfg != nil && !cfg.BatchWrites
+	}
 	tune := newWSMuxBacklogTuner(carrier)
 	if cfg != nil && cfg.BatchWrites && cfg.Version == 2 && cfg.DelayedWrites != nil {
 		tune = tuneHybridSender(carrier, cfg.DelayedWrites, tune)
