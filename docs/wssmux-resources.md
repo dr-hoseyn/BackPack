@@ -72,8 +72,11 @@ This avoids creating a tiny extra TLS record solely for headers. A controlled
 real-TLS test on both client/server writers with fixed record sizing verifies
 3 to 2 records for a 32 KiB mux payload, 6 to 4 at the maximum mux payload, and
 5 to 4 for a 64 KiB ordinary WSS payload. Production keeps its existing TLS
-record policy, including smaller records early in a connection. No bytes are
-gathered and no timer is added before sending a small message. Record counts
+record policy, including smaller records early in a connection. Small messages
+do not wait for a batching timer. On direct TCP, the WSSMux v2 writer can
+hold one full encrypted record for a paired write. It flushes any remainder
+before reporting success and can release the drained buffer on an isolated
+heartbeat. This changes socket writes while preserving TLS framing. Record counts
 alone do not establish a reduction in whole-process CPU or WAN latency.
 
 Recovery CI compares WSS and WSSMux against the PR base in five alternating,
@@ -242,4 +245,4 @@ TLS و بافرهای سوکت بستگی دارد.
 
 </div>
 
-Last verified against Backpack v1.29.1 (2026-12-13)
+Last verified against Backpack v1.30.0 (2026-12-15)

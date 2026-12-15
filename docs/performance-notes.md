@@ -724,7 +724,7 @@ See `internal/tunnel/l3/bench_gate_test.go`.
 
 ---
 
-*Last verified against Backpack v1.29.1 (2026-12-13)*
+*Last verified against Backpack v1.30.0 (2026-12-15)*
 
 ## Measuring first-reply latency on WSSMux
 

@@ -67,7 +67,7 @@ links use the existing per-tunnel lifecycle. See [kernel tunnels](kernel-tunnels
 The Iran side listens and exposes ports; the kharej side dials out. A control
 channel plus a pool of data connections. The built-in transports include
 `tcp`, `tcpfwd`, `tcpfwd-xmpp`, `tcpmux`, `stealth`, `ws`, `wss`, `wsmux`,
-`wssmux`, [`mptcpmux`](mptcp.md), `kcp`, `quic`, `udp`, TLS, gRPC, SSH and DNS-shaped KCP.
+`wssmux`, [`wssmux-mptcp`](../tools/hybrid/README.md), [`mptcpmux`](mptcp.md), `kcp`, `quic`, `udp`, TLS, gRPC, SSH and DNS-shaped KCP.
 `xdi` and `pck` ride the KCP stack over raw and packet sockets.
 
 - `internal/server` / `internal/client` — pick the transport, build its config
@@ -285,4 +285,4 @@ context)، پورت‌های فوروارد (`forward.go`)، حلقهٔ کانا
 
 ---
 
-*Last verified against Backpack v1.29.1 (2026-12-13)*
+*Last verified against Backpack v1.30.0 (2026-12-15)*

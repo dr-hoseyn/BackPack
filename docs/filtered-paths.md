@@ -108,4 +108,4 @@ TCP/UDP برقرار نشده است؛ نتیجهٔ همهٔ پروتکل‌ها
 
 ---
 
-*Last verified against Backpack v1.29.1 (2026-12-13)*
+*Last verified against Backpack v1.30.0 (2026-12-15)*

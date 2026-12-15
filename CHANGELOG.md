@@ -1,5 +1,47 @@
 # Changelog
 
+## v1.30.0 — 2026-12-15
+
+- WSSMux v2 sends groups of up to 16 ready frames without waiting for more
+  data. Short requests can take an earlier turn during bulk transfers.
+  On direct TCP, the writer can send adjacent TLS records together and
+  release idle scratch space on a heartbeat. [#322](https://github.com/dr-hoseyn/BackPack/pull/322)
+- Improve WSSMux carrier recovery and clean up proxy connections on shutdown.
+- Add experimental [WSSMux over Linux MPTCP](https://github.com/dr-hoseyn/BackPack/blob/v1.30.0/tools/hybrid/README.md)
+  and [scheduling options for mptcpmux](https://github.com/dr-hoseyn/BackPack/blob/v1.30.0/docs/mptcp-admission.md).
+
+**Lossy links** In a [three-seed comparison](https://github.com/dr-hoseyn/BackPack/actions/runs/49618176980)
+with 5% packet loss on one of eight carriers, the median short-request p99
+rose from 183 to 240 ms while bulk throughput held near 36 Mbps.
+Check tail latency on lossy links before a fleet-wide upgrade.
+
+**Upgrade** Leave existing `wssmux` settings unchanged for TCP. To try MPTCP,
+upgrade both Linux peers and set `transport = "wssmux-mptcp"` on both sides.
+Keep the existing WSS credentials and TLS settings. This mode requires a direct
+MPTCP connection and rejects proxies and fallback to ordinary TCP.
+
+<div dir="rtl">
+
+- در WSSMux نسخهٔ ۲، تا ۱۶ فریم آماده بدون انتظار برای رسیدن دادهٔ بیشتر با هم
+  ارسال می‌شوند. هنگام انتقال حجیم، درخواست‌های کوتاه می‌توانند زودتر نوبت بگیرند.
+  در اتصال مستقیم TCP، امکان ارسال هم‌زمان دو رکورد متوالی TLS و آزادسازی حافظهٔ
+  موقت هنگام بررسی اتصال بیکار فراهم شده است.
+- بازیابی مسیرهای قطع‌شدهٔ WSSMux و بستن اتصال‌های پروکسی هنگام توقف سرویس بهبود یافته است.
+- پشتیبانی آزمایشی از WSSMux روی MPTCP لینوکس و تنظیمات زمان‌بندی برای `mptcpmux` اضافه شده است.
+
+**مسیرهای پرافت** در یک آزمایش با ۵٪ اتلاف بسته روی یکی از هشت مسیر،
+میانهٔ تأخیر صدک ۹۹ درخواست‌های کوتاه از ۱۸۳ به ۲۴۰ میلی‌ثانیه رسید.
+سرعت انتقال حجیم نزدیک به ۳۶ مگابیت‌برثانیه ماند. پیش از ارتقای همهٔ
+سرورها، تأخیر را روی مسیرهای پرافت بررسی کنید.
+
+**ارتقا** برای ادامهٔ استفاده از TCP، تنظیمات `wssmux` را تغییر ندهید.
+برای آزمایش MPTCP، هر دو سمت لینوکسی را ارتقا دهید و در هر دو سمت
+`transport = "wssmux-mptcp"` را تنظیم کنید. اطلاعات احراز هویت و تنظیمات TLS
+را نگه دارید. این حالت به اتصال مستقیم MPTCP نیاز دارد و از پروکسی یا بازگشت
+خودکار به TCP معمولی پشتیبانی نمی‌کند.
+
+</div>
+
 ## v1.29.1 — 2026-12-13
 
 - Improve WSSMux recovery when multiple carriers fail close together.

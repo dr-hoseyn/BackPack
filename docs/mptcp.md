@@ -27,6 +27,15 @@ namespace-local MPTCP endpoints, requires at least two TCP subflows, removes
 the primary interface, and verifies sustained bytes on the same connection.
 It does not alter the runner host's sysctls or routing.
 
+## WSSMux over MPTCP
+
+To keep WebSocket framing and WSS credentials, select
+`transport = "wssmux-mptcp"` on both Linux peers. Omit `mptcp` and
+`mptcp_required`. This experimental transport requires negotiated MPTCP
+on a direct connection. Remove any proxy, managed helper and
+`fallback_transports` first. See the [deployment example](../tools/hybrid/README.md)
+for subflow checks and pool settings. Ordinary `wssmux` uses TCP.
+
 ## Experimental strict reverse transport
 
 See the [adaptive admission and deployment guide](mptcp-admission.md) and
@@ -318,4 +327,4 @@ transport change or capacity recommendation follows from loopback.
 
 </div>
 
-*Last verified against Backpack v1.29.1 (2026-12-13)*
+*Last verified against Backpack v1.30.0 (2026-12-15)*

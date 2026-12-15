@@ -604,4 +604,4 @@ them both ends have to agree on. This says what exists.
 
 ---
 
-*Generated from `config/` on 2026-12-14. Last verified against Backpack v1.29.1.*
+*Generated from `config/` on 2026-12-15. Last verified against Backpack v1.30.0.*

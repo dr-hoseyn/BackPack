@@ -1,5 +1,10 @@
 # dr-hoseyn fork
 
+**v1.30.0** batches ready WSSMux v2 frames during bulk transfers and adds
+experimental [WSSMux over Linux MPTCP](tools/hybrid/README.md).
+Existing WSSMux connections continue to use TCP.
+[Release notes](CHANGELOG.md#v1300--2026-12-15).
+
 **v1.29.1** improves WSSMux recovery after simultaneous carrier loss and
 adjusts stream admission and Linux buffering when bandwidth drops.
 [Release notes](CHANGELOG.md#v1291--2026-12-13).

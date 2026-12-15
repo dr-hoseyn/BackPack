@@ -44,7 +44,9 @@ See [Short HTTPS](short-https.md) for paired setup and limits.
 
 [Managed adaptive paths](managed-paths.md) select verified carriers for new
 connections while retaining active forwards. [MPTCP](mptcp.md) is an opt-in
-Linux facility for native TCP/stealth/tcpmux. The experimental `mptcpmux`
+Linux facility for native TCP/stealth/tcpmux. For direct WSSMux over MPTCP,
+select [`wssmux-mptcp`](../tools/hybrid/README.md) on both Linux hosts.
+Ordinary `wssmux` continues to use TCP. The experimental `mptcpmux`
 transport requires MPTCP, verified TLS 1.3 and smux v2 on both peers. Direct L3 also offers explicit
 [MASQUE HTTP/2 Capsule fallback](masque.md) when UDP cannot get through.
 
@@ -602,4 +604,4 @@ UDP را می‌بندد ولی ICMP را نه) و *IP Spoofing* که مبدأ �
 
 ---
 
-*Last verified against Backpack v1.29.1 (2026-12-13)*
+*Last verified against Backpack v1.30.0 (2026-12-15)*

@@ -11,6 +11,11 @@ The pooled writer fits a maximum smux payload plus its eight-byte header, so
 maximum-size payloads do not create a second tiny WebSocket fragment.
 Direct WS/WSS peers use the same negotiated framing.
 
+The WSSMux v2 sender can drain up to 16 already queued frames in one burst.
+It does not wait to fill the batch. Short data can move ahead of bulk data
+from other streams while preserving byte order within each stream.
+See [WSSMux resources](wssmux-resources.md) for TLS write buffering.
+
 An older peer that does not acknowledge `binary` retains its raw wire format.
 This preserves rolling upgrades; it does **not** make a legacy raw connection
 compatible with a proxy that parses WebSocket messages. Upgrade both peers
@@ -393,7 +398,7 @@ counts, p50/p95/p99 for fresh echoes, and one-direction application echo
 goodput. The live fixture uses dedicated ports and does not reconfigure the
 network or the running service.
 
-Last verified against Backpack v1.29.1 (2026-12-13)
+Last verified against Backpack v1.30.0 (2026-12-15)
 
 <div dir="rtl">
 
