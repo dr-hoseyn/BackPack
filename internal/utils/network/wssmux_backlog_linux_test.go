@@ -418,3 +418,43 @@ func TestWSMuxBacklogSlowLink(t *testing.T) {
 	info.Snd_wnd = 0
 	check(info, original)
 }
+
+func TestWSMuxBacklogDoesNotEnterSlowLinkDuringRecovery(t *testing.T) {
+	const original = 512 << 10
+	for _, tc := range []struct {
+		name string
+		mark func(*unix.TCPInfo)
+	}{
+		{"lost", func(i *unix.TCPInfo) { i.Lost = 10 }},
+		{"retransmitted", func(i *unix.TCPInfo) { i.Retrans = 1 }},
+		{"timeout", func(i *unix.TCPInfo) { i.Retransmits = 1; i.Unacked = 1; i.Delivery_rate = 100 << 20 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tuner wssMuxBacklogTuner
+			now := time.Now()
+			// Replay the window and queue seen during a bulk stall. Use
+			// a low rate so the queue alone would trigger the small limit.
+			info := unix.TCPInfo{Snd_wnd: 262016, Notsent_bytes: 2075170, Delivery_rate: 1 << 20}
+			recovering := info
+			tc.mark(&recovering)
+			if got := tuner.threshold(&recovering, now, original, original); got != original {
+				t.Fatalf("tightened on loss: got %d, want %d", got, original)
+			}
+			// Cumulative retransmissions from the past must not disable tuning.
+			info.Total_retrans = 57
+			now = now.Add(wssMuxBacklogSampleInterval)
+			if got := tuner.threshold(&info, now, original, original); got != wssMuxSlowLinkLimit {
+				t.Fatalf("clean slow sample: got %d, want %d", got, wssMuxSlowLinkLimit)
+			}
+			now = now.Add(wssMuxBacklogSampleInterval)
+			if got := tuner.threshold(&recovering, now, original, wssMuxSlowLinkLimit); got != wssMuxSlowLinkLimit {
+				t.Fatalf("established limit: got %d, want %d", got, wssMuxSlowLinkLimit)
+			}
+			info.Notsent_bytes = 0
+			now = now.Add(wssMuxBacklogSampleInterval)
+			if got := tuner.threshold(&info, now, original, wssMuxSlowLinkLimit); got != original {
+				t.Fatalf("drained queue: got %d, want %d", got, original)
+			}
+		})
+	}
+}
