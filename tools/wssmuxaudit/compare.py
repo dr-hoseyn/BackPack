@@ -65,12 +65,23 @@ if __name__ == "__main__":
                         help="run only short and sustained mixed workloads, candidate first on odd pairs")
     parser.add_argument("--lan-pairs", type=int, default=0,
                         help="compare ordinary and fast LAN modes, pass the same updated binary twice")
+    parser.add_argument("--revision-pairs", type=int, default=0,
+                        help="compare two fast LAN revisions using the same audit harness")
     args = parser.parse_args()
-    if min(args.mixed_pairs, args.lan_pairs) < 0 or (args.mixed_pairs and args.lan_pairs):
+    counts = (args.mixed_pairs, args.lan_pairs, args.revision_pairs)
+    if min(counts) < 0 or sum(n > 0 for n in counts) > 1:
         parser.error("choose a single nonnegative pair count")
     if args.lan_pairs and args.baseline.resolve() != args.candidate.resolve():
         parser.error("--lan-pairs needs the same binary for both modes")
     args.output.mkdir()
+    if args.revision_pairs:
+        for i in range(1, args.revision_pairs + 1):
+            for key in ("bc" if i % 2 else "cb"):
+                binary = args.baseline if key == "b" else args.candidate
+                run(binary, args.output / f"{key}{i}.log", "lan",
+                    "^TestWSSMuxAudit/(duplex-64-4|duplex-262144-[148]|mixed|sustained|churn)$")
+        collect(args.output)
+        raise SystemExit
     if args.lan_pairs:
         for i in range(1, args.lan_pairs + 1):
             for mode in (("std", "lan") if i % 2 else ("lan", "std")):

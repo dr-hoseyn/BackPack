@@ -41,12 +41,12 @@ func TestWSSMuxLANSelection(t *testing.T) {
 			cfg.BatchWrites = tc.batch
 			ws := &webSocketStream{}
 			start := func(_ io.ReadWriteCloser, c *smux.Config) (*smux.Session, error) {
-				if c.MaxStreamBuffer != tc.want || (ws.lanWriter != nil) != tc.enabled || c.BatchWrites != tc.batch {
+				if c.MaxStreamBuffer != tc.want || (ws.lanWriter != nil) != tc.enabled || c.BatchWrites != tc.batch || c.GrowReceiveWindow != tc.enabled {
 					t.Fatalf("limit=%d writer=%t batch=%t", c.MaxStreamBuffer, ws.lanWriter != nil, c.BatchWrites)
 				}
 				return nil, io.EOF
 			}
-			if _, err := NewWatchedWSMuxSession(ws, tc.carrier, cfg, start, nil); err != io.EOF || cfg.MaxStreamBuffer != tc.limit {
+			if _, err := NewWatchedWSMuxSession(ws, tc.carrier, cfg, start, nil); err != io.EOF || cfg.MaxStreamBuffer != tc.limit || cfg.GrowReceiveWindow {
 				t.Fatal(err, cfg.MaxStreamBuffer)
 			}
 		})

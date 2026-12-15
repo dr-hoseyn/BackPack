@@ -49,13 +49,23 @@ func (s *stream) receiveCredit() uint32 {
 	return uint32(s.sess.config.MaxStreamBuffer)
 }
 
-// Only the receiver that drains its credit quickly can expand beyond
-// the v2 initial window. Never revoke advertised bytes. Keep independent
-// histories per direction and leave the session token budget in force.
+// Batched sessions grow on fast drains. Non-batched LAN sessions grow
+// when a single stream remains. Keep the session token budget in force
+// and never revoke advertised bytes.
 func (s *stream) advanceCredit() {
 	drained := s.incr
 	s.incr = 0
-	if w := s.receiveLimit.Load(); w != 0 && w < uint32(s.sess.config.MaxStreamBuffer) {
+	w := s.receiveLimit.Load()
+	if w != 0 && s.sess.payloadSlots == nil {
+		// LAN streams share a carrier. Expand only when this is the
+		// sole registered stream. Once expanded, never revoke credit.
+		if s.sess.fanout.Load() == 1 {
+			s.receiveLimit.Store(0)
+		}
+		s.windowUpdateThreshold = s.receiveCredit() / 2
+		return
+	}
+	if w != 0 && w < uint32(s.sess.config.MaxStreamBuffer) {
 		// A large first read identifies a bulk transfer before a long RTT
 		// can stall the next half-window. Small reads retain the v2 start.
 		if s.creditAt.IsZero() && drained >= batchBytes && atomic.LoadInt32(&s.sess.bucket) >= int32(s.sess.config.MaxReceiveBuffer/2) {

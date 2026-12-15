@@ -48,6 +48,7 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 				// Preserve smaller limits and the shared peer config.
 				local := *cfg
 				local.MaxStreamBuffer = min(local.MaxStreamBuffer, 512<<10)
+				local.GrowReceiveWindow = true
 				cfg = &local
 				ws.lanWriter = layer
 			}
