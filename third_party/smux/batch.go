@@ -22,23 +22,53 @@ func (r *writeRequest) wireSize() int {
 // Take the round-robin sequence after any bounded short-write promotion.
 // Never wait for more data or skip a frame just to fill the batch.
 func (q *shaperQueue) takeBatch(dst []writeRequest) (int, bool) {
+	return q.takeFrames(dst, batchBytes, false)
+}
+
+// When extending an individual write, stop before a SYN. Reverse openers
+// may withhold it until its target arrives. Only a standalone first frame
+// can exceed the remaining byte budget.
+func (q *shaperQueue) takeFrames(dst []writeRequest, space int, following bool) (int, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	full := q.count.Load() >= maxShaperSize
 	if q.preferShort && q.beforeNext != nil && len(dst) > 0 {
 		q.promoteShort()
 	}
-	n, space := 0, batchBytes
+	n := 0
 	for n < len(dst) && q.beforeNext != nil {
-		size := q.beforeNext.next.requests[0].wireSize()
-		if n > 0 && size > space {
+		next := &q.beforeNext.next.requests[0]
+		size := next.wireSize()
+		if (following && next.frame.cmd == cmdSYN) || ((following || n > 0) && size > space) {
 			break
 		}
 		dst[n], _, _ = q.popLocked()
 		n++
 		space -= size
 	}
-	return n, full
+	return n, full && n != 0
+}
+
+type queuedFrameWriter interface {
+	frameBatchWriter
+	QueuedFrameLimit() int
+}
+
+type queuedFrames struct {
+	vectors  frameVectors
+	requests [maxBatchFrames]writeRequest
+}
+
+// Keep the regular sender's payload accounting and round-robin order.
+// If the next frame cannot join, writeVectors sends just the first frame.
+func (s *Session) writeQueued(w queuedFrameWriter, batch *queuedFrames, first writeRequest, space int) error {
+	batch.requests[0] = first
+	extra, full := s.sq.takeFrames(batch.requests[1:], space, true)
+	// The shaper may have filled again after the first pop.
+	if full {
+		s.notifyShaperConsumed()
+	}
+	return s.writeVectors(w, &batch.vectors, batch.requests[:1+extra])
 }
 
 // The sender owns the scratch space and all dequeued payloads until Write

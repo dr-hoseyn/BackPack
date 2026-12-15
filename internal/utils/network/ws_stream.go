@@ -99,7 +99,8 @@ type webSocketStream struct {
 	smallMessage [wsMuxSmallMessageSize]byte
 	announceOpen bool
 	pairTarget   bool
-	lanWriter    *hybridRecordConn
+	queueFrames  bool
+	recordWriter *hybridRecordConn
 	openPending  bool
 	openFrame    [smuxHeaderSize]byte
 	readBulk     wsMuxBulkSample // owned by readMu
@@ -280,7 +281,7 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	}
 	// Gather encrypted records of this one message only. Always drain the
 	// last record before reporting completion, including after a short write.
-	burst := c.lanWriter
+	burst := c.recordWriter
 	if burst != nil && size > tlsRecordPlaintextSize {
 		burst.startMessage(size)
 	} else {
@@ -378,8 +379,8 @@ func (c *webSocketStream) writeOwned(header, storage []byte) (int, error) {
 	}
 	var burst *hybridRecordConn
 	if n > tlsRecordPlaintextSize {
-		burst = recordLayer(c.conn.NetConn())
-		if burst != nil {
+		if layer := recordLayer(c.conn.NetConn()); layer != nil && !layer.ordinary {
+			burst = layer
 			burst.startMessage(n)
 		}
 	}

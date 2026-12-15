@@ -45,7 +45,14 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 		// its target or cancellation. Batch vectors may mix streams.
 		ws.pairTarget = ws.announceOpen && !cfg.BatchWrites
 		if cfg.Version == 2 && !cfg.BatchWrites {
-			if layer := recordLayer(carrier); layer != nil && layer.lan {
+			// A default 32752-byte PSH spans two TLS records. Send the
+			// ciphertext together without changing credit or scheduling.
+			ws.queueFrames = true
+			layer := recordLayer(carrier)
+			if layer != nil && (layer.lan || layer.ordinary) {
+				ws.recordWriter = layer
+			}
+			if layer != nil && layer.lan {
 				// Preserve smaller limits and the shared peer config.
 				local := *cfg
 				local.MaxStreamBuffer = min(local.MaxStreamBuffer, 512<<10)
@@ -58,7 +65,7 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 					}
 				}
 				cfg = &local
-				ws.lanWriter = layer
+				ws.queueFrames = false
 			}
 		}
 	}
@@ -202,6 +209,22 @@ func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
 	want := muxVectorBytes(p)
 	n, err := c.writer.WriteBuffers(p)
 	return c.writeResult(n, want, err, p[0])
+}
+
+// QueuedFrameLimit is called by the sole smux sender between writes.
+// A withheld SYN must still see its target or cancellation individually.
+// Keep the LAN sender's dedicated two-frame turns unchanged.
+func (c *muxVectorSocket) QueuedFrameLimit() int {
+	ws, ok := c.writer.(*webSocketStream)
+	if !ok || !ws.queueFrames {
+		return 0
+	}
+	ws.writeMu.Lock()
+	defer ws.writeMu.Unlock()
+	if ws.openPending {
+		return 0
+	}
+	return WebSocketTLSReadSize(tlsRecordPlaintextSize)
 }
 
 // WriteFrameBatch receives complete header/body pairs from the sole smux

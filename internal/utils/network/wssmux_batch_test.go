@@ -79,3 +79,36 @@ func TestWSMuxBatchNegotiation(t *testing.T) {
 		}
 	}
 }
+
+func TestWSSMuxQueuedFramesRespectPendingOpen(t *testing.T) {
+	t.Setenv("BP_WSSMUX_BATCH", "")
+	server, _, _ := announcementPair(t, true, true)
+	ws := WSMuxAnnouncementStream(server)
+	cfg := WSMuxSessionConfig(2, MuxSettings{}, true)
+	start := func(w io.ReadWriteCloser, _ *smux.Config) (*smux.Session, error) {
+		wire := w.(*muxVectorSocket)
+		limit := wire.QueuedFrameLimit()
+		if limit != tlsRecordPlaintextSize-8 {
+			t.Fatalf("unexpected frame budget %d", limit)
+		}
+		send := func(cmd byte, id uint32, body string) {
+			t.Helper()
+			if _, err := wire.WriteBuffers([][]byte{announcementHeader(2, cmd, len(body), id), []byte(body)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(smuxSYN, 3, "")
+		send(2, 5, "sibling")
+		if wire.QueuedFrameLimit() != 0 {
+			t.Fatal("sibling traffic released a pending open")
+		}
+		send(smuxFIN, 3, "")
+		if wire.QueuedFrameLimit() != limit {
+			t.Fatal("cancellation did not restore batching")
+		}
+		return nil, io.EOF
+	}
+	if _, err := NewWatchedWSMuxSession(ws, server.NetConn(), cfg, start, nil); err != io.EOF {
+		t.Fatal(err)
+	}
+}
