@@ -1,6 +1,7 @@
 package network
 
 import (
+	"encoding/binary"
 	"io"
 	"net"
 	"sync"
@@ -42,8 +43,9 @@ func WSMuxStream(conn *websocket.Conn) net.Conn {
 
 // WSMuxAnnouncementStream is only for the reverse server, which always follows
 // OpenStream with the target address before relaying application data. Retain
-// one copied SYN until that next write, so the two small frames share a single
-// WebSocket message and TLS write. No timer or application data is buffered.
+// one copied SYN so it can share a WebSocket message with the target.
+// Watched single-frame senders let unrelated streams pass during pairing.
+// No timer or application data is buffered.
 // Generic mux users must keep WSMuxStream: they may wait for AcceptStream before
 // writing. Legacy raw peers retain their original immediate-write behavior.
 func WSMuxAnnouncementStream(conn *websocket.Conn) net.Conn {
@@ -96,6 +98,8 @@ type webSocketStream struct {
 	// stage announcements and interactive frames without copying bulk data.
 	smallMessage [wsMuxSmallMessageSize]byte
 	announceOpen bool
+	pairTarget   bool
+	lanWriter    *hybridRecordConn
 	openPending  bool
 	openFrame    [smuxHeaderSize]byte
 	readBulk     wsMuxBulkSample // owned by readMu
@@ -215,11 +219,29 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	}
 	var prefix []byte
 	if c.openPending {
-		prefix = c.openFrame[:]
-		c.openPending = false
+		// A reverse open can lose its local connection to another
+		// carrier while SYN waits in smux. Keep the copied SYN private
+		// across unrelated traffic until its target or FIN arrives.
+		flush := true
+		if c.pairTarget && len(v) == 2 && len(v[0]) == smuxHeaderSize {
+			h := v[0]
+			if h[0] == c.openFrame[0] && h[1] != smuxSYN {
+				flush = binary.LittleEndian.Uint32(h[4:]) == binary.LittleEndian.Uint32(c.openFrame[4:])
+				if flush && h[1] == smuxFIN && h[2] == 0 && h[3] == 0 && len(v[1]) == 0 {
+					// Matching FIN before announcement. Neither frame
+					// has reached the peer, so retire both locally.
+					c.openPending = false
+					return size, nil
+				}
+			}
+		}
+		if flush {
+			prefix = c.openFrame[:]
+			c.openPending = false
+		}
 	} else if c.announceOpen && len(v) == 2 && len(v[0]) == smuxHeaderSize && len(v[1]) == 0 {
 		header := v[0]
-		if (header[0] == 1 || header[0] == 2) && header[1] == 0 && header[2] == 0 && header[3] == 0 {
+		if (header[0] == 1 || header[0] == 2) && header[1] == smuxSYN && header[2] == 0 && header[3] == 0 {
 			// smux reuses its header as soon as this method returns. Never
 			// retain the caller's slice, including on cancellation/failure.
 			copy(c.openFrame[:], header)
@@ -256,7 +278,20 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 			return c.writeSmallMessage(message, n)
 		}
 	}
+	// Gather encrypted records of this one message only. Always drain the
+	// last record before reporting completion, including after a short write.
+	burst := c.lanWriter
+	if burst != nil && size > tlsRecordPlaintextSize {
+		burst.startMessage(size)
+	} else {
+		burst = nil
+	}
 	n, err := c.conn.WriteUncompressedBinaryBuffers(prefix, v)
+	if burst != nil {
+		if flushErr := burst.endBurst(); err == nil && flushErr != nil {
+			return c.failWrite(0, flushErr)
+		}
+	}
 	if err != nil {
 		// A broken frame cannot resume. Close the socket to wake an
 		// otherwise idle reader and let the mux session retire.
@@ -330,7 +365,10 @@ func (c *webSocketStream) writeOwned(header, storage []byte) (int, error) {
 	start := smux.FrameHeadroom - len(header)
 	copy(storage[start:], header)
 	n := len(storage) - start
-	if c.openPending {
+	// A paired LAN write can belong to a sibling of a pending open.
+	// Both PSH frames in this private buffer have the same stream ID.
+	if c.openPending && (!c.pairTarget ||
+		binary.LittleEndian.Uint32(header[4:]) == binary.LittleEndian.Uint32(c.openFrame[4:])) {
 		start -= len(c.openFrame)
 		copy(storage[start:], c.openFrame[:])
 		c.openPending = false

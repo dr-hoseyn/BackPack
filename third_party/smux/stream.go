@@ -250,7 +250,9 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s := new(stream)
 	s.id = id
 	s.chReaderWakeup = make(chan struct{}, 1)
-	if sess.payloadSlots == nil || sess.config.Version != 2 {
+	// WSSMux v2 can use the same lazy waiter as the batched sender.
+	// Only writeV2 waits for credit, and it rechecks after publication.
+	if sess.config.Version != 2 || (sess.payloadSlots == nil && !sess.config.PackSmallReceiveFrames) {
 		s.chWriterWakeup = make(chan struct{}, 1)
 		s.writerReady.Store(true)
 	}
@@ -265,6 +267,12 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	if sess.config.GrowReceiveWindow && sess.payloadSlots != nil && sess.config.Version == 2 && sess.config.MaxStreamBuffer > initialPeerWindow {
 		s.receiveLimit.Store(initialPeerWindow)
 		s.windowUpdateThreshold = initialPeerWindow / 2
+	} else if c := sess.config; c.GrowReceiveWindow && c.Version == 2 && !c.BatchWrites &&
+		c.PackSmallReceiveFrames && c.AsyncWindowUpdates && c.MaxStreamBuffer >= initialPeerWindow {
+		// The LAN peer already has initialPeerWindow bytes of credit.
+		// Let a short exchange finish without advertising it again.
+		s.receiveLimit.Store(initialPeerWindow)
+		s.windowUpdateThreshold = smallFrameLimit + 1
 	}
 	s.readDeadline = deadline.New()
 	s.writeDeadline = deadline.New()
@@ -392,21 +400,7 @@ func (s *stream) tryReadV2(b []byte, coalesce bool) (n int, err error) {
 	}
 	s.wakeupReaderIfBuffered()
 
-	// Track consumed bytes and send periodic window updates. Updating after
-	// roughly half the window is consumed helps prevent a continuous reader
-	// from stalling while waiting for acknowledgements.
-	//
-	// s.numRead == n identifies the first read from this stream.
-	s.numRead += uint32(n)
-	s.incr += uint32(n)
-
-	// Send an update once the threshold is reached, and always on the first read.
-	consumed := s.numRead
-	// Zero is a valid acknowledgement when the wire counter wraps.
-	notify := n > 0 && (s.incr >= s.windowUpdateThreshold || consumed == uint32(n))
-	if notify {
-		s.advanceCredit()
-	}
+	consumed, notify := s.accountRead(uint32(n))
 	s.bufferLock.Unlock()
 
 	if first != nil {
@@ -525,15 +519,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 		if buf != nil {
 			bufLen = uint32(len(buf))
 		}
-		s.numRead += bufLen
-		s.incr += bufLen
-
-		// Send an update after the threshold is reached or on the first read.
-		consumed := s.numRead
-		notify := bufLen > 0 && (s.incr >= s.windowUpdateThreshold || consumed == bufLen)
-		if notify {
-			s.advanceCredit()
-		}
+		consumed, notify := s.accountRead(bufLen)
 		s.bufferLock.Unlock()
 
 		// Write the dequeued buffer to the destination.
@@ -584,6 +570,21 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 			return n, ew
 		}
 	}
+}
+
+// accountRead runs under bufferLock for both Read and WriteTo. Keep the
+// ordinary first-read advertisement except during non-batched LAN startup.
+// The separate boolean preserves a valid zero acknowledgement after wrap.
+func (s *stream) accountRead(n uint32) (uint32, bool) {
+	first := s.numRead == 0
+	s.numRead += n
+	s.incr += n
+	if n == 0 || (s.incr < s.windowUpdateThreshold &&
+		(!first || (s.sess.payloadSlots == nil && s.receiveLimit.Load() != 0))) {
+		return s.numRead, false
+	}
+	s.advanceCredit()
+	return s.numRead, true
 }
 
 func (s *stream) reportReadCredit(consumed uint32) error {
@@ -794,6 +795,8 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	turn := s.frameSize
 	if s.sess.payloadSlots != nil && turn >= batchBytes/2 {
 		turn = 64 << 10
+	} else if s.sess.pairWriter != nil {
+		turn *= 2
 	}
 
 	// Split the input into frames, respecting the peer's receive window.

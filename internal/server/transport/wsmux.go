@@ -686,6 +686,9 @@ func (s *WsMuxTransport) listenTunnel() (net.Listener, error) {
 	// Bind before serving so the WebSocket listener applies TCP options
 	// before Accept and accepted HTTP, TLS and upgrade sockets inherit them.
 	l, err := network.ListenWithBuffers("tcp", cfg.BindAddr, cfg.SO_RCVBUF, cfg.SO_SNDBUF, cfg.MSS, cfg.KeepAlive, !cfg.Nodelay, cfg.MPTCPRequired)
+	if err == nil && !cfg.MPTCPRequired && cfg.Mode == config.WSSMUX {
+		return network.WSSMuxLANListenerWithBuffer(l, cfg.SO_SNDBUF), nil
+	}
 	if err != nil || !cfg.MPTCPRequired {
 		return l, err
 	}

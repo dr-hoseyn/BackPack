@@ -108,15 +108,17 @@ func (t *wssMuxBacklogTuner) threshold(info *unix.TCPInfo, now time.Time, origin
 		}
 	} else if info.Notsent_bytes >= wssMuxSlowLinkLimit && !wssMuxRecovering(info) &&
 		tcpMuxQueueDelay(info) >= wssMuxBacklogSampleInterval {
-		// Loss recovery can inflate the delay estimate on a fast link.
-		// Wait for a clean sample before entering the small queue.
 		return wssMuxSlowLinkLimit
 	}
 	return original
 }
 
+// Recovery may outlast outstanding retransmissions. Do not treat its
+// inflated queue delay as a new link limit. Historical totals do not count.
 func wssMuxRecovering(info *unix.TCPInfo) bool {
-	return info.Lost != 0 || info.Retrans != 0 || info.Retransmits != 0
+	const tcpCALoss = 4 // TCP_CA_Loss in Linux uapi/linux/tcp.h
+	return info.Ca_state == tcpCARecovery || info.Ca_state == tcpCALoss ||
+		info.Lost != 0 || info.Retrans != 0 || info.Retransmits != 0
 }
 
 func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {

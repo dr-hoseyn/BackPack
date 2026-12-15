@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"os"
 	"sync"
 )
 
@@ -11,9 +12,11 @@ import (
 // authenticates every record. Never wait for more than the first byte.
 type hybridRecordConn struct {
 	net.Conn
-	readMu  sync.Mutex
-	records *bufio.Reader
-	scatter *hybridScatter
+	lan              bool // ordinary WSSMux, write gathering only
+	manualSendBuffer bool
+	readMu           sync.Mutex
+	records          *bufio.Reader
+	scatter          *hybridScatter
 
 	outputMu   sync.Mutex
 	bulkBBR    bool // one-shot client hint, protected by outputMu
@@ -26,6 +29,9 @@ type hybridRecordConn struct {
 
 func (c *hybridRecordConn) UnderlyingConn() net.Conn { return c.Conn }
 func (c *hybridRecordConn) Read(p []byte) (int, error) {
+	if c.lan {
+		return c.Conn.Read(p)
+	}
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if len(p) == 0 {
@@ -44,6 +50,44 @@ func (c *hybridRecordConn) Read(p []byte) (int, error) {
 		return c.scatter.Read(p)
 	}
 	return c.records.Read(p)
+}
+
+// WSSMuxLANListener installs the optional record writer below TLS. Until
+// the upgrade selects a framed v2 data session, writes pass straight through.
+func WSSMuxLANListener(l net.Listener) net.Listener {
+	return WSSMuxLANListenerWithBuffer(l, 0)
+}
+
+// WSSMuxLANListenerWithBuffer preserves an operator's explicit SO_SNDBUF.
+func WSSMuxLANListenerWithBuffer(l net.Listener, sendBuffer int) net.Listener {
+	if os.Getenv("BP_WSSMUX_FAST_LAN") == "1" {
+		return lanRecordListener{l, sendBuffer > 0}
+	}
+	return l
+}
+
+type lanRecordListener struct {
+	net.Listener
+	manualSendBuffer bool
+}
+
+func (l lanRecordListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &hybridRecordConn{Conn: c, lan: true, manualSendBuffer: l.manualSendBuffer}, nil
+}
+
+func lanRecordDial(c net.Conn) net.Conn {
+	return lanRecordDialWithBuffer(c, 0)
+}
+
+func lanRecordDialWithBuffer(c net.Conn, sendBuffer int) net.Conn {
+	if os.Getenv("BP_WSSMUX_FAST_LAN") == "1" {
+		return &hybridRecordConn{Conn: c, lan: true, manualSendBuffer: sendBuffer > 0}
+	}
+	return c
 }
 
 // HybridRecordListener buffers encrypted reads above strict MPTCP verification
@@ -129,7 +173,11 @@ func (c *hybridRecordConn) writeNow(p []byte) (int, error) {
 func (c *hybridRecordConn) startMessage(size int) {
 	c.outputMu.Lock()
 	c.stageLimit = tlsRecordPlaintextSize
-	if size > 4*tlsRecordPlaintextSize {
+	if c.lan && size > 2*tlsRecordPlaintextSize {
+		// Stage all but the final record of this single message.
+		// The larger aligned pair fits in four TLS records.
+		c.stageLimit = min(3, (size-1)/tlsRecordPlaintextSize) * tlsRecordPlaintextSize
+	} else if size > 4*tlsRecordPlaintextSize {
 		c.stageLimit = 4 * tlsRecordPlaintextSize
 	}
 	c.outputMu.Unlock()

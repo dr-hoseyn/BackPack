@@ -221,6 +221,7 @@ type Session struct {
 	writeReqLock      sync.RWMutex  // excludes admissions during queue growth and shutdown
 	stripes           []ioStripe
 	payloadSlots      chan struct{}     // bounded admission for vector batches
+	pairWriter        ownedPairWriter   // optional two-frame turn from one v2 Write
 	writePayloads     atomic.Int32      // owned data buffers, including writers awaiting admission
 	writePayloadReady chan struct{}     // signals that a full payload budget has room
 	shaper            chan writeRequest // a shaper for writing
@@ -256,6 +257,14 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 		}
 	} else {
 		s.writePayloadReady = make(chan struct{}, 1)
+		// Framed LAN v2 can send two consecutive pieces of one Write
+		// from a single private allocation. Keep each wire frame within
+		// MaxFrameSize and reserve space for both headers in bulkPool.
+		if !config.BatchWrites && config.Version == 2 && config.GrowReceiveWindow &&
+			config.PackSmallReceiveFrames && config.AsyncWindowUpdates &&
+			config.MaxFrameSize > batchBytes && config.MaxFrameSize <= (64<<10-FrameHeadroom)/2 {
+			s.pairWriter, _ = conn.(ownedPairWriter)
+		}
 	}
 	s.shaper = make(chan writeRequest, queueSize)
 	s.chSocketReadError = make(chan struct{})
@@ -903,6 +912,22 @@ func (s *Session) notifyShaperConsumed() {
 	}
 }
 
+// On Windows a busy WSSMux sender can keep running across many complete
+// writes while other streams wait to enqueue or resume. Give runnable
+// goroutines a turn after eight large frames. Count only successful bulk
+// writes on a shared v2 carrier. No queued frame changes position.
+func (s *Session) yieldAfterBulk(size int, bulk *int) bool {
+	if size <= batchBytes || !s.config.PackSmallReceiveFrames || s.config.Version != 2 || s.fanout.Load() < 2 {
+		return false
+	}
+	*bulk++
+	if *bulk < 8 {
+		return false
+	}
+	*bulk = 0
+	return true
+}
+
 // sendLoop serializes queued frames onto the underlying connection.
 func (s *Session) sendLoop() {
 	if s.config.BatchWrites {
@@ -913,6 +938,7 @@ func (s *Session) sendLoop() {
 	var n int
 	var err error
 	var vec [][]byte // vector for writeBuffers
+	var bulk int
 
 	bw, ok := s.conn.(interface {
 		WriteBuffers(v [][]byte) (n int, err error)
@@ -955,6 +981,19 @@ EVENT_LOOP:
 				binary.LittleEndian.PutUint16(buf[2:], uint16(len(data)))
 				binary.LittleEndian.PutUint32(buf[4:], request.frame.sid)
 
+				if s.pairWriter != nil && request.owned() {
+					// writePair owns completion and release, including short writes.
+					err = s.writePair(s.pairWriter, &request, buf[:headerSize:headerSize], buf[headerSize:2*headerSize:2*headerSize])
+					if err != nil {
+						s.notifyWriteError(err)
+						return
+					}
+					if runtime.GOOS == "windows" && s.yieldAfterBulk(len(data), &bulk) {
+						runtime.Gosched()
+					}
+					continue
+				}
+
 				// Write the header and payload separately when supported.
 				if len(vec) > 0 {
 					vec[0] = buf[:headerSize]
@@ -988,6 +1027,9 @@ EVENT_LOOP:
 				if err != nil {
 					s.notifyWriteError(err)
 					return
+				}
+				if runtime.GOOS == "windows" && s.yieldAfterBulk(len(data), &bulk) {
+					runtime.Gosched()
 				}
 			}
 		}
@@ -1202,8 +1244,12 @@ func queueWriteFrame[T any](s *Session, f Frame, deadline <-chan T, class CLASSI
 				space = FrameHeadroom
 			}
 		}
+		pair := s.pairWriter != nil && len(f.data) > s.config.MaxFrameSize
+		if pair {
+			space = FrameHeadroom
+		}
 		total := len(f.data) + space
-		if total > 65536 {
+		if pair || total > 65536 {
 			request.payload = bulkPool.Get().(*[]byte)
 			*request.payload = (*request.payload)[:total]
 		} else {
