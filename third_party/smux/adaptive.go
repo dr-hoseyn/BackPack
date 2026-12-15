@@ -8,7 +8,7 @@ import (
 // Promote at most one small stream head ahead of a bulk turn. Splice
 // the whole stream so FIN, data and control ordering stay with its heap.
 // The displaced head goes next even under continuous small admissions.
-func (q *shaperQueue) promoteShort() {
+func (q *shaperQueue) promoteShort(dataOnly bool) {
 	if q.servedShort {
 		q.servedShort = false
 		return
@@ -24,7 +24,11 @@ func (q *shaperQueue) promoteShort() {
 		if item == first {
 			return
 		}
-		if item.requests[0].wireSize() <= headerSize+4096 {
+		// The regular WSSMux sender leaves opens and window updates
+		// in round-robin order, including on all-bulk transfers.
+		head := &item.requests[0]
+		if head.wireSize() <= headerSize+4096 && (!dataOnly ||
+			(head.frame.cmd == cmdPSH && q.recentBulk&streamBit(head.frame.sid) == 0)) {
 			p.next = item.next
 			if q.tail == item {
 				q.tail = p

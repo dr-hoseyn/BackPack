@@ -51,6 +51,13 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 			layer := recordLayer(carrier)
 			if layer != nil && (layer.lan || layer.ordinary) {
 				ws.recordWriter = layer
+				if layer.ordinary {
+					// Allow one small data frame ahead of a bulk turn.
+					// Keep the shared session config unchanged.
+					local := *cfg
+					local.PreferShortWrites = true
+					cfg = &local
+				}
 			}
 			if layer != nil && layer.lan {
 				// Preserve smaller limits and the shared peer config.

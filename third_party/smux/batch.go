@@ -33,7 +33,7 @@ func (q *shaperQueue) takeFrames(dst []writeRequest, space int, following bool) 
 	defer q.mu.Unlock()
 	full := q.count.Load() >= maxShaperSize
 	if q.preferShort && q.beforeNext != nil && len(dst) > 0 {
-		q.promoteShort()
+		q.promoteShort(false)
 	}
 	n := 0
 	for n < len(dst) && q.beforeNext != nil {

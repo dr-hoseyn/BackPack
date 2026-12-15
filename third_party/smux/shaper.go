@@ -83,7 +83,8 @@ type shaperStream struct {
 
 // shaperQueue schedules writeRequests from multiple streams in round-robin order.
 type shaperQueue struct {
-	preferShort, servedShort bool         // owned by the framed sender
+	preferShort, servedShort bool         // owned by the sender
+	recentBulk               uint64       // regular sender only, protected by mu
 	count                    atomic.Int64 // atomic counter for fast Len() and IsEmpty()
 	streams                  map[uint32]*shaperStream
 	tail                     *shaperStream // newly active streams are inserted after tail
@@ -144,10 +145,31 @@ func (sq *shaperQueue) Pop() (writeRequest, bool) {
 
 // pop also reports when the dequeue makes room in a previously full shaper.
 func (sq *shaperQueue) pop() (req writeRequest, ok, wasFull bool) {
+	return sq.popForSend(false)
+}
+
+// Only the first dequeue of a regular send may promote a short data
+// frame. Following frames still have to fit in front of the bulk head.
+func (sq *shaperQueue) popForSend(preferShort bool) (writeRequest, bool, bool) {
 	sq.mu.Lock()
 	defer sq.mu.Unlock()
-
-	return sq.popLocked()
+	if !preferShort || sq.beforeNext == nil {
+		return sq.popLocked()
+	}
+	sq.promoteShort(true)
+	r, ok, full := sq.popLocked()
+	// A small PSH after a bulk frame is often the tail of the same
+	// write. A shared bit can affect eligibility for promotion but
+	// never drops a request or changes the order within a stream.
+	if r.frame.cmd == cmdPSH {
+		bit := streamBit(r.frame.sid)
+		if r.wireSize() > batchBytes {
+			sq.recentBulk |= bit
+		} else {
+			sq.recentBulk &^= bit
+		}
+	}
+	return r, ok, full
 }
 
 func (sq *shaperQueue) popLocked() (req writeRequest, ok, wasFull bool) {
@@ -176,6 +198,8 @@ func (sq *shaperQueue) popLocked() (req writeRequest, ok, wasFull bool) {
 	}
 	return req, true, wasFull
 }
+
+func streamBit(id uint32) uint64 { return uint64(1) << ((id >> 1) & 63) }
 
 // IsEmpty reports whether the queue contains any write requests.
 func (sq *shaperQueue) IsEmpty() bool {

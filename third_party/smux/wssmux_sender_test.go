@@ -141,3 +141,71 @@ func TestWSSMuxFullQueuedBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestWSSMuxShortTurnCannotStarveBulk(t *testing.T) {
+	for _, prefer := range []bool{false, true} {
+		q := NewShaperQueue()
+		push := func(sid uint32, size int) {
+			q.Push(writeRequest{frame: Frame{2, cmdPSH, sid, make([]byte, size)}})
+		}
+		take := func(want uint32) {
+			t.Helper()
+			got, ok, _ := q.popForSend(prefer)
+			if !ok || got.frame.sid != want {
+				t.Fatalf("prefer=%v: got stream %d, want %d", prefer, got.frame.sid, want)
+			}
+		}
+		push(1, 32752)
+		push(3, 64)
+		if !prefer {
+			take(1)
+			take(3)
+			continue
+		}
+		take(3)
+		push(5, 64)
+		// The opportunistic batch must not bypass the displaced bulk head.
+		var dst [maxBatchFrames]writeRequest
+		if n, _ := q.takeFrames(dst[:], batchBytes-64-headerSize, true); n != 0 {
+			t.Fatal("second short stream bypassed bulk")
+		}
+		take(1)
+		take(5)
+	}
+}
+
+func TestWSSMuxKeepsControlTurns(t *testing.T) {
+	q := NewShaperQueue()
+	q.Push(writeRequest{frame: Frame{2, cmdPSH, 1, make([]byte, 32752)}})
+	q.Push(writeRequest{frame: newFrame(2, cmdUPD, 3)})
+	q.Push(writeRequest{frame: newFrame(2, cmdSYN, 5)})
+	for _, want := range []uint32{1, 3, 5} {
+		if got, ok, _ := q.popForSend(true); !ok || got.frame.sid != want {
+			t.Fatalf("got stream %d, want %d", got.frame.sid, want)
+		}
+	}
+}
+
+func TestWSSMuxBulkTailKeepsItsTurn(t *testing.T) {
+	for _, id := range []uint32{3, 3 + 128} { // same stream or a colliding slot
+		q := NewShaperQueue()
+		push := func(sid uint32, n int) { q.Push(writeRequest{frame: Frame{2, cmdPSH, sid, make([]byte, n)}}) }
+		take := func(want uint32) {
+			t.Helper()
+			if r, ok, _ := q.popForSend(true); !ok || r.frame.sid != want {
+				t.Fatalf("got stream %d, want %d", r.frame.sid, want)
+			}
+		}
+		push(3, 32752)
+		take(3)
+		push(1, 32752)
+		push(id, 128)
+		take(1)
+		take(id)
+		// The next short write is eligible again.
+		push(1, 32752)
+		push(id, 128)
+		take(id)
+		take(1)
+	}
+}

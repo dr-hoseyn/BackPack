@@ -189,6 +189,7 @@ func TestWSSMuxBulkRecordLifetime(t *testing.T) {
 		ws := &webSocketStream{}
 		start := func(_ io.ReadWriteCloser, c *smux.Config) (*smux.Session, error) {
 			if (ws.recordWriter == layer) != tc.enabled || ws.queueFrames != tc.enabled ||
+				c.PreferShortWrites != tc.enabled || cfg.PreferShortWrites ||
 				c.MaxStreamBuffer != DefaultMuxStreamBuffer || c.GrowReceiveWindow {
 				t.Fatal("unexpected WSSMux profile", tc)
 			}

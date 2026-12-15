@@ -963,7 +963,7 @@ EVENT_LOOP:
 			return
 		case <-s.chShaperPending:
 			for {
-				request, ok, wasFull := s.sq.pop()
+				request, ok, wasFull := s.sq.popForSend(queued != nil && s.config.PreferShortWrites)
 				if !ok {
 					goto EVENT_LOOP
 				}
