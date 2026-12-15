@@ -404,13 +404,14 @@ func BenchmarkShaperQueue(b *testing.B) {
 	}{
 		{name: "SingleFrame", streams: 1, requestsPerStream: 1},
 		{name: "Backlogged", streams: 8, requestsPerStream: 8},
+		{name: "Wide", streams: maxShaperSize, requestsPerStream: 1},
+		{name: "Deep", streams: 1, requestsPerStream: maxShaperSize},
 	} {
 		b.Run(workload.name, func(b *testing.B) {
 			sq := NewShaperQueue()
 			payload := make([]byte, DefaultConfig().MaxFrameSize)
 			frames := workload.streams * workload.requestsPerStream
-			b.ReportAllocs()
-			for b.Loop() {
+			fill := func() {
 				for stream := range workload.streams {
 					for seq := range workload.requestsPerStream {
 						sq.Push(writeRequest{
@@ -420,11 +421,26 @@ func BenchmarkShaperQueue(b *testing.B) {
 						})
 					}
 				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				fill()
 				for range frames {
 					if _, ok := sq.Pop(); !ok {
 						b.Fatal("queue drained early")
 					}
 				}
+			}
+			// Sample outside the timing loop. A warm pool can hide the
+			// capacity kept by a full queue from the B/op allocation count.
+			fill()
+			slots := 0
+			for _, stream := range sq.streams {
+				slots += cap(stream.requests)
+			}
+			b.ReportMetric(float64(slots)/float64(frames), "slots/frame")
+			for range frames {
+				sq.Pop()
 			}
 		})
 	}

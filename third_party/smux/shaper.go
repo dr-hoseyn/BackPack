@@ -94,7 +94,9 @@ type shaperQueue struct {
 
 var shaperStreamPool = sync.Pool{
 	New: func() any {
-		return &shaperStream{requests: make(shaperHeap, 0, 16)}
+		// Most streams wait on a single write. Reserve a small burst per
+		// active stream and grow on demand without changing admission.
+		return &shaperStream{requests: make(shaperHeap, 0, 8)}
 	},
 }
 
