@@ -29,35 +29,20 @@ func TestWSSMuxAcceptedTunnelConnectionsInheritOptInTCPBuffers(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ln.Close()
-		listener := ln.(*net.TCPListener)
-		deadline, _ := ctx.Deadline()
-		if err := listener.SetDeadline(deadline); err != nil {
-			t.Fatal(err)
-		}
+		stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+		defer stop()
 		client, err := (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer client.Close()
-		accepted, err := listener.AcceptTCP()
+		accepted, err := ln.Accept()
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer accepted.Close()
-		raw, err := accepted.SyscallConn()
+		buffers, err := network.MuxTCPBufferSizes(accepted)
 		if err != nil {
-			t.Fatal(err)
-		}
-		var buffers [2]int
-		if err := raw.Control(func(fd uintptr) {
-			for i, option := range []int{unix.SO_RCVBUF, unix.SO_SNDBUF} {
-				size, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, option)
-				if err != nil {
-					t.Errorf("read TCP socket option %d: %v", option, err)
-				}
-				buffers[i] = size
-			}
-		}); err != nil {
 			t.Fatal(err)
 		}
 		return buffers

@@ -3,6 +3,7 @@
 package network
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"syscall"
@@ -11,6 +12,33 @@ import (
 )
 
 const wssMuxLoopbackWindow = 16 << 10
+
+// MuxTCPBufferSizes reads SO_RCVBUF and SO_SNDBUF, in that order, from
+// the socket underneath the WebSocket, TLS and record wrappers.
+func MuxTCPBufferSizes(conn net.Conn) ([2]int, error) {
+	var sizes [2]int
+	socket := tcpMuxPressureConn(conn)
+	tcp, ok := socket.(*net.TCPConn)
+	if !ok {
+		return sizes, fmt.Errorf("expected TCP socket under %T, got %T", conn, socket)
+	}
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return sizes, err
+	}
+	var optionErr error
+	if err := raw.Control(func(fd uintptr) {
+		for i, opt := range [...]int{unix.SO_RCVBUF, unix.SO_SNDBUF} {
+			sizes[i], optionErr = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, opt)
+			if optionErr != nil {
+				return
+			}
+		}
+	}); err != nil {
+		return sizes, err
+	}
+	return sizes, optionErr
+}
 
 // WSMuxLoopbackReceiver returns a handle for restoring the dial-time
 // receive window without pinning socket buffers. RawConn.Control acquires

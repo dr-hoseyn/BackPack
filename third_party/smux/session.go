@@ -939,6 +939,11 @@ func (s *Session) sendLoop() {
 	var err error
 	var vec [][]byte // vector for writeBuffers
 	var bulk int
+	var queued queuedFrameWriter
+	var batch *queuedFrames
+	if s.config.Version == 2 && s.pairWriter == nil {
+		queued, _ = s.conn.(queuedFrameWriter)
+	}
 
 	bw, ok := s.conn.(interface {
 		WriteBuffers(v [][]byte) (n int, err error)
@@ -958,7 +963,7 @@ EVENT_LOOP:
 			return
 		case <-s.chShaperPending:
 			for {
-				request, ok, wasFull := s.sq.pop()
+				request, ok, wasFull := s.sq.popForSend(queued != nil && s.config.PreferShortWrites)
 				if !ok {
 					goto EVENT_LOOP
 				}
@@ -966,6 +971,22 @@ EVENT_LOOP:
 					// Return capacity before writing this frame. Pending
 					// control frames can enter while the carrier is busy.
 					s.notifyShaperConsumed()
+				}
+
+				// Only join frames already waiting their turn. A lone write
+				// never waits for a peer and needs no batch scratch space.
+				if queued != nil && request.frame.cmd != cmdSYN && request.wireSize() < batchBytes && s.sq.Len() > 0 {
+					space := queued.QueuedFrameLimit() - request.wireSize()
+					if space >= headerSize {
+						if batch == nil {
+							batch = new(queuedFrames)
+						}
+						if err := s.writeQueued(queued, batch, request, space); err != nil {
+							s.notifyWriteError(err)
+							return
+						}
+						continue
+					}
 				}
 
 				data := request.frame.data

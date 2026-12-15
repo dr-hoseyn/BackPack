@@ -31,7 +31,7 @@ type auditPair struct {
 }
 type auditStream struct{ a, b *smux.Stream }
 
-func auditCheck(t *testing.T, err error) {
+func auditCheck(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +43,18 @@ func auditCarrier(t *testing.T, version int) auditPair {
 	if os.Getenv("BP_AUDIT_SHAPED") == "1" {
 		addr = "127.0.0.2:0" // distinct source for directional netem rules
 	}
+	cfg := WSMuxSessionConfig(version, MuxSettings{}, true)
+	if os.Getenv("BP_AUDIT_UNALIGNED") == "1" {
+		cfg.MaxFrameSize = 32768
+	}
+	cfg.KeepAliveDisabled = true
+	return auditCarrierWithConfig(t, addr, cfg)
+}
+
+// Share the production TCP record wrappers across the latency, throughput
+// and stalled-reader measurements. Plain httptest TLS bypasses gathering.
+func auditCarrierWithConfig(t testing.TB, addr string, cfg *smux.Config) auditPair {
+	t.Helper()
 	l, err := net.Listen("tcp4", addr)
 	auditCheck(t, err)
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -53,11 +65,9 @@ func auditCarrier(t *testing.T, version int) auditPair {
 		return lanRecordDial(c), nil
 	}
 	server, client, raw := announcementPairWithDial(t, true, true, WSSMuxLANListener(l), l.Addr().String(), dial)
-	cfg := WSMuxSessionConfig(version, MuxSettings{}, true)
-	if os.Getenv("BP_AUDIT_UNALIGNED") == "1" {
-		cfg.MaxFrameSize = 32768
+	if recordLayer(server.NetConn()) == nil || recordLayer(client.NetConn()) == nil {
+		t.Fatal("missing WSSMux record layer")
 	}
-	cfg.KeepAliveDisabled = true
 	a, err := NewWatchedWSMuxSession(WSMuxAnnouncementStream(server), server.NetConn(), cfg, smux.Client, nil)
 	auditCheck(t, err)
 	t.Cleanup(func() { a.Close() })

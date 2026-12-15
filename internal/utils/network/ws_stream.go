@@ -99,7 +99,8 @@ type webSocketStream struct {
 	smallMessage [wsMuxSmallMessageSize]byte
 	announceOpen bool
 	pairTarget   bool
-	lanWriter    *hybridRecordConn
+	queueFrames  bool
+	recordWriter *hybridRecordConn
 	openPending  bool
 	openFrame    [smuxHeaderSize]byte
 	readBulk     wsMuxBulkSample // owned by readMu
@@ -254,6 +255,9 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	}
 	if len(v) == 2 && len(v[0]) == smuxHeaderSize {
 		header, body := v[0], v[1]
+		if len(body) == 0 && header[1] == smuxNOP && c.recordWriter != nil && c.recordWriter.ordinary {
+			c.recordWriter.releaseRecordBuffer()
+		}
 		n := len(header) + len(body)
 		update := len(body) == wsMuxWindowUpdateSize && header[0] == 2 &&
 			header[1] == wsMuxWindowUpdateCommand && header[2] == wsMuxWindowUpdateSize && header[3] == 0
@@ -280,7 +284,7 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	}
 	// Gather encrypted records of this one message only. Always drain the
 	// last record before reporting completion, including after a short write.
-	burst := c.lanWriter
+	burst := c.recordWriter
 	if burst != nil && size > tlsRecordPlaintextSize {
 		burst.startMessage(size)
 	} else {
@@ -378,8 +382,8 @@ func (c *webSocketStream) writeOwned(header, storage []byte) (int, error) {
 	}
 	var burst *hybridRecordConn
 	if n > tlsRecordPlaintextSize {
-		burst = recordLayer(c.conn.NetConn())
-		if burst != nil {
+		if layer := recordLayer(c.conn.NetConn()); layer != nil && !layer.ordinary {
+			burst = layer
 			burst.startMessage(n)
 		}
 	}

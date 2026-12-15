@@ -3,7 +3,6 @@
 package transport
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/utils/network"
 	"github.com/gorilla/websocket"
-	"golang.org/x/sys/unix"
 )
 
 func TestWSSMuxDataConnectionsUseOptInTCPBuffers(t *testing.T) {
@@ -46,23 +44,8 @@ func TestWSSMuxDataConnectionsUseOptInTCPBuffers(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		socket := conn.NetConn().(interface{ UnderlyingConn() net.Conn }).UnderlyingConn()
-		tlsConn := socket.(interface{ UnderlyingConn() net.Conn }).UnderlyingConn()
-		tcp := tlsConn.(interface{ NetConn() net.Conn }).NetConn().(*net.TCPConn)
-		raw, err := tcp.SyscallConn()
+		buffers, err := network.MuxTCPBufferSizes(conn.NetConn())
 		if err != nil {
-			t.Fatal(err)
-		}
-		var buffers [2]int
-		if err := raw.Control(func(fd uintptr) {
-			for i, option := range []int{unix.SO_RCVBUF, unix.SO_SNDBUF} {
-				size, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, option)
-				if err != nil {
-					t.Errorf("read TCP socket option %d: %v", option, err)
-				}
-				buffers[i] = size
-			}
-		}); err != nil {
 			t.Fatal(err)
 		}
 		return buffers

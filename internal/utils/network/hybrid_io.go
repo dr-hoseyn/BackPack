@@ -12,7 +12,8 @@ import (
 // authenticates every record. Never wait for more than the first byte.
 type hybridRecordConn struct {
 	net.Conn
-	lan              bool // ordinary WSSMux, write gathering only
+	lan              bool // opt-in LAN profile
+	ordinary         bool // ordinary WSSMux, write gathering only
 	manualSendBuffer bool
 	readMu           sync.Mutex
 	records          *bufio.Reader
@@ -29,7 +30,7 @@ type hybridRecordConn struct {
 
 func (c *hybridRecordConn) UnderlyingConn() net.Conn { return c.Conn }
 func (c *hybridRecordConn) Read(p []byte) (int, error) {
-	if c.lan {
+	if c.lan || c.ordinary {
 		return c.Conn.Read(p)
 	}
 	c.readMu.Lock()
@@ -52,7 +53,7 @@ func (c *hybridRecordConn) Read(p []byte) (int, error) {
 	return c.records.Read(p)
 }
 
-// WSSMuxLANListener installs the optional record writer below TLS. Until
+// WSSMuxLANListener installs a record writer below TLS. Until
 // the upgrade selects a framed v2 data session, writes pass straight through.
 func WSSMuxLANListener(l net.Listener) net.Listener {
 	return WSSMuxLANListenerWithBuffer(l, 0)
@@ -60,14 +61,16 @@ func WSSMuxLANListener(l net.Listener) net.Listener {
 
 // WSSMuxLANListenerWithBuffer preserves an operator's explicit SO_SNDBUF.
 func WSSMuxLANListenerWithBuffer(l net.Listener, sendBuffer int) net.Listener {
-	if os.Getenv("BP_WSSMUX_FAST_LAN") == "1" {
-		return lanRecordListener{l, sendBuffer > 0}
+	lan := os.Getenv("BP_WSSMUX_FAST_LAN") == "1"
+	if !lan && l == nil {
+		return nil
 	}
-	return l
+	return lanRecordListener{Listener: l, lan: lan, manualSendBuffer: sendBuffer > 0}
 }
 
 type lanRecordListener struct {
 	net.Listener
+	lan              bool
 	manualSendBuffer bool
 }
 
@@ -76,7 +79,7 @@ func (l lanRecordListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hybridRecordConn{Conn: c, lan: true, manualSendBuffer: l.manualSendBuffer}, nil
+	return wssMuxRecords(c, l.lan, l.manualSendBuffer), nil
 }
 
 func lanRecordDial(c net.Conn) net.Conn {
@@ -84,10 +87,16 @@ func lanRecordDial(c net.Conn) net.Conn {
 }
 
 func lanRecordDialWithBuffer(c net.Conn, sendBuffer int) net.Conn {
-	if os.Getenv("BP_WSSMUX_FAST_LAN") == "1" {
-		return &hybridRecordConn{Conn: c, lan: true, manualSendBuffer: sendBuffer > 0}
+	return wssMuxRecords(c, os.Getenv("BP_WSSMUX_FAST_LAN") == "1", sendBuffer > 0)
+}
+
+// Ordinary WSSMux can gather encrypted records only on sockets with
+// vectored writes. Leave proxy wrappers and other transports untouched.
+func wssMuxRecords(c net.Conn, lan, manual bool) net.Conn {
+	if _, tcp := c.(*net.TCPConn); !tcp && !lan {
+		return c
 	}
-	return c
+	return &hybridRecordConn{Conn: c, lan: lan, ordinary: !lan, manualSendBuffer: manual}
 }
 
 // HybridRecordListener buffers encrypted reads above strict MPTCP verification
@@ -102,9 +111,17 @@ func (l HybridRecordListener) Accept() (net.Conn, error) {
 	return &hybridRecordConn{Conn: c}, nil
 }
 
-// Pair full encrypted records within one bulk WebSocket message. For
-// two joined frames spanning four full records plus a short tail, stage
-// those four records and send them with the tail in one vectored write.
+// A standalone smux heartbeat gives idle connections a chance to release
+// their scratch space without a timer or a pool lookup on every bulk write.
+func (c *hybridRecordConn) releaseRecordBuffer() {
+	c.outputMu.Lock()
+	if c.stageLimit == 0 && len(c.pending) == 0 {
+		c.pending = nil
+	}
+	c.outputMu.Unlock()
+}
+
+// Gather full encrypted records within one bulk WebSocket message.
 // TLS reuses its output, so pending data must be copied before returning.
 // A control write drains any pending data in order. Never wait for a timer
 // or a second message, and propagate even a deferred write failure to smux.
@@ -113,6 +130,11 @@ func (c *hybridRecordConn) Write(b []byte) (int, error) {
 	defer c.outputMu.Unlock()
 	if c.writeErr != nil {
 		return 0, c.writeErr
+	}
+	// Preserve the raw socket's write semantics for handshakes, v1,
+	// control channels and all messages outside an active bulk write.
+	if c.ordinary && c.stageLimit == 0 {
+		return c.Conn.Write(b)
 	}
 	// Small control writes on MPTCP can give BBR very low delivery
 	// samples before the first upload. Opted-in dials start on CUBIC.
@@ -172,13 +194,16 @@ func (c *hybridRecordConn) writeNow(p []byte) (int, error) {
 
 func (c *hybridRecordConn) startMessage(size int) {
 	c.outputMu.Lock()
-	c.stageLimit = tlsRecordPlaintextSize
-	if c.lan && size > 2*tlsRecordPlaintextSize {
-		// Stage all but the final record of this single message.
-		// The larger aligned pair fits in four TLS records.
+	switch {
+	case c.ordinary:
+		// Pair adjacent records even when the message spans more than four.
+		c.stageLimit = tlsRecordPlaintextSize
+	case c.lan && size > 2*tlsRecordPlaintextSize:
 		c.stageLimit = min(3, (size-1)/tlsRecordPlaintextSize) * tlsRecordPlaintextSize
-	} else if size > 4*tlsRecordPlaintextSize {
+	case size > 4*tlsRecordPlaintextSize:
 		c.stageLimit = 4 * tlsRecordPlaintextSize
+	default:
+		c.stageLimit = tlsRecordPlaintextSize
 	}
 	c.outputMu.Unlock()
 }
@@ -190,6 +215,9 @@ func (c *hybridRecordConn) endBurst() error {
 	if len(c.pending) > 0 {
 		c.writeNow(c.pending)
 		c.pending = c.pending[:0]
+	}
+	if c.writeErr != nil {
+		c.pending = nil
 	}
 	return c.writeErr
 }
