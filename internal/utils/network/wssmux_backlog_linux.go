@@ -106,10 +106,17 @@ func (t *wssMuxBacklogTuner) threshold(info *unix.TCPInfo, now time.Time, origin
 		if tcpMuxQueueDelay(info) >= wssMuxBacklogSampleInterval/2 {
 			return wssMuxSlowLinkLimit
 		}
-	} else if info.Notsent_bytes >= wssMuxSlowLinkLimit && tcpMuxQueueDelay(info) >= wssMuxBacklogSampleInterval {
+	} else if info.Notsent_bytes >= wssMuxSlowLinkLimit && !wssMuxRecovering(info) &&
+		tcpMuxQueueDelay(info) >= wssMuxBacklogSampleInterval {
+		// Loss recovery can inflate the delay estimate on a fast link.
+		// Wait for a clean sample before entering the small queue.
 		return wssMuxSlowLinkLimit
 	}
 	return original
+}
+
+func wssMuxRecovering(info *unix.TCPInfo) bool {
+	return info.Lost != 0 || info.Retrans != 0 || info.Retransmits != 0
 }
 
 func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
@@ -130,8 +137,7 @@ func (t *wssMuxBacklogTuner) update(info *unix.TCPInfo, now time.Time) bool {
 	}
 	// A small or missing window field alone is insufficient. The timing
 	// counters below must also confirm persistent receive-window pressure.
-	if info.Snd_wnd > wssMuxUnsentLimit/2 ||
-		info.Lost != 0 || info.Retrans != 0 || info.Retransmits != 0 {
+	if info.Snd_wnd > wssMuxUnsentLimit/2 || wssMuxRecovering(info) {
 		return false
 	}
 	busy = info.Busy_time - busy
