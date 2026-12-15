@@ -255,6 +255,9 @@ func (c *webSocketStream) WriteBuffers(v [][]byte) (int, error) {
 	}
 	if len(v) == 2 && len(v[0]) == smuxHeaderSize {
 		header, body := v[0], v[1]
+		if len(body) == 0 && header[1] == smuxNOP && c.recordWriter != nil && c.recordWriter.ordinary {
+			c.recordWriter.releaseRecordBuffer()
+		}
 		n := len(header) + len(body)
 		update := len(body) == wsMuxWindowUpdateSize && header[0] == 2 &&
 			header[1] == wsMuxWindowUpdateCommand && header[2] == wsMuxWindowUpdateSize && header[3] == 0

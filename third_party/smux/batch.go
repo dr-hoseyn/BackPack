@@ -55,12 +55,13 @@ type queuedFrameWriter interface {
 }
 
 type queuedFrames struct {
-	vectors  frameVectors
+	headers  [maxBatchFrames][headerSize + szCmdUPD]byte
+	parts    [2 * maxBatchFrames][]byte
 	requests [maxBatchFrames]writeRequest
 }
 
 // Keep the regular sender's payload accounting and round-robin order.
-// If the next frame cannot join, writeVectors sends just the first frame.
+// These small frames never need owned storage or bulk splitting.
 func (s *Session) writeQueued(w queuedFrameWriter, batch *queuedFrames, first writeRequest, space int) error {
 	batch.requests[0] = first
 	extra, full := s.sq.takeFrames(batch.requests[1:], space, true)
@@ -68,7 +69,7 @@ func (s *Session) writeQueued(w queuedFrameWriter, batch *queuedFrames, first wr
 	if full {
 		s.notifyShaperConsumed()
 	}
-	return s.writeVectors(w, &batch.vectors, batch.requests[:1+extra])
+	return s.writeFrameParts(w, batch.headers[:], batch.parts[:], batch.requests[:1+extra])
 }
 
 // The sender owns the scratch space and all dequeued payloads until Write
@@ -219,10 +220,15 @@ func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []w
 			return s.writeBulk(w, v, r)
 		}
 	}
+	return s.writeFrameParts(w, v.headers[:], v.parts[:], requests)
+}
+
+// Regular and framed senders share the encoding but have different batch limits.
+func (s *Session) writeFrameParts(w frameBatchWriter, headers [][headerSize + szCmdUPD]byte, parts [][]byte, requests []writeRequest) error {
 	used := 0
 	for i := range requests {
 		r := &requests[i]
-		h := v.headers[i][:]
+		h := headers[i][:]
 		size := r.wireSize()
 		h[0], h[1] = r.frame.ver, r.frame.cmd
 		binary.LittleEndian.PutUint16(h[2:], uint16(size-headerSize))
@@ -233,10 +239,10 @@ func (s *Session) writeVectors(w frameBatchWriter, v *frameVectors, requests []w
 			binary.LittleEndian.PutUint32(body, r.consumed)
 			binary.LittleEndian.PutUint32(body[4:], r.window)
 		}
-		v.parts[2*i], v.parts[2*i+1] = h[:headerSize:headerSize], body
+		parts[2*i], parts[2*i+1] = h[:headerSize:headerSize], body
 		used += size
 	}
-	parts := v.parts[:2*len(requests)]
+	parts = parts[:2*len(requests)]
 	written, err := w.WriteFrameBatch(parts)
 	clear(parts)
 	return s.finishBatch(requests, used, written, err)

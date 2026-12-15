@@ -1,6 +1,7 @@
 package smux
 
 import (
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -99,5 +100,44 @@ func TestWSSMuxFollowingFramesReportRefilledQueue(t *testing.T) {
 	}
 	if n, full := q.takeFrames(dst[:], headerSize, true); n != 1 || !full {
 		t.Fatal("missed full queue transition")
+	}
+}
+
+func TestWSSMuxFullQueuedBatch(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		s := wssMuxCreditSession()
+		s.sq = NewShaperQueue()
+		sink := new(queuedSink)
+		sink.short = short
+		results := make(chan writeResult, maxBatchFrames+1)
+		request := func(i int) writeRequest {
+			f := newFrame(2, cmdPSH, uint32(2*i+1))
+			f.data = []byte{byte(i), 1, 2}
+			return writeRequest{frame: f, result: results}
+		}
+		for i := 1; i <= maxBatchFrames; i++ {
+			s.sq.Push(request(i))
+		}
+		var batch queuedFrames
+		err := s.writeQueued(sink, &batch, request(0), batchBytes-headerSize-3)
+		var wantErr error
+		if short {
+			wantErr = io.ErrShortWrite
+		}
+		if err != wantErr || !slices.Equal(sink.sizes, []int{maxBatchFrames}) || s.sq.Len() != 1 || len(results) != maxBatchFrames {
+			t.Fatalf("err=%v groups=%v queued=%d completions=%d", err, sink.sizes, s.sq.Len(), len(results))
+		}
+		for i := range maxBatchFrames {
+			want := 3
+			if short && i == maxBatchFrames-1 {
+				want = 1
+			}
+			if got := <-results; got.n != want || got.err != wantErr {
+				t.Fatalf("frame %d: %+v", i, got)
+			}
+			if batch.parts[2*i] != nil || batch.parts[2*i+1] != nil || batch.requests[i].frame.data != nil {
+				t.Fatalf("retained frame %d", i)
+			}
+		}
 	}
 }

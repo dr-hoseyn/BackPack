@@ -111,9 +111,17 @@ func (l HybridRecordListener) Accept() (net.Conn, error) {
 	return &hybridRecordConn{Conn: c}, nil
 }
 
-// Pair full encrypted records within one bulk WebSocket message. For
-// two joined frames spanning four full records plus a short tail, stage
-// those four records and send them with the tail in one vectored write.
+// A standalone smux heartbeat gives idle connections a chance to release
+// their scratch space without a timer or a pool lookup on every bulk write.
+func (c *hybridRecordConn) releaseRecordBuffer() {
+	c.outputMu.Lock()
+	if c.stageLimit == 0 && len(c.pending) == 0 {
+		c.pending = nil
+	}
+	c.outputMu.Unlock()
+}
+
+// Gather full encrypted records within one bulk WebSocket message.
 // TLS reuses its output, so pending data must be copied before returning.
 // A control write drains any pending data in order. Never wait for a timer
 // or a second message, and propagate even a deferred write failure to smux.
@@ -186,13 +194,16 @@ func (c *hybridRecordConn) writeNow(p []byte) (int, error) {
 
 func (c *hybridRecordConn) startMessage(size int) {
 	c.outputMu.Lock()
-	c.stageLimit = tlsRecordPlaintextSize
-	if c.lan && size > 2*tlsRecordPlaintextSize {
-		// Stage all but the final record of this single message.
-		// The larger aligned pair fits in four TLS records.
+	switch {
+	case c.ordinary:
+		// Pair adjacent records even when the message spans more than four.
+		c.stageLimit = tlsRecordPlaintextSize
+	case c.lan && size > 2*tlsRecordPlaintextSize:
 		c.stageLimit = min(3, (size-1)/tlsRecordPlaintextSize) * tlsRecordPlaintextSize
-	} else if !c.ordinary && size > 4*tlsRecordPlaintextSize {
+	case size > 4*tlsRecordPlaintextSize:
 		c.stageLimit = 4 * tlsRecordPlaintextSize
+	default:
+		c.stageLimit = tlsRecordPlaintextSize
 	}
 	c.outputMu.Unlock()
 }
@@ -204,6 +215,9 @@ func (c *hybridRecordConn) endBurst() error {
 	if len(c.pending) > 0 {
 		c.writeNow(c.pending)
 		c.pending = c.pending[:0]
+	}
+	if c.writeErr != nil {
+		c.pending = nil
 	}
 	return c.writeErr
 }
