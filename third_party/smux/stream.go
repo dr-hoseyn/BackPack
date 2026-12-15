@@ -795,6 +795,8 @@ func (s *stream) writeV2(b []byte) (n int, err error) {
 	turn := s.frameSize
 	if s.sess.payloadSlots != nil && turn >= batchBytes/2 {
 		turn = 64 << 10
+	} else if s.sess.pairWriter != nil {
+		turn *= 2
 	}
 
 	// Split the input into frames, respecting the peer's receive window.

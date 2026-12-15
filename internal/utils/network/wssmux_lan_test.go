@@ -1,6 +1,7 @@
 package network
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"io"
 	"net"
@@ -9,6 +10,69 @@ import (
 
 	"github.com/xtaci/smux"
 )
+
+func TestWSSMuxLANPendingSiblingPair(t *testing.T) {
+	server, client, _ := announcementPair(t, true, true)
+	ws := WSMuxAnnouncementStream(server).(*webSocketStream)
+	ws.pairTarget = true
+	socket := &muxVectorSocket{muxSocket: &muxSocket{Conn: ws}, writer: ws}
+	open := announcementHeader(2, smuxSYN, 0, 7)
+	_, err := ws.WriteBuffers([][]byte{open, nil})
+	auditCheck(t, err)
+	const size = 32752
+	first := announcementHeader(2, smuxDataCommand, size, 3)
+	body := bytes.Repeat([]byte{41}, size)
+	storage := make([]byte, smux.FrameHeadroom)
+	storage = append(storage, body...)
+	storage = append(storage, first...)
+	storage = append(storage, body...)
+	want := bytes.Join([][]byte{first, storage[smux.FrameHeadroom:]}, nil)
+	n, err := socket.WriteOwnedPair(first, first, storage)
+	auditCheck(t, err)
+	if n != len(want) || !ws.openPending {
+		t.Fatal("sibling consumed pending SYN", n)
+	}
+	_, err = ws.WriteBuffers([][]byte{announcementHeader(2, smuxFIN, 0, 7), nil})
+	auditCheck(t, err)
+	if ws.openPending {
+		t.Fatal("cancelled SYN still pending")
+	}
+	auditCheck(t, client.SetReadDeadline(time.Now().Add(4*time.Second)))
+	_, got, err := client.ReadMessage()
+	auditCheck(t, err)
+	if !bytes.Equal(got, want) {
+		t.Fatal("unexpected data on sibling")
+	}
+}
+
+func TestWSSMuxLANBufferSelection(t *testing.T) {
+	t.Setenv("BP_WSSMUX_FAST_LAN", "1")
+	for _, size := range []int{0, 64 << 10, 1 << 20} {
+		client := lanRecordDialWithBuffer(nil, size).(*hybridRecordConn)
+		server := WSSMuxLANListenerWithBuffer(nil, size).(lanRecordListener)
+		if client.manualSendBuffer != (size > 0) || server.manualSendBuffer != (size > 0) {
+			t.Fatal("lost explicit send buffer", size)
+		}
+	}
+}
+
+func TestWSSMuxLANFourRecordFailure(t *testing.T) {
+	for _, fail := range []int{1, 2} {
+		raw := &partialRecordSink{failAt: fail}
+		layer := &hybridRecordConn{Conn: raw, lan: true}
+		layer.startMessage(2 * (32752 + smuxHeaderSize))
+		record := make([]byte, tlsRecordPlaintextSize+22)
+		for range 3 {
+			n, err := layer.Write(record)
+			if err != nil || n != len(record) || raw.calls != 0 {
+				t.Fatal(n, err, raw.calls)
+			}
+		}
+		if _, err := layer.Write(record); err != io.ErrShortWrite || layer.endBurst() != err || raw.calls != fail || len(layer.pending) != 0 {
+			t.Fatal("lost or retried partial write", err, raw.calls)
+		}
+	}
+}
 
 func TestWSSMuxLANSelection(t *testing.T) {
 	a, b := net.Pipe()

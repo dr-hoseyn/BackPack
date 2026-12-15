@@ -341,6 +341,7 @@ func TestWSSMuxAudit(t *testing.T) {
 	t.Run("mixed", func(t *testing.T) { auditDuplex(t, auditCarrier(t, 2), 4, 256<<10, 96, 512) })
 	t.Run("sustained", func(t *testing.T) { auditDuplex(t, auditCarrier(t, 2), 4, 256<<10, 384, 512) })
 	t.Run("shared8", func(t *testing.T) { auditDuplex(t, auditCarrier(t, 2), 8, 256<<10, 192, 512) })
+	t.Run("bulk8", func(t *testing.T) { auditDuplex(t, auditCarrier(t, 2), 8, 256<<10, 192, 0) })
 	t.Run("churn", func(t *testing.T) {
 		p := auditCarrier(t, 2)
 		const n = 2048

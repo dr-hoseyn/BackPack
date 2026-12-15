@@ -365,7 +365,10 @@ func (c *webSocketStream) writeOwned(header, storage []byte) (int, error) {
 	start := smux.FrameHeadroom - len(header)
 	copy(storage[start:], header)
 	n := len(storage) - start
-	if c.openPending {
+	// A paired LAN write can belong to a sibling of a pending open.
+	// Both PSH frames in this private buffer have the same stream ID.
+	if c.openPending && (!c.pairTarget ||
+		binary.LittleEndian.Uint32(header[4:]) == binary.LittleEndian.Uint32(c.openFrame[4:])) {
 		start -= len(c.openFrame)
 		copy(storage[start:], c.openFrame[:])
 		c.openPending = false

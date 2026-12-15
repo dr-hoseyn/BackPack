@@ -109,9 +109,8 @@ type frameVectors struct {
 	parts   [2 * vectorLimit][]byte
 }
 
-// A 64 KiB write can exceed the aligned frame limit by only a few
-// bytes. Insert the second header in spare pool space by moving only
-// the short suffix. The original slice and the next request are disjoint.
+// Insert a second header in spare private storage. The suffix is a short
+// tail for batch writers or up to one more full frame for LAN transfers.
 func (s *Session) writePair(w ownedPairWriter, r *writeRequest, firstHeader, tailHeader []byte) error {
 	first := s.config.MaxFrameSize
 	tail := len(r.frame.data) - first

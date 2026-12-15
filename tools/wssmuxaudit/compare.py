@@ -67,13 +67,34 @@ if __name__ == "__main__":
                         help="compare ordinary and fast LAN modes, pass the same updated binary twice")
     parser.add_argument("--revision-pairs", type=int, default=0,
                         help="compare two fast LAN revisions using the same audit harness")
+    parser.add_argument("--eight-pairs", type=int, default=0,
+                        help="compare short and sustained eight-stream LAN transfers plus churn")
+    parser.add_argument("--earlier-lan", type=Path,
+                        help="include a third, older LAN binary with --revision-pairs")
     args = parser.parse_args()
-    counts = (args.mixed_pairs, args.lan_pairs, args.revision_pairs)
+    counts = (args.mixed_pairs, args.lan_pairs, args.revision_pairs, args.eight_pairs)
     if min(counts) < 0 or sum(n > 0 for n in counts) > 1:
         parser.error("choose a single nonnegative pair count")
     if args.lan_pairs and args.baseline.resolve() != args.candidate.resolve():
         parser.error("--lan-pairs needs the same binary for both modes")
+    if args.earlier_lan and not args.revision_pairs:
+        parser.error("--earlier-lan requires --revision-pairs")
     args.output.mkdir()
+    if args.earlier_lan or args.eight_pairs:
+        binaries = {"c": args.baseline, "n": args.candidate}
+        pattern = "duplex-262144-8|bulk8|churn"
+        if args.earlier_lan:
+            binaries = {"b": args.earlier_lan, **binaries}
+            pattern = "duplex-262144-[148]|mixed|sustained|shared8|churn"
+        for i in range(args.revision_pairs or args.eight_pairs):
+            keys = list(binaries)
+            offset = (i // 2) % 3 if args.earlier_lan else 0
+            order = keys[offset:] + keys[:offset]
+            for key in (reversed(order) if i % 2 else order):
+                run(binaries[key], args.output / f"{key}{i+1}.log", "lan",
+                    f"^TestWSSMuxAudit/({pattern})$")
+        collect(args.output)
+        raise SystemExit
     if args.revision_pairs:
         for i in range(1, args.revision_pairs + 1):
             for key in ("bc" if i % 2 else "cb"):

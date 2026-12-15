@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -49,6 +50,13 @@ func NewWatchedWSMuxSession(conn, carrier net.Conn, cfg *smux.Config, start func
 				local := *cfg
 				local.MaxStreamBuffer = min(local.MaxStreamBuffer, 512<<10)
 				local.GrowReceiveWindow = true
+				// Only the opt-in Windows LAN path requests a send buffer
+				// matching the profile ceiling. Keep explicit socket tuning.
+				if runtime.GOOS == "windows" && !layer.manualSendBuffer {
+					if tcp, ok := layer.Conn.(*net.TCPConn); ok {
+						_ = tcp.SetWriteBuffer(512 << 10)
+					}
+				}
 				cfg = &local
 				ws.lanWriter = layer
 			}

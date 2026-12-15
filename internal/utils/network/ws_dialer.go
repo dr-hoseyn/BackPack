@@ -253,7 +253,7 @@ func attemptDialWebSocket(ctx context.Context, out *Outbound, addr string, edgeI
 			if hybrid {
 				rawConn = hybridClientRecords(rawConn)
 			} else if mode == config.WSSMUX && dataPath {
-				rawConn = lanRecordDial(rawConn)
+				rawConn = lanRecordDialWithBuffer(rawConn, SO_SNDBUF)
 			}
 			return uTLSClientConn(ctx, rawConn, sni, http11Only, &utls.Config{ServerName: sni, RootCAs: roots, InsecureSkipVerify: !verify})
 		}
