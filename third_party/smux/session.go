@@ -903,6 +903,22 @@ func (s *Session) notifyShaperConsumed() {
 	}
 }
 
+// On Windows a busy WSSMux sender can keep running across many complete
+// writes while other streams wait to enqueue or resume. Give runnable
+// goroutines a turn after eight large frames. Count only successful bulk
+// writes on a shared v2 carrier. No queued frame changes position.
+func (s *Session) yieldAfterBulk(size int, bulk *int) bool {
+	if size <= batchBytes || !s.config.PackSmallReceiveFrames || s.config.Version != 2 || s.fanout.Load() < 2 {
+		return false
+	}
+	*bulk++
+	if *bulk < 8 {
+		return false
+	}
+	*bulk = 0
+	return true
+}
+
 // sendLoop serializes queued frames onto the underlying connection.
 func (s *Session) sendLoop() {
 	if s.config.BatchWrites {
@@ -913,6 +929,7 @@ func (s *Session) sendLoop() {
 	var n int
 	var err error
 	var vec [][]byte // vector for writeBuffers
+	var bulk int
 
 	bw, ok := s.conn.(interface {
 		WriteBuffers(v [][]byte) (n int, err error)
@@ -988,6 +1005,9 @@ EVENT_LOOP:
 				if err != nil {
 					s.notifyWriteError(err)
 					return
+				}
+				if runtime.GOOS == "windows" && s.yieldAfterBulk(len(data), &bulk) {
+					runtime.Gosched()
 				}
 			}
 		}

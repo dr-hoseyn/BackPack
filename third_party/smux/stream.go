@@ -250,7 +250,9 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	s := new(stream)
 	s.id = id
 	s.chReaderWakeup = make(chan struct{}, 1)
-	if sess.payloadSlots == nil || sess.config.Version != 2 {
+	// WSSMux v2 can use the same lazy waiter as the batched sender.
+	// Only writeV2 waits for credit, and it rechecks after publication.
+	if sess.config.Version != 2 || (sess.payloadSlots == nil && !sess.config.PackSmallReceiveFrames) {
 		s.chWriterWakeup = make(chan struct{}, 1)
 		s.writerReady.Store(true)
 	}
