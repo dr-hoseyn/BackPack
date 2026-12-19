@@ -54,6 +54,7 @@ struct State {
     current: Option<Arc<Epoch>>,
     entries: Vec<Entry>,
     demand: Demand,
+    warm_retry: Option<Instant>,
 }
 #[derive(Default)]
 struct Pool {
@@ -145,9 +146,11 @@ impl Pool {
                     current,
                     entries,
                     demand,
+                    warm_retry,
                 } = &mut *state;
                 if let Some(epoch) = current {
-                    if let Some((_, entry)) = entries
+                    let can_spread = entries.len() < 8;
+                    if let Some((load, entry)) = entries
                         .iter_mut()
                         .filter(|e| Arc::ptr_eq(&e.link.epoch, epoch))
                         .map(|e| (e.link.assigned.load(Relaxed), e))
@@ -173,6 +176,21 @@ impl Pool {
                                 return self.assign(entry);
                             }
                         } else {
+                            // A lost TCP segment holds up every stream on the
+                            // carrier. When all healthy carriers are occupied,
+                            // warm another for subsequent users without making
+                            // this one wait for a handshake. Only peers with
+                            // idle retirement may grow speculatively.
+                            if can_spread && load != 0 && entry.can_expand {
+                                let now = Instant::now();
+                                if warm_retry.is_none_or(|due| now >= due)
+                                    && epoch.capacity.available_permits() != 0
+                                {
+                                    demand.request(now, 1, per, epoch);
+                                    // The client may have a lower session cap.
+                                    *warm_retry = Some(now + Duration::from_secs(10));
+                                }
+                            }
                             return self.assign(entry);
                         }
                     } else {
@@ -219,6 +237,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
             let previous = {
                 let mut state = pool.state.lock().unwrap();
                 state.demand.0.clear();
+                state.warm_retry = None;
                 // Serialize reports with replacement so a retiring control
                 // cannot clear its successor's live peer.
                 let old = state.current.replace(epoch.clone());
@@ -278,6 +297,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                     return Err("stale epoch".into());
                 }
                 s.demand.0.pop_front();
+                s.warm_retry = None;
                 s.entries.push(Entry {
                     link: carrier.clone(),
                     floor,
@@ -303,17 +323,28 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
         }
     }
 }
-async fn forward(app: &App, pool: &Pool, endpoint: relay::Endpoint, target: &str) -> Result<()> {
+async fn forward(
+    app: &App,
+    pool: &Pool,
+    mut endpoint: relay::Endpoint,
+    target: &str,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let (assignment, stream) = tokio::time::timeout_at(deadline, async {
         loop {
             let a = pool.acquire(app.cfg.per).await;
-            if let Ok(st) = a.link.session.open().await {
+            let compact = a.link.session.supports_hints();
+            let opened = if compact {
+                a.link.session.open_for_write()
+            } else {
+                a.link.session.open().await
+            };
+            if let Ok(st) = opened {
                 if !pool.owns(&a.link.epoch) {
                     continue;
                 }
                 // Never replay an uncertain target or user bytes.
-                relay::prelude(&st, &endpoint.tcp, target, app.cfg.proxy).await?;
+                relay::prelude(&st, &mut endpoint.tcp, target, app.cfg.proxy, compact).await?;
                 return Result::Ok((a, st));
             }
             drop(a);
@@ -521,6 +552,48 @@ mod tests {
                 .unwrap();
                 slow_link.session.shutdown().await.unwrap();
                 other_link.session.shutdown().await.unwrap();
+            })
+    }
+
+    #[test]
+    fn concurrent_rust_users_request_one_spare_without_waiting() {
+        runtime(RuntimeConfig::new(2, 8).unwrap())
+            .unwrap()
+            .block_on(async {
+                let (ask, mut requests) = mpsc::channel(4);
+                let epoch = Arc::new(Epoch {
+                    ask,
+                    end: owner(),
+                    capacity: Arc::new(Semaphore::new(3)),
+                });
+                let (mut link, _peer) = quiet_link(&epoch, false).await;
+                link.can_expand = true;
+                let session = link.link.session.clone();
+                let pool = Pool::default();
+                {
+                    let mut state = pool.state.lock().unwrap();
+                    state.current = Some(epoch.clone());
+                    state.entries.push(link);
+                }
+                timeout(Duration::from_secs(1), async {
+                    let _a = pool.acquire(8).await;
+                    assert!(requests.try_recv().is_err());
+                    let full = epoch.capacity.acquire_many(3).await.unwrap();
+                    let _b = pool.acquire(8).await;
+                    assert!(requests.try_recv().is_err());
+                    drop(full);
+                    let _c = pool.acquire(8).await;
+                    assert!(requests.try_recv().is_ok());
+                    // Even when the demand queue expires, don't keep
+                    // asking a client already at its own session cap.
+                    pool.state.lock().unwrap().demand.0.clear();
+                    let _d = pool.acquire(8).await;
+                    assert!(requests.try_recv().is_err());
+                    assert_eq!(pool.waiting.load(Relaxed), 0);
+                })
+                .await
+                .unwrap();
+                session.shutdown().await.unwrap();
             })
     }
 

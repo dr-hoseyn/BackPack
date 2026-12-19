@@ -572,6 +572,62 @@ fn peer_stall_hint_is_negotiated_and_cleared_by_regular_nop() {
     })
 }
 #[test]
+fn cancelled_first_write_does_not_leave_a_pending_stream() {
+    run(async {
+        let mut cfg = config();
+        cfg.policy = Policy::Short;
+        let (x, y) = negotiated_links(cfg, true, true).await;
+        let a = Session::start(x, Role::Client, cfg).unwrap();
+        let b = Session::start(y, Role::Server, cfg).unwrap();
+        drop(a.open_for_write().unwrap());
+        until(|| a.status().active == 0).await;
+        let tx = a.open_for_write().unwrap();
+        tx.write_relay(b"x").await.unwrap();
+        until(|| b.status().buffered == 1).await;
+        assert_eq!(b.status().pending_accept, 1);
+        let rx = b.accept().await.unwrap();
+        assert_eq!(rx.id(), tx.id());
+        assert_eq!(rx.read(&mut [0]).await, Ok(1));
+        tx.reset();
+        clean(&a, &b).await;
+    })
+}
+
+#[test]
+fn short_first_write_shares_a_message_with_syn() {
+    run(async {
+        let mut cfg = config();
+        cfg.policy = Policy::Short;
+        let (a, b) = negotiated_links(cfg, true, true).await;
+        let mut peer = a.framed().unwrap();
+        let session = Session::start(b, Role::Server, cfg).unwrap();
+        assert!(session.supports_hints());
+        let stream = session.open_for_write().unwrap();
+        let first = [42; 512];
+        stream.write_relay(&first).await.unwrap();
+        let mut expected = Vec::new();
+        for header in [[2, 0, 0, 0], [2, 2, 0, 2]] {
+            expected.extend_from_slice(&header);
+            expected.extend_from_slice(&stream.id().to_le_bytes());
+        }
+        expected.extend_from_slice(&first);
+        let mut received = Vec::new();
+        let g = Supervisor::new(runtime_config());
+        let mut t = scope(&g, 3000);
+        let mut buf = [0; 1024];
+        loop {
+            let chunk = peer.next(&mut buf, &mut t).await.unwrap();
+            received.extend_from_slice(&buf[..chunk.len]);
+            if chunk.message_end {
+                break;
+            }
+        }
+        assert_eq!(received, expected);
+        session.shutdown().await.unwrap()
+    })
+}
+
+#[test]
 fn early_activity_does_not_mask_a_missing_negotiated_heartbeat() {
     run(async {
         let mut cfg = config();

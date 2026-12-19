@@ -248,13 +248,33 @@ fn proxy(src: SocketAddr, dst: SocketAddr) -> Result<Vec<u8>> {
     out.extend(dst.port().to_be_bytes());
     Ok(out)
 }
-pub async fn prelude(st: &Stream, tcp: &Tcp, target: &str, with_proxy: bool) -> Result<()> {
+pub async fn prelude(
+    st: &Stream,
+    tcp: &mut Tcp,
+    target: &str,
+    with_proxy: bool,
+    compact: bool,
+) -> Result<()> {
     let len = u16::try_from(target.len())?;
-    let mut bytes = Vec::with_capacity(2 + target.len() + if with_proxy { 52 } else { 0 });
+    let capacity = 2 + target.len() + if with_proxy { 52 } else { 0 };
+    let mut bytes = Vec::with_capacity(if compact { capacity.max(512) } else { capacity });
     bytes.extend_from_slice(&len.to_be_bytes());
     bytes.extend_from_slice(target.as_bytes());
     if with_proxy {
         bytes.extend(proxy(tcp.peer_addr()?, tcp.local_addr()?)?)
+    }
+    // A compact PSH fits beside SYN in the existing short-frame batch.
+    // Never wait on a server-first protocol or read before committing to
+    // this carrier. The peer consumes the exact target length before relay.
+    if compact && bytes.len() < 512 {
+        let start = bytes.len();
+        bytes.resize(512, 0);
+        let n = match tcp.relay_halves().0.try_read(&mut bytes[start..]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => 0,
+            Err(e) => return Err(e.into()),
+        };
+        bytes.truncate(start + n);
     }
     st.write_relay(&bytes).await?;
     Ok(())

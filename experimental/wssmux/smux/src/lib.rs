@@ -515,6 +515,10 @@ impl Session {
             tasks: tokio::sync::Mutex::new(jobs),
         })
     }
+    /// Both peers negotiated the four-second data heartbeat.
+    pub fn supports_hints(&self) -> bool {
+        self.core.hints
+    }
     /// Advisory only. Prefer another carrier for new streams when possible.
     /// No hub lock is needed while scanning the pool.
     pub fn deprioritized(&self) -> bool {
@@ -535,20 +539,30 @@ impl Session {
             counters: h.stats,
         }
     }
-    pub async fn open(&self) -> Result<Stream> {
-        let stream = {
-            let mut h = self.core.lock();
-            h.check()?;
-            let id = h.alloc()?;
-            let sig = h.register(id, self.core.cfg, true)?;
-            let stream = Stream {
-                id,
-                sig,
-                core: self.core.clone(),
-            };
+    fn begin_open(&self, enqueue: bool) -> Result<Stream> {
+        let mut h = self.core.lock();
+        h.check()?;
+        let id = h.alloc()?;
+        let sig = h.register(id, self.core.cfg, true)?;
+        if enqueue {
             h.enqueue(id, &self.core);
-            stream
-        };
+        }
+        Ok(Stream {
+            id,
+            sig,
+            core: self.core.clone(),
+        })
+    }
+
+    /// Reserve a stream for an immediate nonempty write. The first write
+    /// queues SYN and payload together. Do not wait for a read first.
+    /// Dropping the reservation follows the normal stream reset path.
+    pub fn open_for_write(&self) -> Result<Stream> {
+        self.begin_open(false)
+    }
+
+    pub async fn open(&self) -> Result<Stream> {
+        let stream = self.begin_open(true)?;
         timeout(
             Duration::from_secs(30),
             stream.wait_for(|s| s.opened.load(Ordering::Acquire)),
