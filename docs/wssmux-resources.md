@@ -269,3 +269,7 @@ TLS و بافرهای سوکت بستگی دارد.
 </div>
 
 Last verified against Backpack v1.30.0 (2026-12-15)
+
+## Experimental implementation
+
+The [standalone Rust workspace](../experimental/wssmux/README.md) includes loopback compatibility checks and comparison data. BackPack continues to use the Go implementation by default.

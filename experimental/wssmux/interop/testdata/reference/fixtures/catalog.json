@@ -1,0 +1,2679 @@
+{
+  "cases": [
+    {
+      "client": "integrated",
+      "configuration": "server pins 0,1,2",
+      "features": [
+        "F01",
+        "F11"
+      ],
+      "groups": [
+        "G01"
+      ],
+      "id": "TestS2Negotiate",
+      "input": "36 explicit requests in vectors.json, including missing and malformed headers",
+      "lifecycle": "Pure selection, no socket or stream",
+      "protocol": "Return selected version and canonical floor, or reject before smux",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Negotiate",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/wire_test.go",
+      "test": "TestS2Negotiate"
+    },
+    {
+      "client": "integrated",
+      "configuration": "HTTP response reader 65536 bytes",
+      "features": [
+        "F10",
+        "F21"
+      ],
+      "groups": [
+        "G03"
+      ],
+      "id": "TestS2Header",
+      "input": "56 byte header at every split and 65535,65536,65537 at 6 terminator splits with tail",
+      "lifecycle": "Header reader released, no stream",
+      "protocol": "Preserve next bytes through limit, reject 65537",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Header",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/wire_test.go",
+      "test": "TestS2Header"
+    },
+    {
+      "client": "integrated",
+      "configuration": "smux v1 or v2, keepalive off",
+      "features": [
+        "F23",
+        "F24"
+      ],
+      "groups": [
+        "G05"
+      ],
+      "id": "TestS2Parser",
+      "input": "20 invalid inputs in vectors.json with maximum read sizes 1,2,7,8,65535",
+      "lifecycle": "Reader reports error, explicit session close",
+      "protocol": "ErrInvalidProtocol or io.ErrUnexpectedEOF as declared, zero accepted streams",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Parser",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/wire_test.go",
+      "test": "TestS2Parser"
+    },
+    {
+      "client": "integrated",
+      "configuration": "smux 1 and 2, duplex pipe",
+      "features": [
+        "F23",
+        "F24"
+      ],
+      "groups": [
+        "G05"
+      ],
+      "id": "TestS2Discard",
+      "input": "NOP 77, unknown PSH and FIN, v2 unknown UPD, even SYN twice, empty body, ok, repeated FIN, post-FIN data and SYN 7",
+      "lifecycle": "Read through EOF, release both IDs and tokens",
+      "protocol": "Accept 2 then 7 exactly once each, only ok delivered, no reply to NOP required",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Discard",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/wire_test.go",
+      "test": "TestS2Discard"
+    },
+    {
+      "client": "integrated",
+      "configuration": "duplex pipe, big-endian prefix",
+      "features": [
+        "F18"
+      ],
+      "groups": [
+        "G04"
+      ],
+      "id": "TestS2Prelude",
+      "input": "Repeated 0x4d for lengths 0,1,255,256,65535,65536",
+      "lifecycle": "Both ends closed, no smux registry",
+      "protocol": "Round-trip up to 65535, reject overflow without wrap",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Prelude",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/load_test.go",
+      "test": "TestS2Prelude"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Go uTLS to httptest with fixture CA, HTTP/1.1",
+      "features": [
+        "F04",
+        "F05",
+        "F06",
+        "F10",
+        "F12",
+        "F13"
+      ],
+      "groups": [
+        "G02",
+        "G03"
+      ],
+      "id": "TestS2TLS",
+      "input": "TLS 1.2 and 1.3, omitted or wrong proof, explicit legacy exception, probe ack present or missing, 503 with and without capacity, close 4429",
+      "lifecycle": "Drop rejected handshakes or close upgraded test sockets. No data stream created.",
+      "protocol": "Check client and server proofs on the same connection. Legacy accepts absent proof only. Verify distinct client errors.",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2TLS",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/peer_test.go",
+      "test": "TestS2TLS"
+    },
+    {
+      "client": "integrated",
+      "configuration": "verified TLS, framed 1 and 2 or raw 1, stream 262144, no NOP",
+      "features": [
+        "F18",
+        "F21",
+        "F23",
+        "F25",
+        "F33",
+        "F36"
+      ],
+      "groups": [
+        "G04",
+        "G06",
+        "G09"
+      ],
+      "id": "TestS2Trace",
+      "input": "exchanges.json ordered directions, 8080, abc, 248 × 5a for v2, reply",
+      "lifecycle": "Server FIN, EOF, delayed reply, client FIN, EOF, both registries and charges zero before physical close",
+      "protocol": "First ID 3, v2 cumulative 257 with 262144 window. Compare each emitted byte with post-WS input and independent decoder.",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Trace",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/wire_test.go",
+      "test": "TestS2Trace"
+    },
+    {
+      "client": "integrated",
+      "configuration": "fresh smux peers per direction on duplex pipes",
+      "features": [
+        "F18",
+        "F23",
+        "F24",
+        "F25"
+      ],
+      "groups": [
+        "G04",
+        "G09"
+      ],
+      "id": "TestS2Replay",
+      "input": "Three exchanges, 1–8 byte chunks or one combined write, both directions",
+      "lifecycle": "FIN observed and registry empty before closing each session",
+      "protocol": "Verify announced target, first ID, complete payload, ordered UPD and reverse reply",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Replay",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/wire_test.go",
+      "test": "TestS2Replay"
+    },
+    {
+      "client": "integrated",
+      "configuration": "secure reverse v1, ordinary v2, BP_WSSMUX_BATCH=1 v2",
+      "features": [
+        "F25",
+        "F28",
+        "F34",
+        "F38"
+      ],
+      "groups": [
+        "G07",
+        "G09",
+        "G10"
+      ],
+      "id": "TestS2Concurrent",
+      "input": "8 streams, 4 transfers per direction, even array indices use 64 bytes, odd indices use 1048613+index, byte=(31*offset+2*index+direction+1) mod 256",
+      "lifecycle": "Two FINs per stream, clean EOF, both registries and receive usage zero",
+      "protocol": "Concurrent reads and writes match exactly on every ID under mixed load",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Concurrent",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/load_test.go",
+      "test": "TestS2Concurrent"
+    },
+    {
+      "client": "integrated",
+      "configuration": "actual TCPConnectionHandler on both legs with counted streams, v1 and v2, IPv4 PROXY v2",
+      "features": [
+        "F18",
+        "F25",
+        "F27",
+        "F28",
+        "F54"
+      ],
+      "groups": [
+        "G04",
+        "G09"
+      ],
+      "id": "TestS2Relay",
+      "input": "8080 then 4*262145 request and 3*174763 reply bytes, user-first, backend-first, duplex and cancel after live marker",
+      "lifecycle": "Both workers return and live carrier has no residual IDs or bytes",
+      "protocol": "Verify entire PROXY prelude with synthetic socket tuple, byte equality and directional EOF or explicit context cancellation",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Relay",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/relay_test.go",
+      "test": "TestS2Relay"
+    },
+    {
+      "client": "integrated",
+      "configuration": "12 separate TLS carriers, alternating v1/v2",
+      "features": [
+        "F15",
+        "F23",
+        "F25",
+        "F61"
+      ],
+      "groups": [
+        "G09"
+      ],
+      "id": "TestS2Churn",
+      "input": "64 serial streams each with 64-byte echo. Byte=(31*i+seq) mod 256, first 8 bytes little-endian seq",
+      "lifecycle": "Close every pair, require live registries and charges zero, await wire closure",
+      "protocol": "3,5,...,129 then reset to 3 per carrier, exact echo",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Churn",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/load_test.go",
+      "test": "TestS2Churn"
+    },
+    {
+      "client": "integrated",
+      "configuration": "ordinary v2, 32 MiB bucket, 16 MiB ceiling",
+      "features": [
+        "F30",
+        "F31",
+        "F32",
+        "F33",
+        "F34",
+        "F55"
+      ],
+      "groups": [
+        "G06",
+        "G07"
+      ],
+      "id": "TestS2Recovery",
+      "input": "4 MiB total per release, 1,4,4,1 paused streams, 250 ms hold, 32 interactive echoes per gate and markers",
+      "lifecycle": "No early sender completion, no abandoned data, empty live registries and closed wire",
+      "protocol": "Saturate n*262143 queued bytes, echo during stall, simultaneous verified drain and final echo",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Recovery",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/recovery_test.go",
+      "test": "TestS2Recovery"
+    },
+    {
+      "client": "integrated",
+      "configuration": "ordinary v2, active sibling on a distinct carrier",
+      "features": [
+        "F25",
+        "F27",
+        "F35",
+        "F40",
+        "F54",
+        "F55"
+      ],
+      "groups": [
+        "G07",
+        "G09",
+        "G12"
+      ],
+      "id": "TestS2Interrupt",
+      "input": "2 MiB blocked write, cancel stream, cut TCP transport or shut down session",
+      "lifecycle": "Stream close wakes writer. On cut require both wire closures, dead streams and receive usage zero.",
+      "protocol": "Require error and incomplete writer count, preserve sibling echo, verify new work on current or manually replaced carrier",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Interrupt",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/load_test.go",
+      "test": "TestS2Interrupt"
+    },
+    {
+      "client": "integrated",
+      "configuration": "separate Go processes. v1/v2 framed with pool 4 and confirmation, v2 framed without confirmation or legacy raw pinned 1 or 2. Ephemeral proof secret.",
+      "features": [
+        "F04",
+        "F06",
+        "F11",
+        "F12",
+        "F18",
+        "F23",
+        "F25"
+      ],
+      "groups": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G09"
+      ],
+      "id": "TestS2Peer-integrated-integrated",
+      "input": "ID 3,5,7. Request sizes 3,1048579,64, replies two bytes longer. Pattern (31*offset+seed) mod 256, seed 3+i or 33+i.",
+      "lifecycle": "Both processes report empty registry and byte charges BEFORE parent signals teardown, then await physical close",
+      "protocol": "TLS proof, selected version and idle acknowledgment, target 8080, byte equality and delayed replies for each",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Peer --clean CLEAN",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/peer_test.go",
+      "test": "TestS2Peer"
+    },
+    {
+      "client": "integrated",
+      "configuration": "separate Go processes. v1/v2 framed with pool 4 and confirmation, v2 framed without confirmation or legacy raw pinned 1 or 2. Ephemeral proof secret.",
+      "features": [
+        "F04",
+        "F06",
+        "F11",
+        "F12",
+        "F18",
+        "F23",
+        "F25"
+      ],
+      "groups": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G09"
+      ],
+      "id": "TestS2Peer-integrated-clean",
+      "input": "ID 3,5,7. Request sizes 3,1048579,64, replies two bytes longer. Pattern (31*offset+seed) mod 256, seed 3+i or 33+i.",
+      "lifecycle": "Both processes report empty registry and byte charges BEFORE parent signals teardown, then await physical close",
+      "protocol": "TLS proof, selected version and idle acknowledgment, target 8080, byte equality and delayed replies for each",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Peer --clean CLEAN",
+      "result": "PASS only if all predicates hold",
+      "server": "clean",
+      "source": "tests/go/peer_test.go",
+      "test": "TestS2Peer"
+    },
+    {
+      "client": "clean",
+      "configuration": "separate Go processes. v1/v2 framed with pool 4 and confirmation, v2 framed without confirmation or legacy raw pinned 1 or 2. Ephemeral proof secret.",
+      "features": [
+        "F04",
+        "F06",
+        "F11",
+        "F12",
+        "F18",
+        "F23",
+        "F25"
+      ],
+      "groups": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G09"
+      ],
+      "id": "TestS2Peer-clean-integrated",
+      "input": "ID 3,5,7. Request sizes 3,1048579,64, replies two bytes longer. Pattern (31*offset+seed) mod 256, seed 3+i or 33+i.",
+      "lifecycle": "Both processes report empty registry and byte charges BEFORE parent signals teardown, then await physical close",
+      "protocol": "TLS proof, selected version and idle acknowledgment, target 8080, byte equality and delayed replies for each",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Peer --clean CLEAN",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/peer_test.go",
+      "test": "TestS2Peer"
+    },
+    {
+      "client": "integrated",
+      "configuration": "ordinary v2, default NOP 20 s, timeout tick 40 s",
+      "features": [
+        "F40",
+        "F61"
+      ],
+      "groups": [
+        "G09"
+      ],
+      "id": "TestS2Idle",
+      "input": "one idle open stream for 43 s, 64-byte echo after idle",
+      "lifecycle": "No premature retirement, clean registry and physical close",
+      "protocol": "At least two additional record events and a working user after the timeout tick",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Idle",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/load_test.go",
+      "test": "TestS2Idle"
+    },
+    {
+      "client": "integrated",
+      "configuration": "secure WS control, binary data, raw injected smux v2 with 32-byte bucket for smux. Framed stream test and separate control WS on loopback TLS.",
+      "features": [
+        "F10",
+        "F13",
+        "F21",
+        "F23",
+        "F30",
+        "F36"
+      ],
+      "groups": [
+        "G03",
+        "G05",
+        "G07",
+        "G08"
+      ],
+      "id": "TestS2Edges",
+      "input": "0/2/1024/1025 bytes and text, HB/Chan/RTT/Closed, withheld SYN + unrelated PSH + FIN, second SYN, split headers, 31 then 65535 bytes",
+      "lifecycle": "Control close, no orphan pending open, both credit cases end with zero IDs and bytes",
+      "protocol": "Skippable vs terminal errors, matching FIN suppresses pending open, combined SYN order, sticky data text error, head FIN progresses while later PSH must wait",
+      "reproduce": "python -B tests/run.py INTEGRATED NEW_DIR --only TestS2Edges",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/edge_test.go",
+      "test": "TestS2Edges"
+    },
+    {
+      "client": "integrated",
+      "configuration": "ordinary Go smux v2, one loopback TLS carrier per process, GOMAXPROCS 4, no observers",
+      "features": [
+        "F30",
+        "F33",
+        "F34",
+        "F61"
+      ],
+      "groups": [
+        "G07"
+      ],
+      "id": "TestS2Trial",
+      "input": "4 blocks × 4 processes, 1/4 streams × 4/32 MiB per release, 56 releases per process, 200 × 64-byte echoes 500 us apart",
+      "lifecycle": "Verify bytes on every release and live registry empty before next epoch, await both wires",
+      "protocol": "Saturate exact initial peer credit before each release. Measure RTT, due time, overlap and drain. No latency pass threshold.",
+      "reproduce": "python -B tests/trials.py INTEGRATED NEW_DIR",
+      "result": "PASS only if all predicates hold",
+      "server": "integrated",
+      "source": "tests/go/recovery_test.go",
+      "test": "TestS2Trial"
+    }
+  ],
+  "go": "1.26.12",
+  "linked_checks": [
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Normalize primary and fallback settings, validate effective sizes before dialing. Preserve original TOML including `mux_recievebuffer`.",
+      "feature": "F01",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSMuxSessionSettingsValidateTheEffectiveFallbackConfig",
+      "input_source": "internal/utils/network/ws_mux_config_test.go:10",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Keep asymmetric physical cap keys and enforce client floor. Manager edits must round-trip.",
+      "feature": "F02",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSSMuxServerPhysicalLimitRendersAndDecodes",
+      "input_source": "internal/manage/tunnelspec/wss_options_test.go:54",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/manage/tunnelspec",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Keep asymmetric physical cap keys and enforce client floor. Manager edits must round-trip.",
+      "feature": "F02",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSMuxPresetsRespectTheClientSessionCeiling",
+      "input_source": "internal/manage/tunnelspec/wss_options_test.go:199",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/manage/tunnelspec",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Require private token even in secure fallback. Unique exporter proofs per connection.",
+      "feature": "F04",
+      "groups": [
+        "G02"
+      ],
+      "id": "TestWSSRefusesPublicCompatibilityToken",
+      "input_source": "config/wss_token_test.go:5",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package config",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Require private token even in secure fallback. Unique exporter proofs per connection.",
+      "feature": "F04",
+      "groups": [
+        "G02"
+      ],
+      "id": "TestBindingProofDiffersAcrossSessions",
+      "input_source": "internal/utils/network/wssbind_test.go:22",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Certificate file hot rotation, last-good pair, ACME and run-local certificate. Keep active connections alive.",
+      "feature": "F05",
+      "groups": [
+        "G02"
+      ],
+      "id": "TestWSSMuxTLSKeepsActiveCarriersDuringAnExternalCertificateRotation",
+      "input_source": "internal/utils/network/tlsconf_test.go:57",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Keep trust modes separate, cancel blocked verification, retry failed custom root loads.",
+      "feature": "F06",
+      "groups": [
+        "G02"
+      ],
+      "id": "TestWSSBearerTokenRequiresVerifiedCertificate",
+      "input_source": "internal/utils/network/ws_security_test.go:121",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Keep trust modes separate, cancel blocked verification, retry failed custom root loads.",
+      "feature": "F06",
+      "groups": [
+        "G02"
+      ],
+      "id": "TestWSSLegacyModeRequiresVerifiedTLS",
+      "input_source": "internal/utils/network/ws_security_test.go:229",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Retry h2 on new socket, remember only successful fallback, bound cache. Preserve explicit HTTP/1.1 mode.",
+      "feature": "F07",
+      "groups": [
+        "G02"
+      ],
+      "id": "TestWSSCachesH2FallbackWithoutChangingDirectOffer",
+      "input_source": "internal/utils/network/ws_security_test.go:260",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve proxy, local IP/interface, mark, MSS and socket policies per role. No unexpected direct routing.",
+      "feature": "F08",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSMuxDataConnectionsUseOptInTCPBuffers",
+      "input_source": "internal/client/transport/wsmux_socket_buffers_linux_test.go:16",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve proxy, local IP/interface, mark, MSS and socket policies per role. No unexpected direct routing.",
+      "feature": "F08",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSMuxAcceptedTunnelConnectionsInheritOptInTCPBuffers",
+      "input_source": "internal/server/transport/wsmux_forward_linux_test.go:16",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "SNI/edge per endpoint, authenticated probes and new-data steering without cutting live streams.",
+      "feature": "F09",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSMuxPerEndpointEdgeAndServerNameForDialAndProbe",
+      "input_source": "internal/utils/network/ws_security_test.go:471",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "SNI/edge per endpoint, authenticated probes and new-data steering without cutting live streams.",
+      "feature": "F09",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSHealthSteeringMovesNewTrafficWithoutReplacingAnActiveStream",
+      "input_source": "internal/e2e/wss_health_test.go:51",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Classify probe/control/data and fallback requests, retain every prefetched byte, bound handshake.",
+      "feature": "F10",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSMuxRejectsOversizedUpgradeHeaders",
+      "input_source": "internal/utils/network/ws_upgrade_stream_test.go:21",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve auto→1, pins, version rejection, missing headers, pool echo and idle opt-in.",
+      "feature": "F11",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSMuxNegotiationAndLegacyFallback",
+      "input_source": "internal/utils/network/wsmux_test.go:13",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve auto→1, pins, version rejection, missing headers, pool echo and idle opt-in.",
+      "feature": "F11",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSMuxLocalIdleRequiresMutualSupport",
+      "input_source": "internal/utils/network/wsmux_test.go:77",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Confirm only if negotiated. Distinguish 503 capacity, temporary 503 and 4429. Block only the affected carrier until confirmation.",
+      "feature": "F12",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSMuxAdmissionMessage",
+      "input_source": "internal/utils/network/wsmux_test.go:110",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Confirm only if negotiated. Distinguish 503 capacity, temporary 503 and 4429. Block only the affected carrier until confirmation.",
+      "feature": "F12",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSMuxReportsAFullReadyQueueDuringConfirmation",
+      "input_source": "internal/server/transport/wsmux_control_recovery_test.go:498",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Binary singleton controls, malformed/oversize split, asymmetric unknown command handling, deadline-aware requests.",
+      "feature": "F13",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestOversizedControlMessagesAreTerminal",
+      "input_source": "internal/controlwire/controlwire_test.go:138",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/controlwire",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Binary singleton controls, malformed/oversize split, asymmetric unknown command handling, deadline-aware requests.",
+      "feature": "F13",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestAnExpiredSignalLeavesTheChannelUsable",
+      "input_source": "internal/controlwire/controlwire_test.go:96",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/controlwire",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Warmup, learned idle timeout, epoch replacement, persistent forward listeners.",
+      "feature": "F14",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestTheControlLoopBeatsOnTheLivenessSchedule",
+      "input_source": "internal/server/transport/controlloop_test.go:50",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Warmup, learned idle timeout, epoch replacement, persistent forward listeners.",
+      "feature": "F14",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSSMuxSilentControlVacatesSeatWithoutRestartingListener",
+      "input_source": "internal/server/transport/wsmux_control_recovery_test.go:55",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "One owner for queued/claimed/discarded carrier, sentinel on reverse open side, physical slot held through close.",
+      "feature": "F15",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestQueuedWSMuxOwnerCancellationRunsDiscardOnce",
+      "input_source": "internal/server/transport/mux_owner_test.go:108",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "One owner for queued/claimed/discarded carrier, sentinel on reverse open side, physical slot held through close.",
+      "feature": "F15",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxKeepsAdmissionSlotUntilTheCarrierCloses",
+      "input_source": "internal/server/transport/wsmux_admission_release_test.go:227",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Local interface and range expansion, connection permits and deadline-aware aggregate token bucket.",
+      "feature": "F16",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSSMuxRelayIdleProbeDoesNotExpireBandwidthWait",
+      "input_source": "internal/server/transport/limits_behaviour_test.go:19",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Bound queue and pairing lifetime, allow eligible stalled-open handoff, avoid double claims.",
+      "feature": "F17",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSMuxRetriesAStalledOpenOnAnAvailableSibling",
+      "input_source": "internal/server/transport/mux_open_timeout_test.go:412",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Bound queue and pairing lifetime, allow eligible stalled-open handoff, avoid double claims.",
+      "feature": "F17",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSMuxSlowOpenWithoutASiblingKeepsTheOriginalDeadline",
+      "input_source": "internal/server/transport/mux_open_timeout_test.go:34",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Big-endian target string then optional PROXY v2 before TCP bytes. Charge prelude against credit.",
+      "feature": "F18",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestWSMuxProxyHeaderUsesThePairingDeadline",
+      "input_source": "internal/server/transport/mux_open_timeout_test.go:142",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Resolve loopback, IPv6 and rotating backend groups, cap probes and cancel pending dial on owner loss.",
+      "feature": "F19",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestBackendGroupPrefersHealthyBackends",
+      "input_source": "internal/client/transport/backendpool_test.go:26",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Resolve loopback, IPv6 and rotating backend groups, cap probes and cancel pending dial on owner loss.",
+      "feature": "F19",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestMuxSessionFailureCancelsBackendDNSWithoutEndingSiblingSessions",
+      "input_source": "internal/client/transport/mux_backend_lifetime_test.go:16",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Loopback advertised window, clamp refresh, port parity, pinned buffer exceptions.",
+      "feature": "F20",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestWSMuxLoopbackWindowScope",
+      "input_source": "internal/utils/network/wssmux_backend_socket_linux_test.go:45",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Loopback advertised window, clamp refresh, port parity, pinned buffer exceptions.",
+      "feature": "F20",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestWSMuxLoopbackBackendUsesBothPortParities",
+      "input_source": "internal/utils/network/wssmux_backend_socket_linux_test.go:14",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Binary concatenation, fragmentation, control frames and legacy raw. Never lose bytes or accumulate arbitrary WS messages.",
+      "feature": "F21",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSMuxBinaryStreamAndLegacyCompatibility",
+      "input_source": "internal/utils/network/ws_stream_test.go:20",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Binary concatenation, fragmentation, control frames and legacy raw. Never lose bytes or accumulate arbitrary WS messages.",
+      "feature": "F21",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestNextMessagePayload",
+      "input_source": "third_party/websocket/conn_test.go:151",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/websocket",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Mask per client frame. Preserve shared input. Reuse pooled writers only after ownership returns.",
+      "feature": "F22",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestClientDataFramesRefreshMaskInReusedBuffer",
+      "input_source": "third_party/websocket/binary_buffers_test.go:104",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/websocket",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Mask per client frame. Preserve shared input. Reuse pooled writers only after ownership returns.",
+      "feature": "F22",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWriteUncompressedBinaryBuffersWire",
+      "input_source": "third_party/websocket/binary_buffers_test.go:37",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/websocket",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Discard data after FIN, signal errors without exposing partial frames, preserve readable bytes to EOF.",
+      "feature": "F24",
+      "groups": [
+        "G05"
+      ],
+      "id": "TestSessionDiscardsDataAfterPeerFIN",
+      "input_source": "third_party/smux/session_test.go:969",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Discard data after FIN, signal errors without exposing partial frames, preserve readable bytes to EOF.",
+      "feature": "F24",
+      "groups": [
+        "G05"
+      ],
+      "id": "TestHalfClosePreservesUnreadData",
+      "input_source": "third_party/smux/stream_test.go:467",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Half-close, blocked admission cancellation, ordered single FIN, bidirectional replies and forced abort.",
+      "feature": "F25",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestHalfCloseBidirectional",
+      "input_source": "third_party/smux/stream_test.go:297",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Half-close, blocked admission cancellation, ordered single FIN, bidirectional replies and forced abort.",
+      "feature": "F25",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestCloseOwnsOneFINAfterCloseWrite",
+      "input_source": "third_party/smux/fin_ownership_test.go:13",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Optional half-close guard refreshes on actual stream progress, bounds guarded TCP writes.",
+      "feature": "F26",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestHalfCloseTimeoutAllowsProgressUnderMuxFlowControl",
+      "input_source": "internal/utils/handlers/half_close_timeout_test.go:253",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve completed FIN tail only, bound drain, reset incomplete TCP reply.",
+      "feature": "F27",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSSMuxDrainsCompletedPeerTailWhenCarrierEnds",
+      "input_source": "internal/utils/handlers/mux_relay_drain_test.go:62",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve completed FIN tail only, bound drain, reset incomplete TCP reply.",
+      "feature": "F27",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSSMuxCarrierLossReportsAnInterruptedTCPReply",
+      "input_source": "internal/e2e/wssmux_carrier_recovery_test.go:36",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Duplex reads, final bytes with EOF, partial write loop, idle/slow/memory-pressure resizing, reusable ownership.",
+      "feature": "F28",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxRelayBudgetIsSharedAndBounded",
+      "input_source": "internal/utils/handlers/muxrelaybuf_test.go:16",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Duplex reads, final bytes with EOF, partial write loop, idle/slow/memory-pressure resizing, reusable ownership.",
+      "feature": "F28",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxRelayRespondsToTrafficCongestionAndPressure",
+      "input_source": "internal/utils/handlers/muxrelaybuf_test.go:67",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Lazy size classes, ring packing/coalescing and shrink. Do not advance UPD timing accidentally.",
+      "feature": "F29",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestPackedReceiveFramesPreserveOrderAndCredit",
+      "input_source": "third_party/smux/receive_capacity_test.go:104",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Lazy size classes, ring packing/coalescing and shrink. Do not advance UPD timing accidentally.",
+      "feature": "F29",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestStreamReadCoalescedDoesNotBringForwardAWindowUpdate",
+      "input_source": "third_party/smux/stream_internal_test.go:700",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Session bucket and token restitution, ordered head controls at capacity, bounded one-frame overshoot.",
+      "feature": "F30",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSMuxWindowUpdatesCrossFullReceiveBudget",
+      "input_source": "internal/utils/network/wssmux_control_window_test.go:153",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Session bucket and token restitution, ordered head controls at capacity, bounded one-frame overshoot.",
+      "feature": "F30",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestFullReceiveBucketResumesWhenStreamReturnsTokens",
+      "input_source": "third_party/smux/receive_capacity_test.go:13",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "v2 cumulative grant, wrap-safe stale filtering and admission rollback. Avoid duplicate bytes on timeout.",
+      "feature": "F31",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestConcurrentReadKeepsLatestWindowCredit",
+      "input_source": "third_party/smux/stale_window_update_test.go:18",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "v2 cumulative grant, wrap-safe stale filtering and admission rollback. Avoid duplicate bytes on timeout.",
+      "feature": "F31",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestWriteDeadlineBeforeAdmissionRestoresV2Credit",
+      "input_source": "third_party/smux/concurrent_fin_test.go:270",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Pending async UPD retry, blocked writer must allow read progress, drop redundant update after FIN.",
+      "feature": "F32",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSSMuxDeliversIncomingDataWhileCreditWriterIsBlocked",
+      "input_source": "internal/utils/network/wssmux_control_window_test.go:32",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Pending async UPD retry, blocked writer must allow read progress, drop redundant update after FIN.",
+      "feature": "F32",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestReadCreditRetryStopsAtPeerFIN",
+      "input_source": "third_party/smux/read_deadline_credit_test.go:230",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Variant B start threshold, half-bucket expansion and clamp, smaller-window first read.",
+      "feature": "F33",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestWSSMuxCreditLimits",
+      "input_source": "third_party/smux/wssmux_fair_test.go:88",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Variant B start threshold, half-bucket expansion and clamp, smaller-window first read.",
+      "feature": "F33",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestWSSMuxCreditPressureRecovery",
+      "input_source": "third_party/smux/wssmux_fair_test.go:114",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Variant B start threshold, half-bucket expansion and clamp, smaller-window first read.",
+      "feature": "F33",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestWSSMuxV2StalledStreamHeadroom",
+      "input_source": "internal/utils/network/wssmux_v2_pressure_test.go:12",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Per-ID class and sequence order, round insertion, short promotion and bulk-tail protection.",
+      "feature": "F34",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSSMuxArrivalsCannotExtendRound",
+      "input_source": "third_party/smux/wssmux_fair_test.go:11",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Per-ID class and sequence order, round insertion, short promotion and bulk-tail protection.",
+      "feature": "F34",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSSMuxBulkTailKeepsItsTurn",
+      "input_source": "third_party/smux/wssmux_sender_test.go:189",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Bounded payload admission, separate control progress, drain pending errors, preserve caller ownership.",
+      "feature": "F35",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestQueuedWritePayloadLimitPreservesControlAdmission",
+      "input_source": "third_party/smux/write_payload_ownership_test.go:44",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Bounded payload admission, separate control progress, drain pending errors, preserve caller ownership.",
+      "feature": "F35",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWriteDeadlineReleasesCallerPayload",
+      "input_source": "third_party/smux/write_payload_ownership_test.go:71",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "One pending SYN, cancellation suppression and no extra gather while pending.",
+      "feature": "F36",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSSMuxCancelledAnnouncement",
+      "input_source": "internal/utils/network/wssmux_audit_test.go:97",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "One pending SYN, cancellation suppression and no extra gather while pending.",
+      "feature": "F36",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSSMuxQueuedFramesRespectPendingOpen",
+      "input_source": "internal/utils/network/wssmux_batch_test.go:83",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Whole-frame relay limits, TLS record alignment and bounded encrypted gather, release on NOP.",
+      "feature": "F37",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSSMuxBulkRecordLifetime",
+      "input_source": "internal/utils/network/wssmux_lan_test.go:171",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Whole-frame relay limits, TLS record alignment and bounded encrypted gather, release on NOP.",
+      "feature": "F37",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSSMuxHeartbeatReleasesRecordBuffer",
+      "input_source": "internal/utils/network/wssmux_lan_test.go:244",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestBatchVectorsAccountForPartialWrites",
+      "input_source": "third_party/smux/batch_test.go:226",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWriteUncompressedBinaryBuffersPartialFailure",
+      "input_source": "third_party/websocket/binary_buffers_test.go:198",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/websocket",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Intersect WS and stream deadlines, preserve first error, signal close before wire completion.",
+      "feature": "F39",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxKeepsTheTighterFrameAndStreamWriteDeadlines",
+      "input_source": "internal/utils/network/ws_deadline_test.go:23",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Intersect WS and stream deadlines, preserve first error, signal close before wire completion.",
+      "feature": "F39",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxReportsIncompleteWireWrites",
+      "input_source": "internal/utils/network/ws_deadline_test.go:55",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Keepalive activity vs explicit backpressure and bounded send stall.",
+      "feature": "F40",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSSMuxKeepAliveReleasesSilentCarrierWithFullBucket",
+      "input_source": "internal/utils/network/wssmux_receive_pressure_test.go:127",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Share control deadline and preserve slow backup eligibility. Bounded reconnect with jitter.",
+      "feature": "F41",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxControlCanReconnectThroughASlowBackup",
+      "input_source": "internal/client/transport/wsmux_control_retry_test.go:119",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Quick-route budget, spread, two-slot race, late-success handling, continuations, cooldown and probe ownership.",
+      "feature": "F42",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxParallelContinuationsGiveEverySlowRouteAFullWindow",
+      "input_source": "internal/client/transport/wsmux_failover_test.go:504",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Quick-route budget, spread, two-slot race, late-success handling, continuations, cooldown and probe ownership.",
+      "feature": "F42",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxCoolingPoolAllowsOneRecoveryProbe",
+      "input_source": "internal/client/transport/wsmux_failover_test.go:920",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Limit pending dials and upgrades, coalesce capacity waits, preserve latest request deadline and active owner.",
+      "feature": "F43",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxCapacityRequestSurvivesDeferralAtTheUpgradeGate",
+      "input_source": "internal/client/transport/wsmux_upgrade_wait_test.go:98",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Refill on loss or route readiness, size on sustained load and CPU, bound target.",
+      "feature": "F44",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxGrowthRequiresSustainedLoadAndCPUHeadroom",
+      "input_source": "internal/client/transport/wsmux_pool_test.go:18",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Refill on loss or route readiness, size on sustained load and CPU, bound target.",
+      "feature": "F44",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxStaggeredFloorLoss",
+      "input_source": "internal/client/transport/wsmux_pool_test.go:585",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux, BP_RESOURCE_RETIREMENT=1",
+      "expected_contract": "Retire idle extras only above negotiated floor with no pending users. Distinguish quiet from idle with live stream.",
+      "feature": "F45",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSMuxPoolRetiresAfterLoadWithoutDisconnectingQuietUser",
+      "input_source": "internal/e2e/wssmux_resources_test.go:329",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e --retirement",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve expiring capacity versus per-owner repair, do not lose bursts or duplicate replacement ownership.",
+      "feature": "F46",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxCarrierRepairPreservesABurstWhileControlIsWriting",
+      "input_source": "internal/server/transport/wsmux_carrier_repair_test.go:22",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve expiring capacity versus per-owner repair, do not lose bursts or duplicate replacement ownership.",
+      "feature": "F46",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxCapacityQueueKeepsFreshDemandWhenFull",
+      "input_source": "internal/server/transport/wsmux_capacity_expiry_test.go:80",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Reload peer drain policy and retry demand after physical release. Preserve active streams.",
+      "feature": "F47",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxDrainAndCarrierLossPreserveQueuedDemand",
+      "input_source": "internal/server/transport/wsmux_drain_capacity_test.go:146",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Prefer quiet siblings and steer away from v1 blockage, active bulk, fresh resumes and recent large writes.",
+      "feature": "F48",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSSMuxV1FreshAdmissionWithBlockedCarrier",
+      "input_source": "internal/e2e/wssmux_receive_pressure_test.go:14",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Prefer quiet siblings and steer away from v1 blockage, active bulk, fresh resumes and recent large writes.",
+      "feature": "F48",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSSMuxShortRepliesDuringDoubleCut",
+      "input_source": "internal/e2e/wssmux_resumed_test.go:18",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Interactive reserve and two-class fairness without eliminating ordinary capacity.",
+      "feature": "F49",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSSMuxInteractiveReserveRecoversAfterSharingTheOnlyCarrier",
+      "input_source": "internal/server/transport/wsmux_interactive_recovery_test.go:277",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Bound sampling overhead and suppress stale/loss-distorted RTT. Preserve unavailable signal on other systems.",
+      "feature": "F50",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSMuxRTTSampleIgnoresLossRecovery",
+      "input_source": "internal/utils/network/mux_pressure_linux_test.go:18",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Bound sampling overhead and suppress stale/loss-distorted RTT. Preserve unavailable signal on other systems.",
+      "feature": "F50",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSMuxRTTEstimateExpiresAndRestartsWithoutStaleHistory",
+      "input_source": "internal/utils/network/mux_pressure_test.go:61",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Optional dynamic NOTSENT_LOWAT, original limit restoration and recovery hysteresis.",
+      "feature": "F51",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestWSMuxBacklogDoesNotEnterSlowLinkDuringRecovery",
+      "input_source": "internal/utils/network/wssmux_backlog_linux_test.go:422",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Separate LAN credit, paired frames and record staging. Preserve manual socket policy.",
+      "feature": "F52",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSSMuxLANInitialCredit",
+      "input_source": "third_party/smux/wssmux_initial_test.go:45",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Separate LAN credit, paired frames and record staging. Preserve manual socket policy.",
+      "feature": "F52",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSSMuxLANFourRecordFailure",
+      "input_source": "internal/utils/network/wssmux_lan_test.go:59",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Strict Linux admission, subflow degradation, read-ahead, auto scheduling, growth, congestion options and owned batch path.",
+      "feature": "F53",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestStrictTransportKeepsOrdinaryWSSMuxOnTCP",
+      "input_source": "cmd/strict_transport_linux_test.go:40",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package cmd",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Strict Linux admission, subflow degradation, read-ahead, auto scheduling, growth, congestion options and owned batch path.",
+      "feature": "F53",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestHybridCreditGrowth",
+      "input_source": "third_party/smux/adaptive_test.go:70",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Cancel blocked handlers and re-open listeners without stale restart. Separate live control from usable carrier.",
+      "feature": "F54",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxOldControlCannotRestartAReplacementGeneration",
+      "input_source": "internal/client/transport/wsmux_control_generation_test.go:31",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Cancel blocked handlers and re-open listeners without stale restart. Separate live control from usable carrier.",
+      "feature": "F54",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxFallbackRequiresADataCarrier",
+      "input_source": "internal/e2e/fallbackchain_test.go:169",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Replace lost carriers, preserve unaffected sessions and never replay forwarded payload.",
+      "feature": "F55",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSSMuxReplacesFailedDataCarriersRepeatedly",
+      "input_source": "internal/e2e/wssmux_carrier_recovery_test.go:32",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Replace lost carriers, preserve unaffected sessions and never replay forwarded payload.",
+      "feature": "F55",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSSMuxRecoversAfterFullPathCut",
+      "input_source": "internal/e2e/wssmux_carrier_recovery_test.go:274",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve counted bytes feeding pool, live state, queue snapshots, bounded publication lifetime and manager compatibility.",
+      "feature": "F56",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxAdmissionMetricsExpireWithGeneration",
+      "input_source": "internal/server/transport/wsmux_control_recovery_test.go:19",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve counted bytes feeding pool, live state, queue snapshots, bounded publication lifetime and manager compatibility.",
+      "feature": "F56",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxHealthUsesEnginePoolOnTheActiveRoute",
+      "input_source": "internal/manage/health/wssmux_path_test.go:12",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/manage/health",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve usage and opt-in loopback timing. Keep identifiable trace logs separate from anonymous diagnostics.",
+      "feature": "F57",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxAdmissionTraceReportsOnlyFirstLoopbackReply",
+      "input_source": "internal/server/transport/wsmux_admission_trace_test.go:21",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve usage and opt-in loopback timing. Keep identifiable trace logs separate from anonymous diagnostics.",
+      "feature": "F57",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxBackendTraceReportsOnlyFirstBackendBytes",
+      "input_source": "internal/client/transport/wsmux_backend_trace_test.go:19",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "official V2.2 ephemeral test overlay",
+      "expected_contract": "Keep Go V2.2 unchanged. Bound owner lifetime, attribution, slots and lossy snapshot requests.",
+      "feature": "F58",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestObserverSlots",
+      "input_source": "tools/wssmuxdiag/observer_test.go.in:53",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package tools/wssmuxdiag",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "official V2.2 ephemeral test overlay",
+      "expected_contract": "Keep Go V2.2 unchanged. Bound owner lifetime, attribution, slots and lossy snapshot requests.",
+      "feature": "F58",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestOperationalRelayOwner",
+      "input_source": "tools/wssmuxdiag/owner_test.go.in:14",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package tools/wssmuxdiag",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Existing UDP discriminator, datagram boundaries, flow isolation, bounded reassembly and idle cleanup. TCP remains the design workload.",
+      "feature": "F59",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestWSSMuxUDPQueueBoundsRetainedJumboBuffers",
+      "input_source": "internal/server/transport/udpforward_test.go:482",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Shared plain, direct and legacy consumers keep immediate writes and own transport conventions.",
+      "feature": "F60",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestWSMuxAnnouncementPreservesLegacyAndGenericImmediateWrites",
+      "input_source": "internal/utils/network/ws_announcement_test.go:187",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "separate isolated scale or stress job, excluded from default checks",
+      "expected_contract": "Stress, capacity, loss and churn evidence must identify hardware and environment. CI resource envelopes differ from production.",
+      "feature": "F61",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSSMuxScaleSoak",
+      "input_source": "internal/e2e/wssmux_scale_soak_test.go:24",
+      "reproduce": "See WSSMux_Linux_Validation.md, isolated optional suites",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "separate isolated scale or stress job, excluded from default checks",
+      "expected_contract": "Stress, capacity, loss and churn evidence must identify hardware and environment. CI resource envelopes differ from production.",
+      "feature": "F61",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSSMuxBidirectionalStress",
+      "input_source": "internal/e2e/wssmux_stress_linux_test.go:32",
+      "reproduce": "See WSSMux_Linux_Validation.md, isolated optional suites",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "separate isolated scale or stress job, excluded from default checks",
+      "expected_contract": "Stress, capacity, loss and churn evidence must identify hardware and environment. CI resource envelopes differ from production.",
+      "feature": "F61",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSMuxConnectionChurnProfile",
+      "input_source": "internal/e2e/wssmux_churn_test.go:16",
+      "reproduce": "See WSSMux_Linux_Validation.md, isolated optional suites",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve last good settings on invalid reload, seal generation and wait before rebinding.",
+      "feature": "F03",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestAReconnectReplacesTheWholeGenerationAtOnce",
+      "input_source": "internal/client/transport/lifecycle_test.go:54",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/client/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve last good settings on invalid reload, seal generation and wait before rebinding.",
+      "feature": "F03",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestQueuedConnectionsReturnTheirSlotsWhenTheGenerationEnds",
+      "input_source": "internal/server/transport/auditfixes_test.go:27",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Normalize primary and fallback settings, validate effective sizes before dialing. Preserve original TOML including `mux_recievebuffer`.",
+      "feature": "F01",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSMuxRejectsIncompatibleOrMalformedNegotiation",
+      "input_source": "internal/utils/network/wsmux_test.go:50",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Classify probe/control/data and fallback requests, retain every prefetched byte, bound handshake.",
+      "feature": "F10",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestMuxUpgradeHeaderLimitExcludesCoalescedPayload",
+      "input_source": "internal/utils/network/ws_upgrade_stream_test.go:43",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Classify probe/control/data and fallback requests, retain every prefetched byte, bound handshake.",
+      "feature": "F10",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestMuxUpgradePreservesDataCoalescedWithTheHTTPResponse",
+      "input_source": "internal/utils/network/ws_upgrade_stream_test.go:58",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve auto→1, pins, version rejection, missing headers, pool echo and idle opt-in.",
+      "feature": "F11",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestWSMuxNegotiatedVersionsCarryRealTraffic",
+      "input_source": "internal/e2e/wsmux_version_test.go:8",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "One owner for queued/claimed/discarded carrier, sentinel on reverse open side, physical slot held through close.",
+      "feature": "F15",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxSeatsReplacementWhileQueuedCarrierCloses",
+      "input_source": "internal/server/transport/wsmux_repair_order_test.go:338",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Bound queue and pairing lifetime, allow eligible stalled-open handoff, avoid double claims.",
+      "feature": "F17",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSMuxHandsOffAStalledProxyHeader",
+      "input_source": "internal/server/transport/mux_proxy_handoff_test.go:16",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Binary concatenation, fragmentation, control frames and legacy raw. Never lose bytes or accumulate arbitrary WS messages.",
+      "feature": "F21",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSMuxCarriesTrafficThroughAFramingProxy",
+      "input_source": "internal/e2e/wsmux_framing_test.go:19",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Binary concatenation, fragmentation, control frames and legacy raw. Never lose bytes or accumulate arbitrary WS messages.",
+      "feature": "F21",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSMuxClientControlFramesPreserveWireMessages",
+      "input_source": "internal/utils/network/ws_announcement_test.go:231",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Mask per client frame. Preserve shared input. Reuse pooled writers only after ownership returns.",
+      "feature": "F22",
+      "groups": [
+        "G03"
+      ],
+      "id": "TestWSMuxSmallAndBulkFramesKeepTheirBoundaries",
+      "input_source": "internal/utils/network/ws_announcement_test.go:209",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Discard data after FIN, signal errors without exposing partial frames, preserve readable bytes to EOF.",
+      "feature": "F24",
+      "groups": [
+        "G05"
+      ],
+      "id": "TestSessionCloseReleasesCompletedReceiveBuffers",
+      "input_source": "third_party/smux/stream_internal_test.go:134",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Half-close, blocked admission cancellation, ordered single FIN, bidirectional replies and forced abort.",
+      "feature": "F25",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestMuxRelaysReturnResponseAfterUploadEOF",
+      "input_source": "internal/utils/handlers/mux_halfclose_test.go:18",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Half-close, blocked admission cancellation, ordered single FIN, bidirectional replies and forced abort.",
+      "feature": "F25",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestCloseTakesOverBlockedFINAdmission",
+      "input_source": "third_party/smux/fin_ownership_test.go:71",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Half-close, blocked admission cancellation, ordered single FIN, bidirectional replies and forced abort.",
+      "feature": "F25",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestCloseWriteCancelsBlockedDataAdmission",
+      "input_source": "third_party/smux/concurrent_fin_test.go:117",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Optional half-close guard refreshes on actual stream progress, bounds guarded TCP writes.",
+      "feature": "F26",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxHalfCloseTimeoutClosesIdleForward",
+      "input_source": "internal/e2e/wsmux_half_close_test.go:13",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Optional half-close guard refreshes on actual stream progress, bounds guarded TCP writes.",
+      "feature": "F26",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestHalfCloseTimeoutClosesStalledMuxWrite",
+      "input_source": "internal/utils/handlers/half_close_timeout_test.go:280",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve completed FIN tail only, bound drain, reset incomplete TCP reply.",
+      "feature": "F27",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestMuxRelayTCPRejectsCloseWriteAfterCarrierLoss",
+      "input_source": "internal/utils/handlers/mux_relay_tcp_test.go:12",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Preserve completed FIN tail only, bound drain, reset incomplete TCP reply.",
+      "feature": "F27",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestMuxRelayTCPKeepsACompletedReplyAfterCarrierLoss",
+      "input_source": "internal/utils/handlers/mux_relay_tcp_test.go:34",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Duplex reads, final bytes with EOF, partial write loop, idle/slow/memory-pressure resizing, reusable ownership.",
+      "feature": "F28",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestMuxReceiveRelayCancellationJoinsBothDirections",
+      "input_source": "internal/utils/handlers/mux_copy_test.go:116",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Duplex reads, final bytes with EOF, partial write loop, idle/slow/memory-pressure resizing, reusable ownership.",
+      "feature": "F28",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestTCPRelayCancellationClosesBothEnds",
+      "input_source": "internal/utils/handlers/relay_cancel_test.go:21",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Session bucket and token restitution, ordered head controls at capacity, bounded one-frame overshoot.",
+      "feature": "F30",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestFullReceiveBucketSkipsDataForAClosedStream",
+      "input_source": "third_party/smux/late_frame_receive_test.go:28",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Session bucket and token restitution, ordered head controls at capacity, bounded one-frame overshoot.",
+      "feature": "F30",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestMuxReceiveWindowCreditDoesNotWaitForBlockedTCP",
+      "input_source": "internal/utils/handlers/mux_copy_test.go:159",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/handlers",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "v2 cumulative grant, wrap-safe stale filtering and admission rollback. Avoid duplicate bytes on timeout.",
+      "feature": "F31",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestWriteV2CounterWraparound",
+      "input_source": "third_party/smux/stream_internal_test.go:920",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "v2 cumulative grant, wrap-safe stale filtering and admission rollback. Avoid duplicate bytes on timeout.",
+      "feature": "F31",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestInvalidCreditPreservesWrittenPrefix",
+      "input_source": "third_party/smux/stream_internal_test.go:1059",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Per-ID class and sequence order, round insertion, short promotion and bulk-tail protection.",
+      "feature": "F34",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestShaperHeapSequenceWrap",
+      "input_source": "third_party/smux/shaper_test.go:95",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Per-ID class and sequence order, round insertion, short promotion and bulk-tail protection.",
+      "feature": "F34",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestBatchRespectsRoundRobinAndRecordBoundary",
+      "input_source": "third_party/smux/batch_test.go:58",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Bounded payload admission, separate control progress, drain pending errors, preserve caller ownership.",
+      "feature": "F35",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestSessionCloseDrainsPendingWriteRequests",
+      "input_source": "third_party/smux/stream_internal_test.go:188",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Bounded payload admission, separate control progress, drain pending errors, preserve caller ownership.",
+      "feature": "F35",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestStreamCloseWakesAdmittedWrite",
+      "input_source": "third_party/smux/write_close_wait_test.go:14",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Bounded payload admission, separate control progress, drain pending errors, preserve caller ownership.",
+      "feature": "F35",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestCompletedFrameWinsShutdown",
+      "input_source": "third_party/smux/stream_internal_test.go:1107",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "One pending SYN, cancellation suppression and no extra gather while pending.",
+      "feature": "F36",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSMuxAnnouncementJoinsOpenAndTargetWithoutChangingBytes",
+      "input_source": "internal/utils/network/ws_announcement_test.go:97",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "One pending SYN, cancellation suppression and no extra gather while pending.",
+      "feature": "F36",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSMuxAnnouncementFlushesBeforeInterleavedControlsAndData",
+      "input_source": "internal/utils/network/ws_announcement_test.go:129",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "One pending SYN, cancellation suppression and no extra gather while pending.",
+      "feature": "F36",
+      "groups": [
+        "G08"
+      ],
+      "id": "TestWSMuxAnnouncementCloseDiscardsOnlyPendingMetadata",
+      "input_source": "internal/utils/network/ws_announcement_test.go:174",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Whole-frame relay limits, TLS record alignment and bounded encrypted gather, release on NOP.",
+      "feature": "F37",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSSMuxBulkDrainsBeforeFIN",
+      "input_source": "internal/utils/network/wssmux_lan_test.go:124",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Whole-frame relay limits, TLS record alignment and bounded encrypted gather, release on NOP.",
+      "feature": "F37",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestHybridRecordPartialBoundary",
+      "input_source": "internal/utils/network/hybrid_io_test.go:298",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSMuxBatchNegotiation",
+      "input_source": "internal/utils/network/wssmux_batch_test.go:52",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSSMuxFullQueuedBatch",
+      "input_source": "third_party/smux/wssmux_sender_test.go:106",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWSMuxBatchProgress",
+      "input_source": "internal/utils/network/wssmux_batch_test.go:25",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestBatchReportsPartialPayloadAndReleasesEveryRequest",
+      "input_source": "third_party/smux/batch_test.go:25",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWriteFrameInternalShortWriteReturnsError",
+      "input_source": "third_party/smux/stream_internal_test.go:321",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Ordinary queued gather versus explicit batch, striped reservations, vector/owned pair writes, partial header accounting.",
+      "feature": "F38",
+      "groups": [
+        "G10"
+      ],
+      "id": "TestWriteFrameInternalShortWriteFromWriteBuffersReturnsError",
+      "input_source": "third_party/smux/stream_internal_test.go:348",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Intersect WS and stream deadlines, preserve first error, signal close before wire completion.",
+      "feature": "F39",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxIncompleteThirdFrame",
+      "input_source": "internal/utils/network/ws_delivery_test.go:17",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Windows or native Linux",
+      "expected_contract": "Intersect WS and stream deadlines, preserve first error, signal close before wire completion.",
+      "feature": "F39",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestWSMuxStreamDeadlineInterruptsBlockedFrame",
+      "input_source": "internal/utils/network/ws_stream_test.go:187",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/utils/network",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Preserve expiring capacity versus per-owner repair, do not lose bursts or duplicate replacement ownership.",
+      "feature": "F46",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestWSSMuxBlockedCarrierRepairLeavesTimeForQueuedDemand",
+      "input_source": "internal/server/transport/wsmux_carrier_repair_test.go:69",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Replace lost carriers, preserve unaffected sessions and never replay forwarded payload.",
+      "feature": "F55",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSSMuxReplacesOneFailedDataCarrierDuringTraffic",
+      "input_source": "internal/e2e/wssmux_carrier_recovery_test.go:28",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "native Linux only",
+      "expected_contract": "Replace lost carriers, preserve unaffected sessions and never replay forwarded payload.",
+      "feature": "F55",
+      "groups": [
+        "G12"
+      ],
+      "id": "TestWSSMuxRepairsCarrierLostWhileAnnouncingQueuedUser",
+      "input_source": "internal/server/transport/wsmux_announce_repair_test.go:35",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Linux cmd, virtual time, TOML client, v1",
+      "expected_contract": "Reject both invalid changes and surface valid v2 only.",
+      "feature": "F03",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestS2Reload",
+      "input": "Malformed TOML, oversized frame size 999999, then valid v2",
+      "input_source": "tests/extra/reload_test.go:overlay",
+      "lifecycle": "Previous config remains v1, watcher returns without runtime sockets.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package cmd",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "smux v2 integrated ordinary, receive 1048576",
+      "expected_contract": "UPD windows 262144,524288,524288 and 65536 respectively. Return one token after sample.",
+      "feature": "F33",
+      "groups": [
+        "G06"
+      ],
+      "id": "TestS2CreditEdge",
+      "input": "Free 524287,524288,524289 at first 257-byte read threshold. Separate ceiling 65536 on first read.",
+      "input_source": "tests/extra/session_test.go:overlay",
+      "lifecycle": "One in-memory stream per boundary, consume exactly one queued update.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "ordinary joinAfterRound, promotion off",
+      "expected_contract": "One turn per ID per round and strictly increasing per-ID sequence.",
+      "feature": "F34",
+      "groups": [
+        "G07"
+      ],
+      "id": "TestS2Rotation",
+      "input": "8 IDs with 64 queued PSH each, 64 bytes per request",
+      "input_source": "tests/extra/session_test.go:overlay",
+      "lifecycle": "All 512 requests removed.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Go smux opening role",
+      "expected_contract": "Allocate last odd ID then persistently refuse wrap.",
+      "feature": "F23",
+      "groups": [
+        "G04"
+      ],
+      "id": "TestS2Exhaustion",
+      "input": "Next ID 0xfffffffd",
+      "input_source": "tests/extra/session_test.go:overlay",
+      "lifecycle": "Local go-away, no reused IDs or opened connection.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "v2, no keepalive, duplex pipe, preserve flag off/on",
+      "expected_contract": "Protected map has zero entries for forced close, one for preserved tail. Deliver tail if preserved.",
+      "feature": "F27",
+      "groups": [
+        "G09"
+      ],
+      "id": "TestS2Registry",
+      "input": "Four unread bytes followed by FIN before session close",
+      "input_source": "tests/extra/session_test.go:overlay",
+      "lifecycle": "Reader closes after draining, zero map entries and full token restitution.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package third_party/smux",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Linux server queued opening carrier v1",
+      "expected_contract": "Sentinel accepts peer-open or observes parser error, retires carrier.",
+      "feature": "F15",
+      "groups": [
+        "G11"
+      ],
+      "id": "TestS2ReverseSentinel",
+      "input": "Peer SYN 2 or opcode 255",
+      "input_source": "tests/extra/owner_test.go:overlay",
+      "lifecycle": "Wire closure within 2 s, queued entry retired.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/server/transport",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    },
+    {
+      "client": "integrated",
+      "configuration": "Linux full engine, server auto client 2",
+      "expected_contract": "Negotiate working version and verify echo. Standalone selection fixture checks the v2 decision.",
+      "feature": "F11",
+      "groups": [
+        "G01"
+      ],
+      "id": "TestS2AutoTwo",
+      "input": "262145 repeated 0x2d bytes, synthetic echo backend",
+      "input_source": "tests/extra/engine_test.go:overlay",
+      "lifecycle": "Wait for readiness and stop both peers via runPair cleanup.",
+      "reproduce": "python -B tests/checks.py INTEGRATED NEW_DIR --package internal/e2e",
+      "result": "Top-level PASS and no skipped subtests",
+      "server": "integrated"
+    }
+  ],
+  "normalized_source_manifests": {
+    "clean": "5418168f76de7f38fb00afe85627b49bdd443dbc01fee15be5c8021206fb689d",
+    "integrated": "d023a6821ff47e6cd3b5c6a83c1a3e47678bf0d01162e070001493517df3e7f6"
+  },
+  "revisions": {
+    "clean": "c6b32b48584b3f294969de6fe60eadea2038f3dd",
+    "integrated": "c6b32b48584b3f294969de6fe60eadea2038f3dd + Variant B and dormant V2.2"
+  },
+  "schema": "wssmux.go-reference.v1",
+  "seed": "No seeded cryptography. Payload generation is deterministic and TLS randomness is excluded."
+}

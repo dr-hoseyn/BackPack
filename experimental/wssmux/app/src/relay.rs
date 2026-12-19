@@ -1,0 +1,276 @@
+use super::*;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use tokio::time::Instant;
+
+async fn exact(stream: &Stream, mut buf: &mut [u8]) -> Result<()> {
+    while !buf.is_empty() {
+        let n = stream.read(buf).await?;
+        if n == 0 {
+            return Err("short target".into());
+        }
+        buf = &mut buf[n..]
+    }
+    Ok(())
+}
+pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<Tcp> {
+    let mut len = [0; 2];
+    let target = timeout(Duration::from_secs(15), async {
+        exact(stream, &mut len).await?;
+        let mut bytes = vec![0; u16::from_be_bytes(len) as usize];
+        exact(stream, &mut bytes).await?;
+        Result::Ok(String::from_utf8(bytes)?)
+    })
+    .await??;
+    if !app.cfg.allowed.contains(&target) || target.contains("://") {
+        return Err("target not allowed".into());
+    }
+    timeout(Duration::from_secs(10), async {
+        for entry in target.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+            let addr = match entry.parse::<u16>() {
+                Ok(p) => format!("127.0.0.1:{p}"),
+                Err(_) => entry.to_owned(),
+            };
+            if let Ok(choices) = tokio::net::lookup_host(&addr).await {
+                for dst in choices.take(8) {
+                    if let Ok(tcp) = Tcp::connect(dst, &mut scope(stop.clone(), 3)).await {
+                        return Ok(tcp);
+                    }
+                }
+            }
+        }
+        Err("backend unavailable".into())
+    })
+    .await?
+}
+fn proxy(src: SocketAddr, dst: SocketAddr) -> Result<Vec<u8>> {
+    let mut out = b"\r\n\r\n\0\r\nQUIT\n\x21".to_vec();
+    match (src.ip(), dst.ip()) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            out.extend([0x11, 0, 12]);
+            out.extend(a.octets());
+            out.extend(b.octets())
+        }
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            out.extend([0x21, 0, 36]);
+            out.extend(a.octets());
+            out.extend(b.octets())
+        }
+        _ => return Err("address families differ".into()),
+    }
+    out.extend(src.port().to_be_bytes());
+    out.extend(dst.port().to_be_bytes());
+    Ok(out)
+}
+pub async fn prelude(st: &Stream, tcp: &Tcp, target: &str, with_proxy: bool) -> Result<()> {
+    let len = u16::try_from(target.len())?;
+    let mut bytes = Vec::with_capacity(2 + target.len() + if with_proxy { 52 } else { 0 });
+    bytes.extend_from_slice(&len.to_be_bytes());
+    bytes.extend_from_slice(target.as_bytes());
+    if with_proxy {
+        bytes.extend(proxy(tcp.peer_addr()?, tcp.local_addr()?)?)
+    }
+    st.write_relay(&bytes).await?;
+    Ok(())
+}
+// A full 2 KiB read qualifies for 8 KiB. Only a full 8 KiB read
+// competes for the bulk tier. Grants are per direction and never block.
+const BASE: usize = 2048;
+const STEP: usize = 8192;
+const STEPS: usize = 4096;
+const MEDIUM: usize = 1024;
+const LARGE: usize = 8;
+
+pub(super) struct Grants {
+    step: Semaphore,
+    medium: Semaphore,
+    large: Semaphore,
+}
+impl Grants {
+    pub(super) fn new() -> Self {
+        Self {
+            step: Semaphore::new(STEPS),
+            medium: Semaphore::new(MEDIUM),
+            large: Semaphore::new(LARGE),
+        }
+    }
+
+    #[cfg(any(test, feature = "diagnostics"))]
+    pub(super) fn used(&self) -> [usize; 3] {
+        [
+            LARGE - self.large.available_permits(),
+            MEDIUM - self.medium.available_permits(),
+            STEPS - self.step.available_permits(),
+        ]
+    }
+
+    fn grow<'a>(&'a self, buf: &mut Vec<u8>, held: &mut Option<tokio::sync::SemaphorePermit<'a>>) {
+        let (grant, len) = match buf.len() {
+            BASE => (self.step.try_acquire(), STEP),
+            STEP => match self.large.try_acquire() {
+                Ok(grant) => (Ok(grant), 131072),
+                Err(_) => (self.medium.try_acquire(), 32768),
+            },
+            _ => return,
+        };
+        if let Ok(permit) = grant {
+            // Keep the old grant if the next tier is full. Replacing the
+            // guard returns the old permit after the new buffer is ready.
+            buf.resize(len, 0);
+            *held = Some(permit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+
+    #[test]
+    fn promote_and_release() {
+        let grants = Grants::new();
+        let mut buf = vec![3; BASE];
+        let mut held = None;
+        grants.grow(&mut buf, &mut held);
+        assert_eq!((buf.len(), grants.used()), (STEP, [0, 0, 1]));
+        grants.grow(&mut buf, &mut held);
+        assert_eq!((buf.len(), grants.used()), (131072, [1, 0, 0]));
+        grants.grow(&mut buf, &mut held);
+        assert_eq!(grants.used(), [1, 0, 0]);
+        assert!(buf[..BASE].iter().all(|v| *v == 3));
+        drop(held);
+        assert_eq!(grants.used(), [0; 3]);
+    }
+
+    #[test]
+    fn exhausted_grants_do_not_block_or_drop_existing_capacity() {
+        let grants = Grants::new();
+        let mut buf = vec![0; BASE];
+        let mut held = None;
+        let small = grants.step.try_acquire_many(STEPS as u32).unwrap();
+        grants.grow(&mut buf, &mut held);
+        assert_eq!(buf.len(), BASE);
+        assert!(held.is_none());
+        drop(small);
+        grants.grow(&mut buf, &mut held);
+        let large = grants.large.try_acquire_many(LARGE as u32).unwrap();
+        let medium = grants.medium.try_acquire_many(MEDIUM as u32).unwrap();
+        grants.grow(&mut buf, &mut held);
+        assert_eq!(buf.len(), STEP);
+        assert_eq!(grants.used(), [LARGE, MEDIUM, 1]);
+        drop(medium);
+        grants.grow(&mut buf, &mut held);
+        assert_eq!((buf.len(), grants.used()), (32768, [LARGE, 1, 0]));
+        drop((large, held));
+        assert_eq!(grants.used(), [0; 3]);
+    }
+}
+
+/// Poll both directions independently. EOF seals only that half.
+/// Drop on error cancels the opposite future and the owner resets this stream.
+pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Result<()> {
+    let half = app.cfg.half;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // The client and server both hold stop.until over the entire bridge.
+    // Reuse that cancellation registration across plain TCP operations.
+    let (mut r, mut w) = tcp.relay_halves();
+    let deadline = Instant::now() + Duration::from_secs(31_536_000);
+    let check = || -> Result<()> {
+        if stop.requested() || Instant::now() >= deadline {
+            return Err("relay stopped or expired".into());
+        }
+        Ok(())
+    };
+    let start = Instant::now();
+    let last = AtomicU64::new(0);
+    let progress = || {
+        if !half.is_zero() {
+            last.store(start.elapsed().as_millis() as u64, Relaxed)
+        }
+    };
+    let mut up = pin!(async {
+        let mut b = vec![0; BASE];
+        let mut lease = None;
+        loop {
+            check()?;
+            let n = tokio::time::timeout_at(deadline, r.read(&mut b)).await??;
+            if n == 0 {
+                stream.close_write().await?;
+                return Result::Ok(());
+            }
+            stream.write_relay(&b[..n]).await?;
+            if n == b.len() && n <= STEP {
+                app.grants.grow(&mut b, &mut lease);
+            }
+            progress()
+        }
+    });
+    let mut down = pin!(async {
+        let mut b = vec![0; BASE];
+        let mut lease = None;
+        loop {
+            let n = stream.read(&mut b).await?;
+            if n == 0 {
+                check()?;
+                tokio::time::timeout_at(deadline, w.shutdown()).await??;
+                return Result::Ok(());
+            }
+            let mut off = 0;
+            while off < n {
+                check()?;
+                let sent = tokio::time::timeout_at(deadline, w.write(&b[off..n])).await??;
+                if sent == 0 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
+                }
+                off += sent;
+                progress()
+            }
+            if n == b.len() && n <= STEP {
+                app.grants.grow(&mut b, &mut lease);
+            }
+        }
+    });
+    let rest: &mut (dyn Future<Output = Result<()>> + Send + Unpin) =
+        match either(&mut up, &mut down).await {
+            Side::First(a) => {
+                a?;
+                &mut down
+            }
+            Side::Second(b) => {
+                b?;
+                &mut up
+            }
+        };
+    if half.is_zero() {
+        return rest.await;
+    }
+    progress();
+    loop {
+        let due = start + Duration::from_millis(last.load(Relaxed)) + half;
+        if let Ok(done) = tokio::time::timeout_at(due, &mut *rest).await {
+            return done;
+        }
+        if start + Duration::from_millis(last.load(Relaxed)) + half <= Instant::now() {
+            return Err("half-close inactivity".into());
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn proxy_addresses() {
+        let p = super::proxy(
+            "127.0.0.1:42".parse().unwrap(),
+            "127.0.0.1:443".parse().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(&p[12..16], &[33, 17, 0, 12]);
+        assert_eq!(&p[24..], &[0, 42, 1, 187]);
+        assert_eq!(
+            super::proxy("[::1]:42".parse().unwrap(), "[::1]:443".parse().unwrap())
+                .unwrap()
+                .len(),
+            52
+        )
+    }
+}

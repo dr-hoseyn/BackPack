@@ -1,0 +1,738 @@
+use std::{future::Future, sync::Arc, time::Duration};
+use tokio::time::{Instant, sleep, timeout};
+use wssmux_smux::*;
+use wssmux_transport::{tls::Versions, *};
+use wssmux_websocket::{self as ws, Kind, Link, Options, Socket};
+#[allow(dead_code)]
+#[path = "../examples/common/mod.rs"]
+mod keys;
+use keys::*;
+const SEC: Duration = Duration::from_secs(3);
+fn runtime_config() -> RuntimeConfig {
+    RuntimeConfig::new(2, 8).unwrap()
+}
+fn run(f: impl Future<Output = ()>) {
+    runtime(runtime_config())
+        .unwrap()
+        .block_on(async { timeout(Duration::from_secs(30), f).await.unwrap() })
+}
+fn config() -> Config {
+    let mut c = Config::new(Version::V2, true);
+    c.keepalive = None;
+    c
+}
+async fn links(cfg: Config) -> (ws::Upgraded, ws::Upgraded) {
+    let l = Listener::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let g = Supervisor::new(runtime_config());
+    let mut s = scope(&g, 5000);
+    let mut t = scope(&g, 5000);
+    let a = Tcp::connect(l.local_addr().unwrap(), &mut s).await.unwrap();
+    let b = l.accept(&mut t).await.unwrap();
+    let opt = Options {
+        version: Some(cfg.version),
+        ..Options::default()
+    };
+    let task = tokio::spawn(async move {
+        let link = if cfg.secure {
+            Link::secure(
+                server(CERT, KEY, Versions::V13, false)
+                    .unwrap()
+                    .accept(b, &mut t)
+                    .await
+                    .unwrap(),
+                true,
+            )
+            .unwrap()
+        } else {
+            Link::plain(b)
+        };
+        ws::accept(link, "fixture", opt, &mut t)
+            .await
+            .unwrap()
+            .admit(true, &mut t)
+            .await
+            .unwrap()
+    });
+    let link = if cfg.secure {
+        Link::secure(
+            profile(ROOT, Versions::V13, false)
+                .connect(a, "test.local".try_into().unwrap(), &mut s)
+                .await
+                .unwrap(),
+            true,
+        )
+        .unwrap()
+    } else {
+        Link::plain(a)
+    };
+    let client = ws::connect(link, "test.local", "/tunnel/x", "fixture", opt, &mut s)
+        .await
+        .unwrap();
+    (client, task.await.unwrap())
+}
+async fn pair(cfg: Config) -> (Session, Session) {
+    let (a, b) = links(cfg).await;
+    (
+        Session::start(a, Role::Client, cfg).unwrap(),
+        Session::start(b, Role::Server, cfg).unwrap(),
+    )
+}
+async fn raw(cfg: Config) -> (Socket, Session) {
+    let (a, b) = links(cfg).await;
+    (
+        a.framed().unwrap(),
+        Session::start(b, Role::Server, cfg).unwrap(),
+    )
+}
+async fn until(test: impl Fn() -> bool) {
+    timeout(SEC, async {
+        while !test() {
+            sleep(Duration::from_millis(1)).await
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn clean(a: &Session, b: &Session) {
+    until(|| a.status().active == 0 && b.status().active == 0).await;
+    for s in [a, b] {
+        let x = s.status();
+        assert_eq!(
+            (x.buffered, x.ready, x.pending_accept, x.payloads, x.error),
+            (0, 0, 0, 0, None)
+        );
+    }
+    // Observe both peers while the shared carrier is still live.
+    for s in [a, b] {
+        s.shutdown().await.unwrap()
+    }
+}
+#[test]
+fn frame_alignment_and_limits() {
+    for (n, result) in [
+        (16384, 16368),
+        (32768, 32752),
+        (32769, 32769),
+        (65536, 65520),
+        (1, 1),
+    ] {
+        assert_eq!(Config::frame_size(n, true), Ok(result))
+    }
+    assert!(Config::frame_size(65536, false).is_err());
+    assert!(Config::frame_size(0, true).is_err())
+}
+#[test]
+fn reverse_open_and_both_fin_before_drain() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        let x = b.open().await.unwrap();
+        let y = a.accept().await.unwrap();
+        assert_eq!(x.id(), 2);
+        x.write_all(b"abcdef").await.unwrap();
+        x.close_write().await.unwrap();
+        assert!(x.write_all(b"after").await.is_err());
+        y.write_all(b"z").await.unwrap();
+        y.close_write().await.unwrap();
+        until(|| b.status().buffered == 1 && a.status().buffered == 6).await;
+        for (st, data) in [(&x, &b"z"[..]), (&y, b"abcdef")] {
+            for byte in data {
+                let mut out = [0];
+                assert_eq!(st.read(&mut out).await, Ok(1));
+                assert_eq!(*byte, out[0])
+            }
+            assert_eq!(st.read(&mut [0]).await, Ok(0))
+        }
+        clean(&a, &b).await
+    })
+}
+#[test]
+fn secure_full_bucket_control_discard_and_wakeup() {
+    run(async {
+        let mut cfg = config();
+        cfg.stream = 1;
+        cfg.receive = 1;
+        let (mut x, y) = raw(cfg).await;
+        let g = Supervisor::new(runtime_config());
+        let mut t = scope(&g, 3000);
+        let mut bytes = vec![2, 0, 0, 0, 3, 0, 0, 0, 2, 2, 255, 255, 3, 0, 0, 0];
+        bytes.resize(bytes.len() + 65535, 77);
+        bytes.extend_from_slice(&[
+            2, 2, 1, 0, 100, 0, 0, 0, 55, 2, 0, 0, 0, 5, 0, 0, 0, 2, 2, 1, 0, 5, 0, 0, 0, 1,
+        ]);
+        x.writer
+            .send(Kind::Binary, true, &bytes, &mut t)
+            .await
+            .unwrap();
+        let first = y.accept().await.unwrap();
+        let second = y.accept().await.unwrap();
+        until(|| y.status().blocked).await;
+        assert_eq!(y.status().buffered, 65535);
+        first.reset();
+        let mut b = [0];
+        assert_eq!(second.read(&mut b).await, Ok(1));
+        assert_eq!(b, [1]);
+        assert_eq!(y.status().buffered, 0);
+        y.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn plain_waits_before_header() {
+    run(async {
+        let mut c = Config::new(Version::V1, false);
+        c.stream = 1;
+        c.receive = 1;
+        let (a, b) = pair(c).await;
+        let x = a.open().await.unwrap();
+        let y = b.accept().await.unwrap();
+        x.write_all(&[1, 2]).await.unwrap();
+        let second = a.open().await.unwrap();
+        until(|| b.status().blocked).await;
+        assert!(
+            timeout(Duration::from_millis(20), b.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(y.read(&mut [0; 2]).await, Ok(2));
+        let s = b.accept().await.unwrap();
+        assert_eq!(s.id(), second.id());
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn duplicate_wrong_parity_zero_and_late_data() {
+    run(async {
+        let (mut x, y) = raw(config()).await;
+        let g = Supervisor::new(runtime_config());
+        let mut s = scope(&g, 3000);
+        let payload = [
+            2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 2, 2, 1, 0, 0,
+            0, 0, 0, 4, 2, 0, 0, 0, 2, 0, 0, 0,
+        ];
+        x.writer
+            .send(Kind::Binary, false, &payload[..3], &mut s)
+            .await
+            .unwrap();
+        x.writer.send(Kind::Ping, true, b"!", &mut s).await.unwrap();
+        x.writer
+            .send(Kind::Continuation, true, &payload[3..], &mut s)
+            .await
+            .unwrap();
+        let a = y.accept().await.unwrap();
+        let b = y.accept().await.unwrap();
+        assert_eq!((a.id(), b.id()), (0, 2));
+        assert_eq!(a.read(&mut [0]).await, Ok(0));
+        assert_eq!(y.status().buffered, 0);
+        let mut buf = [0; 125];
+        let p = x.next(&mut buf, &mut s).await.unwrap();
+        assert_eq!((p.kind, buf[0]), (Kind::Pong, 33));
+        let local = y.open().await.unwrap();
+        assert_eq!(local.id(), 4);
+        y.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn credit_threshold_and_update_wire() {
+    run(async {
+        let (mut x, y) = raw(config()).await;
+        let g = Supervisor::new(runtime_config());
+        let mut s = scope(&g, 3000);
+        let mut b = vec![2, 0, 0, 0, 3, 0, 0, 0, 2, 2, 1, 1, 3, 0, 0, 0];
+        b.resize(273, 17);
+        x.writer.send(Kind::Binary, true, &b, &mut s).await.unwrap();
+        let st = y.accept().await.unwrap();
+        assert_eq!(st.read(&mut [0; 256]).await.unwrap(), 256);
+        let mut out = [0; 125];
+        assert!(
+            timeout(Duration::from_millis(20), x.next(&mut out, &mut s))
+                .await
+                .is_err()
+        );
+        assert_eq!(st.read(&mut [0]).await.unwrap(), 1);
+        let mut got = Vec::new();
+        while got.len() < 16 {
+            let n = x.binary(&mut out, &mut s).await.unwrap();
+            got.extend_from_slice(&out[..n])
+        }
+        assert_eq!(got, [2, 4, 8, 0, 3, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1]);
+        y.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn consumed_ahead_is_local_and_stale_ack_is_ignored() {
+    run(async {
+        let (mut x, y) = raw(config()).await;
+        let g = Supervisor::new(runtime_config());
+        let mut s = scope(&g, 3000);
+        let st = y.open().await.unwrap();
+        let bytes = [
+            2, 4, 8, 0, 2, 0, 0, 0, 1, 0, 0, 0, 64, 0, 0, 0, 2, 4, 8, 0, 2, 0, 0, 0, 0, 0, 0, 0,
+            64, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0,
+        ];
+        x.writer
+            .send(Kind::Binary, true, &bytes, &mut s)
+            .await
+            .unwrap();
+        let peer = y.accept().await.unwrap();
+        assert_eq!(st.admit(&[1]).await, Err(Error::ConsumedAhead));
+        peer.write_all(&[1]).await.unwrap();
+        y.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn bounded_admission_and_cancelled_waits() {
+    run(async {
+        let mut cfg = config();
+        cfg.max_streams = 1;
+        let (a, b) = pair(cfg).await;
+        let x = Arc::new(a.open().await.unwrap());
+        let y = b.accept().await.unwrap();
+        assert!(matches!(a.open().await, Err(Error::Capacity)));
+        let e = x
+            .write_until(
+                &vec![4; 262145],
+                Instant::now() + Duration::from_millis(500),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.admitted, 262144);
+        assert_eq!(e.cause, Error::Timeout);
+        let q = x.clone();
+        let pending = tokio::spawn(async move { q.write_all(&[1]).await });
+        assert!(
+            timeout(Duration::from_millis(20), x.read(&mut [0]))
+                .await
+                .is_err()
+        );
+        x.reset();
+        assert_eq!(pending.await.unwrap(), Err(Error::Reset));
+        y.reset();
+        clean(&a, &b).await
+    })
+}
+#[test]
+fn shutdown_interrupts_every_waiter() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        let a = Arc::new(a);
+        let mut jobs = JoinSet::new();
+        let mut others = Vec::new();
+        for _ in 0..64 {
+            let x = a.open().await.unwrap();
+            others.push(b.accept().await.unwrap());
+            jobs.spawn(async move { assert!(x.read(&mut [0]).await.is_err()) });
+        }
+        let q = a.clone();
+        jobs.spawn(async move { assert!(q.accept().await.is_err()) });
+        a.shutdown().await.unwrap();
+        while let Some(t) = jobs.join_next().await {
+            t.unwrap()
+        }
+        assert_eq!(a.status().active, 0);
+        b.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn saturated_output_and_writer_cancellation() {
+    run(async {
+        let mut c = Config::new(Version::V1, false);
+        c.output_slots = 1;
+        let (_peer, s) = raw(c).await;
+        let x = Arc::new(s.open().await.unwrap());
+        let task = tokio::spawn(async move {
+            let data = [1; 32768];
+            loop {
+                if x.write_all(&data).await.is_err() {
+                    break;
+                }
+            }
+        });
+        sleep(Duration::from_millis(180)).await;
+        assert!(s.status().payloads <= 1);
+        s.shutdown().await.unwrap();
+        task.await.unwrap();
+        assert_eq!(s.status().payloads, 0)
+    })
+}
+#[test]
+fn idle_session_expires() {
+    run(async {
+        let mut cfg = config();
+        cfg.keepalive = Some((Duration::from_millis(30), Duration::from_millis(120)));
+        let (_peer, s) = raw(cfg).await;
+        assert_eq!(s.closed().await, Error::Idle);
+        s.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn bounded_turns_and_repeated_cleanup() {
+    run(async {
+        for policy in [Policy::RoundRobin, Policy::Short, Policy::Batch] {
+            let mut cfg = config();
+            cfg.policy = policy;
+            cfg.output_slots = 16;
+            let (a, b) = pair(cfg).await;
+            for _ in 0..3 {
+                let mut jobs = JoinSet::new();
+                for i in 0..128 {
+                    let x = a.open().await.unwrap();
+                    let y = b.accept().await.unwrap();
+                    jobs.spawn(async move {
+                        let payload = vec![i as u8; if i % 2 == 0 { 32752 } else { 1 }];
+                        for _ in 0..4 {
+                            x.write_all(&payload).await.unwrap();
+                            let mut out = vec![0; payload.len()];
+                            let mut k = 0;
+                            while k < out.len() {
+                                let n = y.read(&mut out[k..]).await.unwrap();
+                                assert!(n > 0);
+                                k += n
+                            }
+                            assert_eq!(out, payload)
+                        }
+                        x.close_write().await.unwrap();
+                        y.close_write().await.unwrap();
+                        assert_eq!(x.read(&mut [0]).await, Ok(0));
+                        assert_eq!(y.read(&mut [0]).await, Ok(0))
+                    });
+                }
+                while let Some(t) = jobs.join_next().await {
+                    t.unwrap()
+                }
+                until(|| a.status().active == 0 && b.status().active == 0).await;
+                assert_eq!(b.status().buffered, 0)
+            }
+            clean(&a, &b).await
+        }
+    })
+}
+use tokio::task::JoinSet;
+#[test]
+fn grouped_psh_respects_frame_credit_and_fin() {
+    run(async {
+        let mut cfg = config();
+        cfg.frame = 7;
+        cfg.group = 5;
+        let (mut socket, session) = raw(cfg).await;
+        let stream = session.open().await.unwrap();
+        let data = [77u8; 36];
+        assert_eq!(stream.admit(&data).await, Ok(35));
+        assert_eq!(stream.available(), Ok(262144 - 35));
+        stream.close_write().await.unwrap();
+        let g = Supervisor::new(runtime_config());
+        let mut t = scope(&g, 3000);
+        let mut body = [0; 512];
+        let mut wire = Vec::new();
+        while wire.len() < 91 {
+            let n = socket.binary(&mut body, &mut t).await.unwrap();
+            assert!(n > 0);
+            wire.extend_from_slice(&body[..n]);
+        }
+        let mut want = vec![2, 0, 0, 0, 2, 0, 0, 0];
+        for _ in 0..5 {
+            want.extend([2, 2, 7, 0, 2, 0, 0, 0]);
+            want.extend([77; 7]);
+        }
+        want.extend([2, 1, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(wire, want);
+        session.shutdown().await.unwrap()
+    })
+}
+
+#[test]
+fn receive_storage_reuse_preserves_changing_contents() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        for i in 0..32 {
+            let x = a.open().await.unwrap();
+            let y = b.accept().await.unwrap();
+            let msg = vec![i; 131072];
+            x.write_all(&msg).await.unwrap();
+            x.close_write().await.unwrap();
+            let mut out = vec![255; 131072];
+            let mut off = 0;
+            while off < out.len() {
+                let n = y.read(&mut out[off..]).await.unwrap();
+                assert_ne!(n, 0);
+                off += n
+            }
+            assert_eq!(out, msg);
+            assert_eq!(y.read(&mut [0]).await, Ok(0));
+            y.close_write().await.unwrap();
+            assert_eq!(x.read(&mut [0]).await, Ok(0))
+        }
+        clean(&a, &b).await
+    })
+}
+
+#[test]
+fn carrier_boundaries_masking_and_fin_with_short_reads() {
+    run(async {
+        for version in [Version::V1, Version::V2] {
+            for secure in [false, true] {
+                let (a, b) = pair(Config::new(version, secure)).await;
+                for size in [
+                    16383, 16384, 16385, 32768, 65535, 65536, 131071, 131072, 131073,
+                ] {
+                    let x = a.open().await.unwrap();
+                    let y = b.accept().await.unwrap();
+                    let body: Vec<u8> = (0..size).map(|i| ((i * 73 + size) % 251) as u8).collect();
+                    x.write_all(&body).await.unwrap();
+                    x.close_write().await.unwrap();
+                    let mut received = Vec::new();
+                    let mut buf = [0; 257];
+                    loop {
+                        let n = y.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        received.extend_from_slice(&buf[..n]);
+                    }
+                    assert_eq!(received, body);
+                    y.write_all(&body).await.unwrap();
+                    y.close_write().await.unwrap();
+                    let mut data = vec![0; size];
+                    let mut off = 0;
+                    while off < size {
+                        let n = x.read(&mut data[off..]).await.unwrap();
+                        assert!(n > 0);
+                        off += n;
+                    }
+                    assert_eq!(data, body);
+                    assert_eq!(x.read(&mut buf).await.unwrap(), 0);
+                }
+                clean(&a, &b).await;
+            }
+        }
+    })
+}
+
+#[test]
+fn simultaneous_short_turns_do_not_mix_streams_or_fin() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        let mut jobs = tokio::task::JoinSet::new();
+        for marker in 1..=64u8 {
+            let x = a.open().await.unwrap();
+            let y = b.accept().await.unwrap();
+            jobs.spawn(async move {
+                for round in 0..16u8 {
+                    x.write_all(&[marker, round]).await.unwrap();
+                    let mut incoming = [0; 2];
+                    let n = y.read(&mut incoming).await.unwrap();
+                    assert!(n > 0);
+                    if n == 1 {
+                        assert_eq!(y.read(&mut incoming[1..]).await.unwrap(), 1)
+                    }
+                    assert_eq!(incoming, [marker, round]);
+                    y.write_all(&[round]).await.unwrap();
+                    let mut reply = [0];
+                    assert_eq!(x.read(&mut reply).await.unwrap(), 1);
+                    assert_eq!(reply[0], round);
+                }
+                x.close_write().await.unwrap();
+                assert_eq!(y.read(&mut [0]).await.unwrap(), 0);
+                y.close_write().await.unwrap();
+                assert_eq!(x.read(&mut [0]).await.unwrap(), 0);
+            });
+        }
+        while let Some(out) = jobs.join_next().await {
+            out.unwrap();
+        }
+        clean(&a, &b).await;
+    })
+}
+#[test]
+fn stalled_windows_recover_together_without_corrupting_short_traffic() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        for epoch in 0..3u8 {
+            let mut jobs = tokio::task::JoinSet::new();
+            let mut waiting = Vec::new();
+            for id in 0..16u8 {
+                let x = a.open().await.unwrap();
+                let y = b.accept().await.unwrap();
+                let payload: Arc<[u8]> = (0..(393217 + usize::from(id)))
+                    .map(|k| (k % 251) as u8 ^ id ^ epoch)
+                    .collect();
+                let data = payload.clone();
+                jobs.spawn(async move {
+                    x.write_all(&data).await.unwrap();
+                    x.close_write().await.unwrap();
+                    let mut reply = [0];
+                    assert_eq!(x.read(&mut reply).await.unwrap(), 1);
+                    assert_eq!(reply[0], id);
+                    assert_eq!(x.read(&mut reply).await.unwrap(), 0);
+                });
+                waiting.push((y, payload, id));
+            }
+            until(|| b.status().buffered == 16 * 262144).await;
+            assert!(jobs.try_join_next().is_none());
+            let x = a.open().await.unwrap();
+            let y = b.accept().await.unwrap();
+            x.write_all(&[epoch]).await.unwrap();
+            x.close_write().await.unwrap();
+            let mut short = [0];
+            assert_eq!(y.read(&mut short).await.unwrap(), 1);
+            assert_eq!(short, [epoch]);
+            assert_eq!(y.read(&mut short).await.unwrap(), 0);
+            y.close_write().await.unwrap();
+            assert_eq!(x.read(&mut short).await.unwrap(), 0);
+            for (y, data, id) in waiting {
+                jobs.spawn(async move {
+                    let mut scratch = [0; 8191];
+                    let mut offset = 0;
+                    loop {
+                        let n = y.read(&mut scratch).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        assert_eq!(&scratch[..n], &data[offset..offset + n]);
+                        offset += n;
+                    }
+                    assert_eq!(offset, data.len());
+                    y.write_all(&[id]).await.unwrap();
+                    y.close_write().await.unwrap();
+                });
+            }
+            while let Some(out) = jobs.join_next().await {
+                out.unwrap();
+            }
+        }
+        clean(&a, &b).await;
+    })
+}
+
+#[test]
+fn relay_producer_acknowledges_full_prefix_before_fin() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        let x = a.open().await.unwrap();
+        let y = b.accept().await.unwrap();
+        let data = (0..400003usize)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        let send = async {
+            assert_eq!(x.write_relay(&[]).await, Ok(()));
+            x.write_relay(&data).await.unwrap();
+            x.close_write().await.unwrap();
+            assert!(x.write_relay(&[3]).await.is_err());
+            assert_eq!(x.read(&mut [0]).await.unwrap(), 0);
+        };
+        let handle = tokio::spawn(async move {
+            let mut got = Vec::new();
+            let mut chunk = [0; 3019];
+            loop {
+                let n = y.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&chunk[..n]);
+            }
+            y.close_write().await.unwrap();
+            got
+        });
+        send.await;
+        let got = handle.await.unwrap();
+        assert_eq!(data, got);
+        clean(&a, &b).await;
+    })
+}
+
+#[test]
+fn detached_slots_wake_pending_readers_and_writers() {
+    run(async {
+        let (a, b) = pair(config()).await;
+        let mut workers = tokio::task::JoinSet::new();
+        let mut peers = Vec::new();
+        for i in 0..96 {
+            let x = a.open().await.unwrap();
+            peers.push(b.accept().await.unwrap());
+            workers.spawn(async move {
+                if i % 2 == 0 {
+                    assert!(x.read(&mut [0]).await.is_err());
+                } else {
+                    assert!(x.write_relay(&vec![1; 400003]).await.is_err());
+                }
+            });
+        }
+        until(|| b.status().buffered > 0).await;
+        a.shutdown().await.unwrap();
+        while let Some(done) = workers.join_next().await {
+            done.unwrap();
+        }
+        assert_eq!(a.status().active, 0);
+        assert_eq!(a.status().buffered, 0);
+        b.shutdown().await.unwrap();
+        drop(peers);
+    })
+}
+
+#[test]
+fn exact_compact_limit_and_large_head_on_wire() {
+    // All admits run on one executor without a yield. The writer sees the
+    // complete ready queue before its first turn, independent of OS timing.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        timeout(SEC * 5, async {
+            let mut cfg = config();
+            cfg.policy = Policy::Short;
+            let (mut socket, session) = raw(cfg).await;
+            let g = Supervisor::new(runtime_config());
+            let mut ctx = scope(&g, 12000);
+            let mut users = Vec::new();
+            let mut buf = [0; 193];
+            for i in 1..=35u8 {
+                let x = session.open().await.unwrap();
+                assert_eq!(x.id(), u32::from(i) * 2);
+                let mut syn = Vec::new();
+                loop {
+                    let part = socket.next(&mut buf, &mut ctx).await.unwrap();
+                    assert_eq!(part.kind, Kind::Binary);
+                    syn.extend_from_slice(&buf[..part.len]);
+                    if part.message_end {
+                        break;
+                    }
+                }
+                assert_eq!(syn, [2, 0, 0, 0, i * 2, 0, 0, 0]);
+                users.push(x);
+            }
+            let mut expected = Vec::new();
+            for (i, x) in users.iter().enumerate() {
+                let n: usize = if i == 33 { 513 } else { 512 };
+                let bytes = vec![i as u8; n];
+                assert_eq!(x.admit(&bytes).await, Ok(n));
+                expected.extend([2, 2, n as u8, 2, (2 * i + 2) as u8, 0, 0, 0]);
+                expected.extend(bytes);
+            }
+            assert_eq!(session.status().ready, 35);
+            let mut received = Vec::new();
+            for len in [8320, 8320, 520, 521, 520] {
+                let start = received.len();
+                loop {
+                    let part = socket.next(&mut buf, &mut ctx).await.unwrap();
+                    assert_eq!(part.kind, Kind::Binary);
+                    received.extend_from_slice(&buf[..part.len]);
+                    if part.message_end {
+                        break;
+                    }
+                }
+                assert_eq!(received.len() - start, len);
+            }
+            assert_eq!(received, expected);
+            for x in &users {
+                x.flush().await.unwrap();
+            }
+            assert_eq!(session.status().payloads, 0);
+            session.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}

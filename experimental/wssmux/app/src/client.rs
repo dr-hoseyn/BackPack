@@ -1,0 +1,166 @@
+use super::*;
+use ring::rand::{SecureRandom, SystemRandom};
+pub async fn dial(app: &App, path: &str, stop: Stop) -> Result<ws::Upgraded> {
+    let mut ctx = scope(stop, 10);
+    #[cfg(feature = "diagnostics")]
+    let started = std::time::Instant::now();
+    let tcp = Tcp::connect(app.cfg.hub, &mut ctx).await?;
+    #[cfg(feature = "diagnostics")]
+    let connected = started.elapsed();
+    let link = match &app.cfg.security {
+        Security::Plain => ws::Link::plain(tcp),
+        Security::Dial(tls) => {
+            let name = app.cfg.name.clone().try_into()?;
+            ws::Link::secure(tls.connect(tcp, name, &mut ctx).await?, app.cfg.bound)?
+        }
+        _ => unreachable!(),
+    };
+    #[cfg(feature = "diagnostics")]
+    let secured = started.elapsed();
+    if app.cfg.raw && path.starts_with("/tunnel") {
+        return Ok(ws::connect_legacy(
+            link,
+            &app.cfg.name,
+            path,
+            &app.cfg.token,
+            app.cfg.opts,
+            &mut ctx,
+        )
+        .await?);
+    }
+    let upgraded = ws::connect(
+        link,
+        &app.cfg.name,
+        path,
+        &app.cfg.token,
+        app.cfg.opts,
+        &mut ctx,
+    )
+    .await?;
+    #[cfg(feature = "diagnostics")]
+    if app.trace {
+        println!(
+            "HANDSHAKE {} {} {} {}",
+            u8::from(path == "/channel"),
+            connected.as_nanos(),
+            secured.as_nanos(),
+            started.elapsed().as_nanos()
+        );
+    }
+    Ok(upgraded)
+}
+async fn data(app: Arc<App>, mut stop: Stop) -> Result<()> {
+    let mut suffix = [0; 12];
+    SystemRandom::new()
+        .fill(&mut suffix)
+        .map_err(|_| "entropy unavailable")?;
+    let name = suffix
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<String>();
+    let up = dial(&app, &format!("/tunnel/{name}"), stop.clone()).await?;
+    #[cfg(feature = "diagnostics")]
+    let init = std::time::Instant::now();
+    let sess = app.start(up, Role::Server)?;
+    #[cfg(feature = "diagnostics")]
+    if app.trace {
+        println!("SESSION {}", init.elapsed().as_nanos());
+    }
+    let mut tasks = JoinSet::new();
+    let group = owner();
+    loop {
+        let accepted = if tasks.is_empty() {
+            stop.until(sess.accept()).await
+        } else {
+            match stop.until(either(tasks.join_next(), sess.accept())).await {
+                Ok(Side::First(done)) => {
+                    if let Some(Err(e)) = done {
+                        eprintln!("relay panic {e}")
+                    };
+                    continue;
+                }
+                Ok(Side::Second(r)) => Ok(r),
+                Err(_) => break,
+            }
+        };
+        let Ok(Ok(stream)) = accepted else { break };
+        let Ok(permit) = app.users.clone().try_acquire_owned() else {
+            stream.reset();
+            continue;
+        };
+        let app = app.clone();
+        let mut alive = group.token();
+        tasks.spawn(async move {
+            let _lease = permit;
+            let token = alive.clone();
+            let result = alive
+                .until(async {
+                    let tcp = relay::backend(&app, &stream, token.clone()).await?;
+                    relay::bridge(tcp, &stream, token, &app).await
+                })
+                .await;
+            if let Ok(Err(_e)) = result {
+                #[cfg(feature = "diagnostics")]
+                eprintln!("backend ended {_e}");
+            }
+        });
+    }
+    group.request_stop();
+    sess.shutdown().await?;
+    finish(&mut tasks).await;
+    Ok(())
+}
+async fn generation(app: Arc<App>) -> Result<()> {
+    let socket = dial(&app, "/channel", app.halt.token()).await?.framed()?;
+    let (demand, mut rx) = mpsc::channel(app.cfg.sessions);
+    let mut tasks = JoinSet::new();
+    let epoch = owner();
+    let pool = async {
+        let mut goal = app.cfg.floor;
+        loop {
+            while tasks.len() < goal {
+                let (app, stop) = (app.clone(), epoch.token());
+                tasks.spawn(async move {
+                    let when = tokio::time::Instant::now();
+                    if let Err(_e) = data(app, stop.clone()).await {
+                        #[cfg(feature = "diagnostics")]
+                        eprintln!("carrier ended {_e}");
+                    }
+                    let _ = stop
+                        .clone()
+                        .until(tokio::time::sleep_until(when + Duration::from_millis(250)))
+                        .await;
+                });
+            }
+            match either(tasks.join_next(), rx.recv()).await {
+                Side::First(done) => {
+                    if let Some(Err(e)) = done {
+                        eprintln!("carrier panic {e}")
+                    }
+                    goal = app.cfg.floor.max(tasks.len())
+                }
+                Side::Second(Some(())) => goal = (goal + 1).min(app.cfg.sessions),
+                Side::Second(None) => break,
+            }
+        }
+    };
+    let work = control::channel(&app, socket, &epoch, false, mpsc::channel(1).1, demand);
+    let result = match either(work, pool).await {
+        Side::First(r) => r,
+        _ => Ok(()),
+    };
+    epoch.request_stop();
+    finish(&mut tasks).await;
+    result
+}
+pub async fn connect(app: Arc<App>) -> Result<()> {
+    let mut stop = app.halt.token();
+    while !stop.requested() {
+        if let Err(_e) = generation(app.clone()).await {
+            #[cfg(feature = "diagnostics")]
+            eprintln!("control ended {_e}");
+        }
+        let _ = stop.until(sleep(Duration::from_millis(400))).await;
+    }
+    Ok(())
+}
