@@ -611,7 +611,11 @@ impl Stream {
                     if st.rx.capacity() > 4 * st.rx.len() + 16384 {
                         st.rx.shrink_to_fit()
                     }
-                    if let Some(u) = st.credit(self.core.cfg, n as u32, free) {
+                    // Reading can only create a new writer turn via credit.
+                    // Only the last read after remote FIN can finish a live slot.
+                    let drained = st.remote && st.rx.is_empty();
+                    let update = st.credit(self.core.cfg, n as u32, free);
+                    if let Some(u) = update {
                         st.update = Some(u)
                     }
                     if let Some(buf) = cache
@@ -620,8 +624,12 @@ impl Stream {
                         h.rx_pool.push(buf)
                     }
                     h.release(n, &self.core);
-                    h.enqueue(self.id, &self.core);
-                    h.reap(self.id);
+                    if update.is_some() {
+                        h.enqueue(self.id, &self.core);
+                    }
+                    if drained {
+                        h.reap(self.id);
+                    }
                     return Ok(n);
                 }
                 if st.remote {

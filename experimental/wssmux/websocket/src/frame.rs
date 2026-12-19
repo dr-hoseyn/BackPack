@@ -148,6 +148,21 @@ pub fn xor(data: &mut [u8], mut key: [u8; 4], offset: u64) {
     }
 }
 
+// Apply the client mask while filling the reusable write buffer.
+pub(crate) fn copy_masked(dst: &mut [u8], src: &[u8], mut key: [u8; 4], offset: u64) {
+    debug_assert_eq!(dst.len(), src.len());
+    key.rotate_left((offset % 4) as usize);
+    let word = u32::from_ne_bytes(key);
+    let (out, tail) = dst.as_chunks_mut::<4>();
+    let (input, rest) = src.as_chunks::<4>();
+    for (out, input) in out.iter_mut().zip(input) {
+        *out = (u32::from_ne_bytes(*input) ^ word).to_ne_bytes();
+    }
+    for ((v, b), k) in tail.iter_mut().zip(rest).zip(key) {
+        *v = b ^ k;
+    }
+}
+
 pub fn close_code(data: &[u8]) -> Result<Option<u16>> {
     if data.is_empty() {
         return Ok(None);

@@ -282,3 +282,18 @@ fn cancelled_started_write_is_terminal() {
         ));
     })
 }
+
+#[test]
+fn masked_copy_preserves_offsets_and_tail() {
+    let src: Vec<_> = (0..32769).map(|i| i as u8).collect();
+    let key = [73, 128, 0, 255];
+    for n in [0, 1, 2, 3, 4, 5, 125, 126, 16383, 16384, 32769] {
+        for offset in 0..8 {
+            let mut dst = vec![0; n];
+            frame::copy_masked(&mut dst, &src[..n], key, offset);
+            for (i, &v) in dst.iter().enumerate() {
+                assert_eq!(v, src[i] ^ key[(offset as usize + i) % 4]);
+            }
+        }
+    }
+}

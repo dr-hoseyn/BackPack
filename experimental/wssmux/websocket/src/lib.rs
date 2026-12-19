@@ -309,9 +309,11 @@ impl Writer {
             loop {
                 let n = (self.scratch.len() - prefix).min(data.len() - pos);
                 let dst = &mut self.scratch[prefix..prefix + n];
-                dst.copy_from_slice(&data[pos..pos + n]);
+                let src = &data[pos..pos + n];
                 if let Some(key) = mask {
-                    xor(dst, key, pos as u64)
+                    frame::copy_masked(dst, src, key, pos as u64);
+                } else {
+                    dst.copy_from_slice(src);
                 }
                 frame_all(
                     &mut self.tx,
