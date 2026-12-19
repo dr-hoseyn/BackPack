@@ -1,6 +1,7 @@
 """Check that the integrated Linux WSSMux pool shrinks without losing users."""
 import argparse
 import contextlib
+import json
 from pathlib import Path
 import secrets
 import socket
@@ -80,6 +81,14 @@ def check(binary, directory, backend, client):
                 raise RuntimeError(f"pool still has {current} carriers, expected {floor}")
             verify(quiet)
             verify(active)
+            # Retirement spans at least one 30s metrics interval. A live
+            # control must remain visible through churn on the data links.
+            for role in ("server", "client"):
+                if role == "client" and client != "rust":
+                    continue
+                snapshot = json.loads((directory / f"{role}.metrics.json").read_text())
+                if snapshot.get("connected") is not True or not snapshot.get("peer"):
+                    raise RuntimeError(f"{role} lost control peer in metrics")
             # Exercise expansion again after retirement.
             for _ in range(16):
                 verify(connect())
