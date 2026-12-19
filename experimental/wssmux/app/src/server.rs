@@ -18,6 +18,7 @@ struct Carrier {
 struct Entry {
     link: Arc<Carrier>,
     floor: Option<usize>,
+    can_expand: bool,
     idle_since: Option<Instant>,
 }
 
@@ -123,10 +124,21 @@ impl Pool {
         }
     }
 
+    fn assign(&self, entry: &mut Entry) -> Assignment<'_> {
+        entry.idle_since = None;
+        entry.link.assigned.fetch_add(1, Relaxed);
+        Assignment {
+            pool: self,
+            link: entry.link.clone(),
+        }
+    }
+
     async fn acquire(&self, per: usize) -> Assignment<'_> {
         let mut waiting = None;
+        let mut spare_deadline = None;
         loop {
             let wake = self.changed.notified();
+            let mut retry = Duration::from_millis(250);
             {
                 let mut state = self.state.lock().unwrap();
                 let State {
@@ -140,26 +152,39 @@ impl Pool {
                         .filter(|e| Arc::ptr_eq(&e.link.epoch, epoch))
                         .map(|e| (e.link.assigned.load(Relaxed), e))
                         .filter(|(load, _)| *load < per)
-                        // Fall back to the least loaded suspect carrier if
-                        // every healthy one is full. Never replay a stream.
                         .min_by_key(|(load, e)| (e.link.session.deprioritized(), *load))
                     {
-                        drop(waiting);
-                        entry.idle_since = None;
-                        entry.link.assigned.fetch_add(1, Relaxed);
-                        return Assignment {
-                            pool: self,
-                            link: entry.link.clone(),
-                        };
+                        // Only negotiated Rust peers can report stalls and retire
+                        // the spare. Coalesce requests and bound the wait even if
+                        // other assignments repeatedly wake us. No stream is open yet.
+                        if entry.can_expand && entry.link.session.deprioritized() {
+                            let now = Instant::now();
+                            if spare_deadline.is_none() && epoch.capacity.available_permits() > 0 {
+                                demand.request(now, 1, per, epoch);
+                                if !demand.0.is_empty() {
+                                    // Allow one lost SYN and leave half of the
+                                    // forwarding deadline for opening the stream.
+                                    spare_deadline = Some(now + Duration::from_millis(1500));
+                                }
+                            }
+                            if let Some(deadline) = spare_deadline.filter(|d| *d > now) {
+                                retry = retry.min(deadline - now);
+                            } else {
+                                return self.assign(entry);
+                            }
+                        } else {
+                            return self.assign(entry);
+                        }
+                    } else {
+                        waiting.get_or_insert_with(|| {
+                            self.waiting.fetch_add(1, Relaxed);
+                            Waiting(&self.waiting)
+                        });
+                        demand.request(Instant::now(), self.waiting.load(Relaxed), per, epoch);
                     }
-                    waiting.get_or_insert_with(|| {
-                        self.waiting.fetch_add(1, Relaxed);
-                        Waiting(&self.waiting)
-                    });
-                    demand.request(Instant::now(), self.waiting.load(Relaxed), per, epoch);
                 }
             }
-            let _ = timeout(Duration::from_millis(250), wake).await;
+            let _ = timeout(retry, wake).await;
         }
     }
 }
@@ -241,6 +266,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 .floor
                 .filter(|_| ready.info.idle)
                 .map(|n| n as usize);
+            let can_expand = ready.info.data_heartbeat_4s && floor.is_some();
             let carrier = Arc::new(Carrier {
                 session: app.start(ready, Role::Client)?,
                 epoch: epoch.clone(),
@@ -255,6 +281,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 s.entries.push(Entry {
                     link: carrier.clone(),
                     floor,
+                    can_expand,
                     idle_since: Some(Instant::now()),
                 })
             }
@@ -450,6 +477,7 @@ mod tests {
             Entry {
                 link,
                 floor: None,
+                can_expand: false,
                 idle_since: None,
             },
             peer.await.unwrap(),
@@ -493,6 +521,73 @@ mod tests {
                 .unwrap();
                 slow_link.session.shutdown().await.unwrap();
                 other_link.session.shutdown().await.unwrap();
+            })
+    }
+
+    #[test]
+    fn stalled_rust_carrier_requests_one_spare_before_assigning() {
+        runtime(RuntimeConfig::new(2, 8).unwrap())
+            .unwrap()
+            .block_on(async {
+                let (ask, mut requests) = mpsc::channel(4);
+                let epoch = Arc::new(Epoch {
+                    ask,
+                    end: owner(),
+                    capacity: Arc::new(Semaphore::new(1)),
+                });
+                let (mut slow, _a) = quiet_link(&epoch, true).await;
+                slow.can_expand = true;
+                let (fresh, _b) = quiet_link(&epoch, false).await;
+                let slow_link = slow.link.clone();
+                let fresh_link = fresh.link.clone();
+                let pool = Pool::default();
+                {
+                    let mut state = pool.state.lock().unwrap();
+                    state.current = Some(epoch.clone());
+                    state.entries.push(slow);
+                }
+                timeout(Duration::from_secs(3), async {
+                    while !slow_link.session.deprioritized() {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                    // No capacity: use the fallback without asking.
+                    let permit = epoch.capacity.acquire().await.unwrap();
+                    assert!(Arc::ptr_eq(&pool.acquire(2).await.link, &slow_link));
+                    assert!(requests.try_recv().is_err());
+                    drop(permit);
+
+                    let mut first = std::pin::pin!(pool.acquire(2));
+                    let mut second = std::pin::pin!(pool.acquire(2));
+                    assert!(
+                        timeout(Duration::from_millis(10), &mut first)
+                            .await
+                            .is_err()
+                    );
+                    assert!(
+                        timeout(Duration::from_millis(10), &mut second)
+                            .await
+                            .is_err()
+                    );
+                    assert!(requests.try_recv().is_ok());
+                    assert!(requests.try_recv().is_err());
+                    assert_eq!(slow_link.assigned.load(Relaxed), 0);
+                    pool.state.lock().unwrap().entries.push(fresh);
+                    pool.changed.notify_waiters();
+                    let a = first.await;
+                    let b = second.await;
+                    assert!(Arc::ptr_eq(&a.link, &fresh_link));
+                    assert!(Arc::ptr_eq(&b.link, &fresh_link));
+
+                    // Both slots are taken and the next spare never arrives.
+                    pool.state.lock().unwrap().demand.0.clear();
+                    let c = pool.acquire(2).await;
+                    assert!(requests.try_recv().is_ok());
+                    assert!(Arc::ptr_eq(&c.link, &slow_link));
+                })
+                .await
+                .unwrap();
+                slow_link.session.shutdown().await.unwrap();
+                fresh_link.session.shutdown().await.unwrap();
             })
     }
 

@@ -572,6 +572,33 @@ fn peer_stall_hint_is_negotiated_and_cleared_by_regular_nop() {
     })
 }
 #[test]
+fn early_activity_does_not_mask_a_missing_negotiated_heartbeat() {
+    run(async {
+        let mut cfg = config();
+        cfg.keepalive = Some((Duration::from_millis(400), SEC));
+        let (a, b) = negotiated_links(cfg, true, true).await;
+        let mut peer = a.framed().unwrap();
+        let session = Session::start(b, Role::Server, cfg).unwrap();
+        let g = Supervisor::new(runtime_config());
+        let mut t = scope(&g, 3000);
+        peer.writer
+            .send(Kind::Binary, true, &[2, 0, 0, 0, 3, 0, 0, 0], &mut t)
+            .await
+            .unwrap();
+        let _stream = session.accept().await.unwrap();
+        // One ping plus jitter (500ms), before a second ping (800ms).
+        timeout(
+            Duration::from_millis(700),
+            until(|| session.deprioritized()),
+        )
+        .await
+        .unwrap();
+        assert!(session.status().error.is_none());
+        session.shutdown().await.unwrap()
+    })
+}
+
+#[test]
 fn quiet_carrier_recovers_its_priority_after_a_frame() {
     run(async {
         let mut cfg = config();

@@ -140,6 +140,17 @@ async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> 
         if h.pressured || active {
             t = now + check;
             c.deprioritized.store(h.pressured, Ordering::Relaxed);
+            // Data early in this interval can mask a subsequent outage.
+            // Negotiated peers send periodic NOPs even on a busy carrier.
+            // Recheck after the expected NOP plus jitter, without extending
+            // the idle deadline or timing individual payload frames.
+            if c.hints && ping_due && !h.pressured {
+                let expected = h.last_nop.map_or(now, |last| (last + ping).max(now));
+                let due = expected + ping / 4;
+                if due < p {
+                    recheck = Some(due);
+                }
+            }
         } else if now >= t {
             return Err(Error::Idle);
         } else if ping_due && !c.deprioritized.load(Ordering::Relaxed) {
@@ -276,6 +287,9 @@ async fn receive(c: Arc<Core>, reader: Reader) -> Result<()> {
             let mut h = c.lock();
             h.check()?;
             h.active = true;
+            if c.hints && hdr.command() == Command::Nop {
+                h.last_nop = Some(Instant::now());
+            }
         }
         match hdr.command() {
             Command::Nop => {
