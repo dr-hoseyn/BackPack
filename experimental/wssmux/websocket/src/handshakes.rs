@@ -93,7 +93,22 @@ fn client_response_selection_and_proofs() {
     assert!(decode(&framed, Route::Data, opts, None).is_ok());
     assert!(decode(&framed, Route::Control, opts, None).is_err());
     assert!(decode(&raw, Route::Data, opts, None).is_err());
-    assert!(decode(&raw, Route::Control, opts, None).is_ok());
+    let fast = Options {
+        heartbeat_3s: true,
+        ..opts
+    };
+    let offer = format!("{ok}X-Backpack-Control-Heartbeat: 3\r\n\r\n");
+    let selected = |s: &str, o| decode(s, Route::Control, o, None).unwrap().0.heartbeat_3s;
+    assert!(selected(&offer, fast));
+    assert!(!selected(&raw, fast));
+    assert!(!selected(&offer, opts));
+    assert!(!selected(&offer.replace(": 3", ": 5"), fast));
+    assert!(
+        !validate_response(offer.as_bytes(), key, Route::Control, fast, None, false)
+            .unwrap()
+            .0
+            .heartbeat_3s
+    );
     assert!(decode(&raw, Route::Probe, opts, None).is_err());
     assert!(
         decode(

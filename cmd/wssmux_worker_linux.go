@@ -3,8 +3,11 @@
 package cmd
 
 import (
+	"bufio"
 	_ "embed"
+	"fmt"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -27,5 +30,40 @@ func openRustWorker() (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
+	releaseWorkerPages()
 	return f, nil
+}
+
+// The kernel now holds a sealed copy. Drop only complete, unmodified
+// executable-backed pages of the embedded worker from the supervisor's RSS.
+// Reload can fault them back in. Never discard an anonymous mapping (for
+// example from an executable packer), or pages shared with other Go data.
+func releaseWorkerPages() {
+	page := uintptr(os.Getpagesize())
+	base := uintptr(unsafe.Pointer(unsafe.SliceData(rustWorker)))
+	first := (base + page - 1) &^ (page - 1)
+	last := (base + uintptr(len(rustWorker))) &^ (page - 1)
+	if first >= last {
+		return
+	}
+
+	var exe unix.Stat_t
+	if unix.Stat("/proc/self/exe", &exe) != nil {
+		return
+	}
+	maps, err := os.Open("/proc/self/maps")
+	if err != nil {
+		return
+	}
+	defer maps.Close()
+	scanner := bufio.NewScanner(maps)
+	for scanner.Scan() {
+		var lo, hi uintptr
+		var perms, offset, dev string
+		var inode uint64
+		if n, _ := fmt.Sscanf(scanner.Text(), "%x-%x %s %s %s %d", &lo, &hi, &perms, &offset, &dev, &inode); n == 6 && lo <= first && hi >= last && inode == exe.Ino {
+			_ = unix.Madvise(rustWorker[first-base:last-base], unix.MADV_DONTNEED)
+			return
+		}
+	}
 }

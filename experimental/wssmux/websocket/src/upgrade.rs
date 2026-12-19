@@ -55,6 +55,8 @@ pub struct Options {
     pub floor: Option<u32>,
     pub idle: bool,
     pub admission: bool,
+    /// A secure control server promises heartbeats at most three seconds apart.
+    pub heartbeat_3s: bool,
     pub allow_raw: bool,
     pub limits: Limits,
 }
@@ -65,6 +67,7 @@ impl Default for Options {
             floor: None,
             idle: false,
             admission: false,
+            heartbeat_3s: false,
             allow_raw: false,
             limits: Limits::DATA,
         }
@@ -77,6 +80,8 @@ pub struct Negotiated {
     pub floor: Option<u32>,
     pub idle: bool,
     pub admission: bool,
+    /// A secure control server promises heartbeats at most three seconds apart.
+    pub heartbeat_3s: bool,
 }
 pub enum Carrier {
     Framed(Socket),
@@ -308,7 +313,11 @@ fn validate_response(
         floor: None,
         idle: false,
         admission: false,
+        heartbeat_3s: false,
     };
+    if path == Route::Control && secure && opts.heartbeat_3s {
+        info.heartbeat_3s = field(h, "X-Backpack-Control-Heartbeat")? == Some("3");
+    }
     if path == Route::Data {
         if let Some(s) = field(h, "X-Backpack-Mux-Version")?.filter(|s| !s.is_empty()) {
             let v = match s.parse::<u32>() {
@@ -397,6 +406,9 @@ async fn connect_inner(
         "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: wssmux-rust\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\nAuthorization: Bearer {}\r\n",
         auth.as_deref().unwrap_or(token)
     );
+    if purpose == Route::Control && link.secure && opts.heartbeat_3s {
+        req.push_str("X-Backpack-Control-Heartbeat: 3\r\n");
+    }
     if purpose == Route::Data {
         let offer = match opts.version {
             None => "1,2",
@@ -530,10 +542,19 @@ fn response(
         floor: None,
         idle: false,
         admission: false,
+        heartbeat_3s: false,
     };
     let mut raw = false;
     if path == Route::Probe {
         res.push_str("X-Backpack-Probe: 1\r\n")
+    }
+    if path == Route::Control
+        && link.secure
+        && opts.heartbeat_3s
+        && field(h, "X-Backpack-Control-Heartbeat")? == Some("3")
+    {
+        info.heartbeat_3s = true;
+        res.push_str("X-Backpack-Control-Heartbeat: 3\r\n");
     }
     if path == Route::Data {
         let binary = list(h, "Sec-WebSocket-Protocol", "binary", true)?;

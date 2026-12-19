@@ -1,6 +1,8 @@
 # WSSMux in BackPack
 
-The standard Linux amd64 and arm64 Makefile builds include the Rust engine. Existing reverse TCP TOML configurations use it by default when supported. Keep `transport = "wssmux"` on both ends. The Go launcher still handles configuration, reload, process supervision and management. The Rust worker runs the TLS, WebSocket, smux and forwarding paths. The protocol is unchanged, so the two endpoints can be upgraded independently.
+The standard Linux amd64 and arm64 Makefile builds include the Rust engine. Existing reverse TCP TOML configurations use it by default when supported. Keep `transport = "wssmux"` on both ends. The Go launcher still handles configuration, reload, process supervision and management. The Rust worker runs the TLS, WebSocket, smux and forwarding paths. The data framing is unchanged. The two endpoints can be upgraded independently.
+
+On the authenticated WSS control connection, current managed peers negotiate `X-Backpack-Control-Heartbeat: 3` during the upgrade. The server sends a heartbeat at least every three seconds and the client echoes it. Either end times out after 12 seconds of control silence. This detects a stalled path even when TCP stays open. Reconnection also depends on the configured retry interval and network availability. When the header is absent the Rust client keeps its 100-second timeout for older servers, and the Rust server retains its 10-second heartbeat and 30-second timeout.
 
 ## Build the integrated executable
 

@@ -226,6 +226,7 @@ async fn one(tcp: Tcp, is_server: bool, case: String) {
         floor: Some(4),
         idle: secure,
         admission: secure,
+        heartbeat_3s: false,
         allow_raw: case == "raw",
         limits: if case == "oversize" {
             ws::Limits::CONTROL

@@ -176,6 +176,7 @@ impl Config {
             floor: Some(floor as u32),
             idle: secure,
             admission: secure,
+            heartbeat_3s: managed && secure,
             allow_raw: true,
             ..Default::default()
         };

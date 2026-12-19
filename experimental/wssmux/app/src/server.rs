@@ -91,6 +91,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
     match pending.info().route {
         Route::Probe => Ok(()),
         Route::Control => {
+            let heartbeat_3s = pending.info().heartbeat_3s;
             let socket = pending.admit(true, &mut ctx).await?.framed()?;
             let (ask, rx) = mpsc::channel(1);
             let epoch = Arc::new(Epoch {
@@ -102,8 +103,15 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 old.end.request_stop()
             }
             pool.changed.notify_waiters();
-            let result =
-                control::channel(app, socket, &epoch.end, true, rx, mpsc::channel(1).0).await;
+            let result = control::channel(
+                app,
+                socket,
+                &epoch.end,
+                control::Peer::Client { heartbeat_3s },
+                rx,
+                mpsc::channel(1).0,
+            )
+            .await;
             epoch.end.request_stop();
             let mut state = pool.state.lock().unwrap();
             if state

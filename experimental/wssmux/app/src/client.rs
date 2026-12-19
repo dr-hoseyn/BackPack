@@ -108,7 +108,11 @@ async fn data(app: Arc<App>, mut stop: Stop) -> Result<()> {
     Ok(())
 }
 async fn generation(app: Arc<App>) -> Result<()> {
-    let socket = dial(&app, "/channel", app.halt.token()).await?.framed()?;
+    let up = dial(&app, "/channel", app.halt.token()).await?;
+    let peer = control::Peer::Server {
+        heartbeat_3s: up.info.heartbeat_3s,
+    };
+    let socket = up.framed()?;
     let (demand, mut rx) = mpsc::channel(app.cfg.sessions);
     let mut tasks = JoinSet::new();
     let epoch = owner();
@@ -141,7 +145,7 @@ async fn generation(app: Arc<App>) -> Result<()> {
             }
         }
     };
-    let work = control::channel(&app, socket, &epoch, false, mpsc::channel(1).1, demand);
+    let work = control::channel(&app, socket, &epoch, peer, mpsc::channel(1).1, demand);
     let result = match either(work, pool).await {
         Side::First(r) => r,
         _ => Ok(()),
