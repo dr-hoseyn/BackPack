@@ -148,7 +148,28 @@ async fn generation(app: Arc<App>) -> Result<()> {
     };
     epoch.request_stop();
     finish(&mut tasks).await;
+    // A Go hub can shut down without a WebSocket close frame. Only
+    // classify disconnects here, after the control handshake succeeded.
+    if app.cfg.managed
+        && let Err(err) = &result
+        && let Some(ws_err) = err.downcast_ref::<ws::Error>()
+        && peer_disconnected(ws_err)
+    {
+        if !app.halt.token().requested() {
+            eprintln!("WSSMux control connection closed; reconnecting");
+        }
+        return Ok(());
+    }
     result
+}
+
+fn peer_disconnected(err: &ws::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    match err {
+        ws::Error::Closed | ws::Error::Truncated => true,
+        ws::Error::Io(e) => matches!(e.kind(), BrokenPipe | ConnectionReset | UnexpectedEof),
+        _ => false,
+    }
 }
 pub async fn connect(app: Arc<App>) -> Result<()> {
     let mut stop = app.halt.token();
@@ -169,4 +190,23 @@ pub async fn connect(app: Arc<App>) -> Result<()> {
         let _ = stop.until(sleep(Duration::from_millis(400))).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_transport_disconnects_resume_normally() {
+        assert!(peer_disconnected(&ws::Error::Truncated));
+        assert!(peer_disconnected(&ws::Error::Io(
+            ErrorKind::UnexpectedEof.into()
+        )));
+        assert!(!peer_disconnected(&ws::Error::Io(
+            ErrorKind::TimedOut.into()
+        )));
+        assert!(!peer_disconnected(&ws::Error::Protocol(1002)));
+        assert!(!peer_disconnected(&ws::Error::Authentication));
+    }
 }
