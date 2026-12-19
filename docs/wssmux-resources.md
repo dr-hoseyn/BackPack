@@ -270,6 +270,6 @@ TLS و بافرهای سوکت بستگی دارد.
 
 Last verified against Backpack v1.30.0 (2026-12-15)
 
-## Experimental implementation
+## Default Linux engine
 
-The [standalone Rust workspace](../experimental/wssmux/README.md) includes loopback compatibility checks and comparison data. BackPack continues to use the Go implementation by default.
+Linux amd64 and arm64 Makefile builds embed the Rust WSSMux worker. See [selection, limits and Go rollback](../experimental/wssmux/README.md) before comparing resource use. The Go diagnostic overlay continues to target the Go path.

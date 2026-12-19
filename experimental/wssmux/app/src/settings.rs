@@ -31,6 +31,19 @@ fn certs(name: &str) -> Result<Vec<CertificateDer<'static>>> {
         Ok(vec![CertificateDer::from(b)])
     }
 }
+// Managed workers read private material from their supervisor before the
+// admin reader starts. Never accept passwords or generated keys in argv.
+fn field(input: &mut impl std::io::Read, max: usize) -> Result<Vec<u8>> {
+    let mut size = [0; 4];
+    input.read_exact(&mut size)?;
+    let len = u32::from_be_bytes(size) as usize;
+    if len == 0 || len > max {
+        return Err("invalid supervisor field length".into());
+    }
+    let mut data = vec![0; len];
+    input.read_exact(&mut data)?;
+    Ok(data)
+}
 pub enum Security {
     Plain,
     Listen(Server),
@@ -46,7 +59,12 @@ pub struct Config {
     pub raw: bool,
     pub opts: ws::Options,
     pub maps: Vec<(SocketAddr, String)>,
-    pub allowed: Vec<String>,
+    pub allowed: Option<Vec<String>>,
+    pub managed: bool,
+    pub frame: u16,
+    pub receive: u32,
+    pub stream: u32,
+    pub dial: u64,
     pub max: usize,
     pub sessions: usize,
     pub per: usize,
@@ -65,7 +83,13 @@ impl Config {
         }
         let server = role == "server";
         let hub: SocketAddr = required("HUB")?.parse()?;
-        let token = required("TOKEN")?;
+        let managed = env::args().nth(2).as_deref() == Some("--supervised");
+        let mut input = std::io::stdin().lock();
+        let token = if managed {
+            String::from_utf8(field(&mut input, 4096)?)?
+        } else {
+            required("TOKEN")?
+        };
         if token.len() > 4096 || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("invalid token".into());
         }
@@ -87,7 +111,19 @@ impl Config {
             "ws" => (false, false),
             _ => return Err("bad mode".into()),
         };
-        let security = if !secure {
+        if managed && (!secure || value("ADMIN", "0") != "1") {
+            return Err("supervised mode requires WSS and an admin pipe".into());
+        }
+        let security = if managed && server && value("CERT", "").is_empty() {
+            let cert = CertificateDer::from(field(&mut input, 65536)?);
+            let key = PrivateKeyDer::try_from(field(&mut input, 65536)?)?;
+            Security::Listen(Server::new(vec![cert], key, tls, false)?)
+        } else if managed && !server && bound && value("CA", "").is_empty() {
+            Security::Dial(Client::from_authenticated_probe(field(
+                &mut input,
+                1024 * 1024,
+            )?)?)
+        } else if !secure {
             Security::Plain
         } else if server {
             let b = fs::read(required("KEY")?)?;
@@ -128,10 +164,12 @@ impl Config {
                 maps.push((addr.parse()?, target.into()))
             }
         }
-        let allowed = if role == "client" {
-            required("ALLOW")?.split(';').map(String::from).collect()
+        // BackPack reverse TCP gets the target from its authenticated server.
+        // Standalone clients always require the explicit exact-match list.
+        let allowed = if role == "client" && !managed {
+            Some(required("ALLOW")?.split(';').map(String::from).collect())
         } else {
-            vec![]
+            None
         };
         let opts = ws::Options {
             version,
@@ -152,6 +190,11 @@ impl Config {
             opts,
             maps,
             allowed,
+            managed,
+            frame: MuxConfig::frame_size(number("FRAME", 32768, 65536)? as u32, secure)?,
+            receive: number("RECV", 32 << 20, i32::MAX as usize)? as u32,
+            stream: number("STREAM", 16 << 20, i32::MAX as usize)? as u32,
+            dial: number("DIAL", 10, 86400)? as u64,
             max,
             sessions,
             per,

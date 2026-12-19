@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use tokio::time::Instant;
 
-async fn exact(stream: &Stream, mut buf: &mut [u8]) -> Result<()> {
+pub(super) async fn exact(stream: &Stream, mut buf: &mut [u8]) -> Result<()> {
     while !buf.is_empty() {
         let n = stream.read(buf).await?;
         if n == 0 {
@@ -13,7 +13,7 @@ async fn exact(stream: &Stream, mut buf: &mut [u8]) -> Result<()> {
     }
     Ok(())
 }
-pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<Tcp> {
+pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<()> {
     let mut len = [0; 2];
     let target = timeout(Duration::from_secs(15), async {
         exact(stream, &mut len).await?;
@@ -22,10 +22,23 @@ pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<Tcp> {
         Result::Ok(String::from_utf8(bytes)?)
     })
     .await??;
-    if !app.cfg.allowed.contains(&target) || target.contains("://") {
+    if app.cfg.managed
+        && let Some(addr) = target.strip_prefix("udp://")
+    {
+        return Box::pin(super::datagram::relay(stream, addr, app.cfg.dial)).await;
+    }
+    if app
+        .cfg
+        .allowed
+        .as_ref()
+        .is_some_and(|allowed| !allowed.contains(&target))
+        || target.contains("://")
+        || target.is_empty()
+        || target.chars().any(char::is_control)
+    {
         return Err("target not allowed".into());
     }
-    timeout(Duration::from_secs(10), async {
+    let tcp = timeout(Duration::from_secs(app.cfg.dial), async {
         for entry in target.split('|').map(str::trim).filter(|s| !s.is_empty()) {
             let addr = match entry.parse::<u16>() {
                 Ok(p) => format!("127.0.0.1:{p}"),
@@ -34,14 +47,15 @@ pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<Tcp> {
             if let Ok(choices) = tokio::net::lookup_host(&addr).await {
                 for dst in choices.take(8) {
                     if let Ok(tcp) = Tcp::connect(dst, &mut scope(stop.clone(), 3)).await {
-                        return Ok(tcp);
+                        return Result::Ok(tcp);
                     }
                 }
             }
         }
         Err("backend unavailable".into())
     })
-    .await?
+    .await??;
+    bridge(tcp, stream, stop, app).await
 }
 fn proxy(src: SocketAddr, dst: SocketAddr) -> Result<Vec<u8>> {
     let mut out = b"\r\n\r\n\0\r\nQUIT\n\x21".to_vec();

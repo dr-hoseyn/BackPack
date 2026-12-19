@@ -1,0 +1,105 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"strings"
+	"testing"
+
+	"github.com/backpack/backpack/config"
+)
+
+func nativeConfig() *config.Config {
+	cfg := new(config.Config)
+	cfg.Server.Transport = config.WSSMUX
+	cfg.Server.BindAddr = ":8443"
+	cfg.Server.Ports = []string{"8080-8081", "[::1]:8090=127.0.0.1:8089"}
+	cfg.Server.Token = "test-only-private-token"
+	cfg.Client.Transport = config.WSSMUX
+	cfg.Client.RemoteAddr = "127.0.0.1:8443"
+	cfg.Client.Token = cfg.Server.Token
+	applyDefaults(cfg)
+	return cfg
+}
+
+func TestWSSMuxDefaultRustPlan(t *testing.T) {
+	cfg := nativeConfig()
+	cfg.Server.MaxConnections = 512
+	cfg.Server.WSSMuxMaxSessions = 8
+	cfg.Server.MuxVersion = 2
+	cfg.Server.ProxyProtocol = true
+	cfg.Server.MaxReceiveBuffer = 16 << 20
+	cfg.Server.MaxStreamBuffer = 8 << 20
+	cfg.Server.SO_RCVBUF = 8 << 20
+	plan, reason := planWSSMux(cfg, "server")
+	if plan == nil {
+		t.Fatal(reason)
+	}
+	env, private, err := plan.inputs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := strings.Join(env, "\n")
+	for _, want := range []string{"W7_HUB=[::]:8443", "W7_MAP=[::]:8080=8080;[::]:8081=8081;[::1]:8090=127.0.0.1:8089", "W7_SESSIONS=8", "W7_LIMIT=512", "W7_PROXY=1", "W7_VERSION=2", "W7_RECV=16777216", "W7_STREAM=8388608"} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(settings, cfg.Server.Token) {
+		t.Fatal("token in environment")
+	}
+	buf := bytes.NewReader(private)
+	for i := range 3 {
+		var n uint32
+		if err := binary.Read(buf, binary.BigEndian, &n); err != nil || n < 1 || int(n) > buf.Len() {
+			t.Fatalf("invalid field %d", i)
+		}
+		value := make([]byte, n)
+		if _, err := buf.Read(value); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && string(value) != cfg.Server.Token {
+			t.Fatal("token not supplied")
+		}
+	}
+	if buf.Len() != 0 {
+		t.Fatal("unexpected data in admin input")
+	}
+	client, reason := planWSSMux(cfg, "client")
+	if client == nil || client.probe == nil || client.probe.AllowLegacyServer {
+		t.Fatalf("missing authenticated probe %q", reason)
+	}
+	cfg.Client.WSSCAFile = "trusted.pem"
+	client, reason = planWSSMux(cfg, "client")
+	if client == nil || client.probe != nil || !strings.Contains(strings.Join(client.env, "\n"), "W7_CA=trusted.pem") {
+		t.Fatalf("explicit CA lost %q", reason)
+	}
+}
+
+func TestWSSMuxCompatibilitySelection(t *testing.T) {
+	for _, test := range []struct {
+		name, role string
+		change     func(*config.Config)
+	}{
+		{"hybrid", "client", func(c *config.Config) { c.Client.Transport = config.WSSMUXMPTCP }},
+		{"plain", "server", func(c *config.Config) { c.Server.Transport = config.WSMUX }},
+		{"legacy", "client", func(c *config.Config) { c.Client.WSSAllowLegacyServer = true }},
+		{"failover", "client", func(c *config.Config) { c.Client.FallbackAddrs = []string{"localhost:8444"} }},
+		{"proxy", "client", func(c *config.Config) { c.Client.Proxy = "socks5://localhost:9000" }},
+		{"limits", "server", func(c *config.Config) { c.Server.BandwidthMbps = 5 }},
+		{"acme", "server", func(c *config.Config) { c.Server.ACMEDomain = "test.local" }},
+		{"pinned", "client", func(c *config.Config) { c.Client.SOPinTCP = true }},
+		{"range", "server", func(c *config.Config) { c.Server.Ports = []string{"1-300"} }},
+		{"malformed", "server", func(c *config.Config) { c.Server.Ports = []string{"5000=8000;127.0.0.1:6000=8001"} }},
+		{"udp", "server", func(c *config.Config) { on := true; c.Server.AcceptUDP = &on }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := nativeConfig()
+			test.change(cfg)
+			if p, _ := planWSSMux(cfg, test.role); p != nil {
+				t.Fatal("unsupported configuration selected Rust")
+			}
+		})
+	}
+}

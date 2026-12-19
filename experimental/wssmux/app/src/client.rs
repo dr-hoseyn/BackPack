@@ -1,7 +1,7 @@
 use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 pub async fn dial(app: &App, path: &str, stop: Stop) -> Result<ws::Upgraded> {
-    let mut ctx = scope(stop, 10);
+    let mut ctx = scope(stop, app.cfg.dial);
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     let tcp = Tcp::connect(app.cfg.hub, &mut ctx).await?;
@@ -94,10 +94,7 @@ async fn data(app: Arc<App>, mut stop: Stop) -> Result<()> {
             let _lease = permit;
             let token = alive.clone();
             let result = alive
-                .until(async {
-                    let tcp = relay::backend(&app, &stream, token.clone()).await?;
-                    relay::bridge(tcp, &stream, token, &app).await
-                })
+                .until(async { relay::backend(&app, &stream, token).await })
                 .await;
             if let Ok(Err(_e)) = result {
                 #[cfg(feature = "diagnostics")]
@@ -159,6 +156,11 @@ pub async fn connect(app: Arc<App>) -> Result<()> {
         if let Err(_e) = generation(app.clone()).await {
             #[cfg(feature = "diagnostics")]
             eprintln!("control ended {_e}");
+        }
+        // Re-enter the supervisor on control loss so DNS and any peer
+        // certificate pin are refreshed through a new authenticated probe.
+        if app.cfg.managed {
+            break;
         }
         let _ = stop.until(sleep(Duration::from_millis(400))).await;
     }

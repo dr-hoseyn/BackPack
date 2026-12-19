@@ -17,11 +17,14 @@ pub async fn channel(
     let (tx, mut rx) = mpsc::channel(16);
     let watch = async {
         let mut buf = [0; 1024];
-        let mut gap = Duration::from_secs(30);
+        // The Go server can use a 40s heartbeat. Give a managed client
+        // room for two such intervals, including the first one.
+        let bound = if app.cfg.managed && !server { 100 } else { 30 };
+        let mut gap = Duration::from_secs(bound);
         let mut last = tokio::time::Instant::now();
         let mut gaps = std::collections::VecDeque::with_capacity(4);
         loop {
-            let mut deadline = scope(session.token(), 30);
+            let mut deadline = scope(session.token(), bound);
             let mut size = 0;
             let mut first = 0;
             let mut binary = false;
@@ -47,7 +50,7 @@ pub async fn channel(
                     break;
                 }
             }
-            if !server {
+            if !server && !app.cfg.managed {
                 if gaps.len() == 4 {
                     gaps.pop_front();
                 }

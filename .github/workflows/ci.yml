@@ -645,8 +645,25 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare Rust WSSMux builds
+        working-directory: experimental/wssmux
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          python3 -m pip install --target "$RUNNER_TEMP/zig-tools" ziglang==0.15.2
+          echo "$RUNNER_TEMP/zig-tools/ziglang" >> "$GITHUB_PATH"
+
       - name: Build both architectures
         run: make release
+
+      - name: Verify the embedded WSSMux server and client
+        run: |
+          python3 -B experimental/wssmux/interop/backpack.py dist/backpack-linux-amd64
+          cd experimental/wssmux
+          go run ./interop/testdata/keygen/main.go
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace -- --test-threads=1
+          python3 -B interop/check.py
 
       - uses: actions/upload-artifact@v7
         with:

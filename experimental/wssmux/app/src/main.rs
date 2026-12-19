@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod client;
 mod control;
+mod datagram;
 mod relay;
 mod server;
 mod settings;
@@ -89,6 +90,9 @@ impl App {
     fn start(&self, up: ws::Upgraded, role: Role) -> Result<Arc<Session>> {
         let mut cfg = MuxConfig::new(up.info.version, self.cfg.secure());
         cfg.max_streams = self.cfg.max.max(self.cfg.per);
+        cfg.frame = self.cfg.frame;
+        cfg.receive = self.cfg.receive;
+        cfg.stream = self.cfg.stream;
         cfg.policy = wssmux_smux::Policy::Short;
         let s = Arc::new(Session::start(up, role, cfg)?);
         let mut all = self.sessions.lock().unwrap();

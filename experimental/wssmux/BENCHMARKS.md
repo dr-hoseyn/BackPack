@@ -1,6 +1,6 @@
 # WSSMux comparison on Linux loopback
 
-The Rust workspace contains Air. Direct is the prior baseline. Lean uses the same relay changes as Air without the compact short-message grouping. The [patches](variants/) each start from Air. BackPack still uses Go. Keep rollout on hold pending larger samples and real-route validation.
+The Rust workspace contains Air. Direct is the prior baseline. Lean uses the same relay changes as Air without the compact short-message grouping. The [patches](variants/) each start from Air. The integrated Linux builds now default to Rust for supported configurations. These standalone measurements predate integration and exclude the Go supervisor. Real-route validation is still pending.
 
 ## Historical measurements
 

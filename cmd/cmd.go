@@ -208,6 +208,10 @@ func runEngine(cfg *config.Config, ctx context.Context, configPath string, apply
 		stopMetrics := startMetrics(ctx, configPath, string(cfg.Server.Transport), "server")
 		defer stopMetrics()
 
+		if runRustWSSMux(ctx, cfg, "server") {
+			return
+		}
+
 		srv := server.NewServer(&cfg.Server, ctx) // server
 		reportZeroCopy(ctx)
 		// Start blocks until its own context ends and everything it owns has
@@ -227,6 +231,10 @@ func runEngine(cfg *config.Config, ctx context.Context, configPath string, apply
 
 		stopMetrics := startMetrics(ctx, configPath, string(cfg.Client.Transport), "client")
 		defer stopMetrics()
+
+		if runRustWSSMux(ctx, cfg, "client") {
+			return
+		}
 
 		clnt := client.NewClient(&cfg.Client, ctx) // client
 		reportZeroCopy(ctx)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -314,4 +315,42 @@ func serverProof(r *http.Request, token string, simpleAuth bool) http.Header {
 		return nil
 	}
 	return http.Header{network.WSSServerProofHeader: {answer}}
+}
+
+// WSSMuxTCPMappings expands the same reverse port grammar for the native worker.
+// Decline configurations the worker cannot represent without changing semantics.
+func WSSMuxTCPMappings(ports []string) ([]string, error) {
+	var rules []string
+	for _, spec := range ports {
+		left, right, _ := strings.Cut(spec, "=")
+		target := strings.TrimSpace(right)
+		if strings.ContainsAny(target, ";=\r\n") || strings.Contains(target, "://") {
+			return nil, fmt.Errorf("unsupported target syntax")
+		}
+		listens, err := expandListenSpec(left)
+		if err != nil || len(listens)+len(rules) > 256 {
+			return nil, fmt.Errorf("unsupported listener range")
+		}
+		for _, l := range listens {
+			dst := target
+			if dst == "" {
+				dst = l.port
+			}
+			if _, _, err := network.ResolveRemoteAddr(dst); err != nil || len(dst) > 65535 {
+				return nil, fmt.Errorf("unsupported target")
+			}
+			addr := l.addr
+			if strings.HasPrefix(addr, ":") {
+				addr = "[::]" + addr
+			}
+			if _, err := netip.ParseAddrPort(addr); err != nil {
+				return nil, fmt.Errorf("non-literal listener")
+			}
+			rules = append(rules, addr+"="+dst)
+		}
+	}
+	if len(rules) == 0 || len(strings.Join(rules, ";")) > 120000 {
+		return nil, fmt.Errorf("unsupported mapping size")
+	}
+	return rules, nil
 }

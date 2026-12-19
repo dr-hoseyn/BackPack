@@ -1,6 +1,33 @@
-# Experimental WSSMux reverse TCP service
+# WSSMux in BackPack
 
-This workspace builds an independent Rust server, client and probe. The main BackPack build still uses Go. The Rust executable implements the tested reverse TCP path only. Keep it in an isolated lab while recovery, tail latency and real-network performance remain under review.
+The standard Linux amd64 and arm64 Makefile builds include the Rust engine. Existing reverse TCP TOML configurations use it by default when supported. Keep `transport = "wssmux"` on both ends. The Go launcher still handles configuration, reload, process supervision and management. The Rust worker runs the TLS, WebSocket, smux and forwarding paths. The protocol is unchanged, so the two endpoints can be upgraded independently.
+
+## Build the integrated executable
+
+From the repository root, install the Go toolchain specified in go.mod, rustup and Zig 0.15.2 on PATH. The workspace pins the Rust toolchain. The build uses Zig for musl C dependencies and rust-lld for the final worker. It embeds the worker into a single executable. No Rust toolchain or separate worker installation is needed on the target machine.
+
+```sh
+(cd experimental/wssmux && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
+make build
+python3 -B experimental/wssmux/interop/backpack.py ./backpack
+./backpack -c /path/to/tunnel.toml
+```
+
+The Python check starts disposable loopback tunnels with normal TOML configurations. It checks wrong-token rejection, TCP payloads, recovery after server replacement and mixed Go/Rust peers, including UDP from a Go server. Run in an isolated Linux test environment.
+
+### Selection and rollback
+
+At info level the process logs `wssmux engine=rust` or `wssmux engine=go` with a reason. Set `BP_WSSMUX_ENGINE=go` on either endpoint and restart it to use the previous engine. A plain `go build .` remains a Go-only build, as do the other release architectures. The Go reference constructors used by the standalone comparison fixtures also remain Go.
+
+The Rust path covers ordinary reverse TCP, mux auto/v1/v2, explicit or generated server certificates, edge IP and server name, certificate files, port ranges, PROXY v2, half-close, frame and window sizes, session caps and connection limits. A server forwarding UDP uses Go. The supervised Rust client accepts the existing UDP target format from that server. Advanced transport options including MPTCP, ACME, fallback chains, multiple endpoints, per-route overrides, legacy-server authentication, aggressive pool growth, bandwidth shaping, socket pinning, sniffer, custom outbound interfaces and proxies retain Go. System trust alone for simple authentication also selects Go. Other protocols retain their existing dispatch.
+
+A managed client follows the reverse tunnel's authenticated server-selected target policy. The standalone client still requires W7_ALLOW. For default token-bound connections without an explicit CA, the launcher first authenticates a WSSMux probe with the existing exporter proof. It pins the resulting leaf for the worker generation. Rust checks the TLS handshake signature, exact pin and exporter proof. Reconnection repeats the authenticated probe. An explicitly configured CA uses Rust's configured roots and hostname checks. Only the current file contents are loaded, so reload after certificate changes. The worker receives secrets through a private pipe. Failure of an authentication check does not switch engines or disable verification.
+
+### Operational limits
+
+The launcher executes a sealed anonymous file via Linux memfd and /proc/self/fd. A kernel that cannot create or seal it keeps Go. An execution denial is logged as a worker startup failure. The worker exits on supervisor pipe closure. Limits are 256 expanded mappings, 1,024 carriers and 65,536 concurrent users. A zero Go connection limit selects the worker cap. The default client ceiling is 32 times the configured pool, capped at 1,024. The Rust scheduler, heartbeat, socket tuning and queue policies are engine-specific. The launcher metrics do not aggregate child CPU, RSS or all per-stream counters. Measure the complete service cgroup when comparing resource use. Review [the earlier lab measurements](BENCHMARKS.md) separately from the integrated runtime.
+
+## Standalone workspace
 
 The protocol crate defines wire formats. The engine owns lifecycle and limits. Transport and websocket implement the TCP, TLS and upgrade paths. The smux crate implements multiplexing, credit and scheduling. The app combines these into a service with bounded relay buffers. See [measurements and limitations](BENCHMARKS.md) for the Air build and alternatives.
 

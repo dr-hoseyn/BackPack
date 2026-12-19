@@ -1,4 +1,5 @@
 //! TLS for a verified HTTP/1.1 endpoint. No permissive verifier or downgrade path.
+mod pin;
 use super::{Rx, Scope, Secure, Tcp, Tx, split_secure};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig, SupportedProtocolVersion,
