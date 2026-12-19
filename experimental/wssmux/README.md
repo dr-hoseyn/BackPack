@@ -94,7 +94,7 @@ Use a distinct secret and a valid certificate and key for any separate lab. Avoi
 | W7_CERT, W7_KEY | Server certificate chain and unencrypted private key files. Use PEM or a single DER item per file |
 | W7_CA, W7_NAME | Client and probe trust anchors, expected name or IP. Defaults to hub IP for the name |
 | W7_MAP | Server rules such as `127.0.0.1:8000=8080`, up to 256 separated by semicolons |
-| W7_ALLOW | Client exact target strings separated by semicolons. A single target may contain pipe-separated TCP alternatives. Authorize the complete string |
+| W7_ALLOW | Client exact target strings separated by semicolons. A single target may contain pipe-separated TCP alternatives. For a dual-stack hostname the resolver's first address family starts immediately. The other starts on failure or after 250 ms, shortened to half the remaining budget when necessary. Authorize the complete string |
 | W7_MODE, W7_TLS | Default wss with exporter authentication. simple uses verified TLS without exporter binding. ws is explicit cleartext for an isolated test. TLS accepts both, 12 or 13 |
 | W7_VERSION, W7_RAW | auto, 1 or 2. Client RAW=1 requests legacy operation without a binary subprotocol offer. Default 0 |
 | W7_POOL, W7_SESSIONS, W7_PER | Floor 1, ceiling 4 carriers (at most 1024), assignment limit 4096 per carrier (at most 65536) |

@@ -155,13 +155,56 @@ async fn dial_backend(entry: &str, stop: &Stop, budget: Deadline) -> Result<Tcp>
         let limit = budget.capped(Duration::from_secs(3));
         return Ok(Tcp::connect(dst, &mut Scope::new(stop.clone(), limit)).await?);
     }
+    // Keep resolver and dual-stack state off numeric connections.
+    Box::pin(dial_hostname(entry, stop, budget)).await
+}
+
+async fn dial_hostname(entry: &str, stop: &Stop, budget: Deadline) -> Result<Tcp> {
     let addrs: Vec<_> = budget
         .run(tokio::net::lookup_host(entry))
         .await??
         .take(8)
         .collect();
-    for (pos, &dst) in addrs.iter().enumerate() {
-        let share = attempt(budget.remaining(), addrs.len() - pos);
+    let ipv4 = addrs.first().ok_or("no backend addresses")?.is_ipv4();
+    let primary = dial_family(&addrs, ipv4, stop, budget);
+    if addrs.iter().all(|addr| addr.is_ipv4() == ipv4) {
+        return primary.await;
+    }
+    let delay = Duration::from_millis(250).min(budget.remaining() / 2);
+    race_families(primary, dial_family(&addrs, !ipv4, stop, budget), delay).await
+}
+
+// Only race addresses for the same hostname. The winning TCP connection
+// receives application bytes after both dial futures have been dropped.
+async fn race_families<T>(
+    primary: impl Future<Output = Result<T>>,
+    fallback: impl Future<Output = Result<T>>,
+    delay: Duration,
+) -> Result<T> {
+    let mut primary = pin!(primary);
+    match timeout(delay, &mut primary).await {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(_)) => return fallback.await,
+        Err(_) => {}
+    }
+    let mut fallback = pin!(fallback);
+    match either(&mut primary, &mut fallback).await {
+        Side::First(Ok(value)) | Side::Second(Ok(value)) => Ok(value),
+        Side::First(Err(_)) => fallback.await,
+        Side::Second(Err(_)) => primary.await,
+    }
+}
+
+async fn dial_family(
+    addrs: &[SocketAddr],
+    ipv4: bool,
+    stop: &Stop,
+    budget: Deadline,
+) -> Result<Tcp> {
+    let choices = addrs.iter().filter(|addr| addr.is_ipv4() == ipv4);
+    let count = choices.clone().count();
+    for (pos, &dst) in choices.enumerate() {
+        let share = attempt(budget.remaining(), count - pos);
         if share.is_zero() || stop.requested() {
             break;
         }
@@ -404,6 +447,70 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dual_stack_dial_uses_first_success_and_cancels_the_loser() {
+        use super::*;
+        runtime(RuntimeConfig::new(1, 2).unwrap())
+            .unwrap()
+            .block_on(async {
+                let delay = Duration::from_millis(10);
+                let first = race_families(
+                    async { Ok(1) },
+                    async { panic!("unnecessary fallback") },
+                    delay,
+                );
+                assert_eq!(first.await.unwrap(), 1);
+                let early = race_families(
+                    async { Err("refused".into()) },
+                    async { Ok(2) },
+                    Duration::from_secs(30),
+                );
+                assert_eq!(
+                    timeout(Duration::from_secs(2), early)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    2
+                );
+                let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+                let stalled = race_families(
+                    async move {
+                        receiver.await?;
+                        Ok(1)
+                    },
+                    async { Ok(2) },
+                    delay,
+                );
+                assert_eq!(
+                    timeout(Duration::from_secs(2), stalled)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    2
+                );
+                assert!(sender.is_closed());
+                let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+                let recovered = race_families(
+                    async move {
+                        receiver.await?;
+                        Ok(1)
+                    },
+                    async move {
+                        sender.send(()).unwrap();
+                        Err("fallback refused".into())
+                    },
+                    delay,
+                );
+                assert_eq!(
+                    timeout(Duration::from_secs(2), recovered)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    1
+                );
+            });
+    }
+
     #[test]
     fn backend_timeout_preserves_fallback_and_cooldown() {
         use super::*;
