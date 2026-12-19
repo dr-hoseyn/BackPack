@@ -98,6 +98,7 @@ Use a distinct secret and a valid certificate and key for any separate lab. Avoi
 | W7_MODE, W7_TLS | Default wss with exporter authentication. simple uses verified TLS without exporter binding. ws is explicit cleartext for an isolated test. TLS accepts both, 12 or 13 |
 | W7_VERSION, W7_RAW | auto, 1 or 2. Client RAW=1 requests legacy operation without a binary subprotocol offer. Default 0 |
 | W7_POOL, W7_SESSIONS, W7_PER | Floor 1, ceiling 4 carriers (at most 1024), assignment limit 4096 per carrier (at most 65536) |
+| W7_DIAL | TCP backend connection budget in seconds, default 10. Sequential alternatives share the remaining time. Each gets at most 3 seconds. A failed member moves to the end of the rotation for 10 seconds. Retries prefer an untried member that previously accepted a connection |
 | W7_LIMIT, W7_WORKERS | Process admission 4096 (at most 65536), runtime workers 2 (at most 128) |
 | W7_HALF, W7_PROXY | Half-close idle timeout in seconds 0–86400, zero disables it. PROXY=1 prepends v2 on the server. Use only with a compatible backend |
 | W7_ADMIN | Default 0. With 1 send one local line for status, drain or stop. EOF acts as stop. Drain waits up to five seconds before cancellation |

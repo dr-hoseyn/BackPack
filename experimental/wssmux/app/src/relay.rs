@@ -20,7 +20,13 @@ pub(super) struct Backends(Mutex<std::collections::HashMap<String, Group>>);
 #[derive(Default)]
 struct Group {
     next: usize,
-    retry: Vec<Option<Instant>>,
+    members: Vec<Member>,
+}
+#[derive(Clone, Copy)]
+enum Member {
+    Unknown,
+    Connected,
+    RetryAt(Instant),
 }
 impl Backends {
     fn order(&self, key: &str, count: usize) -> Vec<usize> {
@@ -30,17 +36,29 @@ impl Backends {
             groups.remove(&victim);
         }
         let group = groups.entry(key.to_owned()).or_default();
-        group.retry.resize(count, None);
+        group.members.resize(count, Member::Unknown);
         let now = Instant::now();
         let mut order: Vec<_> = (0..count).map(|i| (group.next + i) % count).collect();
         // Keep failed members as last-resort choices during cooldown.
-        order.sort_by_key(|&i| group.retry[i].is_some_and(|t| t > now));
+        order.sort_by_key(|&i| matches!(group.members[i], Member::RetryAt(t) if t > now));
         group.next = (order[0] + 1) % count;
         order
     }
-    fn record(&self, key: &str, index: usize, ok: bool) {
+    fn record(&self, key: &str, index: usize, ok: bool, remaining: &mut [usize]) {
         if let Some(group) = self.0.lock().unwrap().get_mut(key) {
-            group.retry[index] = (!ok).then(|| Instant::now() + Duration::from_secs(10));
+            if ok {
+                group.members[index] = Member::Connected;
+                return;
+            }
+            group.members[index] = Member::RetryAt(Instant::now() + Duration::from_secs(10));
+            // Another stream may have found a working member during our dial.
+            // Reorder only untried choices. Leave initial rotation untouched.
+            if let Some(pos) = remaining
+                .iter()
+                .position(|&i| matches!(group.members[i], Member::Connected))
+            {
+                remaining[..=pos].rotate_right(1);
+            }
         }
     }
 }
@@ -70,41 +88,86 @@ pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<()> {
     {
         return Err("target not allowed".into());
     }
-    let tcp = timeout(Duration::from_secs(app.cfg.dial), async {
-        let mut choices = target
-            .split('|')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .take(32);
-        let first = choices.next().ok_or("empty backend list")?;
-        let Some(second) = choices.next() else {
-            return dial_backend(first, &stop).await;
-        };
+    let budget =
+        Deadline::after(Duration::from_secs(app.cfg.dial)).ok_or("invalid dial deadline")?;
+    let mut choices = target
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(32);
+    let first = choices.next().ok_or("empty backend list")?;
+    let tcp = if let Some(second) = choices.next() {
         let entries: Vec<_> = [first, second].into_iter().chain(choices).collect();
-        for index in app.backends.order(&target, entries.len()) {
-            let result = timeout(Duration::from_secs(3), dial_backend(entries[index], &stop)).await;
-            let tcp = result.ok().and_then(Result::ok);
-            app.backends.record(&target, index, tcp.is_some());
+        app.backends
+            .connect(&target, entries.len(), budget, |index, limit| {
+                dial_backend(entries[index], &stop, limit)
+            })
+            .await?
+    } else {
+        dial_backend(first, &stop, budget).await?
+    };
+    bridge(tcp, stream, stop, app).await
+}
+
+// Share the remaining time, so an early timeout cannot consume the
+// entire dial budget. Fast failures leave more time for later choices.
+fn attempt(remaining: Duration, count: usize) -> Duration {
+    (remaining / count as u32).min(Duration::from_secs(3))
+}
+
+impl Backends {
+    async fn connect<T, F: Future<Output = Result<T>>>(
+        &self,
+        key: &str,
+        count: usize,
+        budget: Deadline,
+        dial: impl Fn(usize, Deadline) -> F,
+    ) -> Result<T> {
+        let mut order = self.order(key, count);
+        for pos in 0..count {
+            let index = order[pos];
+            let share = attempt(budget.remaining(), count - pos);
+            if share.is_zero() {
+                break;
+            }
+            let limit = budget.capped(share);
+            let tcp = limit
+                .run(dial(index, limit))
+                .await
+                .ok()
+                .and_then(Result::ok);
+            self.record(key, index, tcp.is_some(), &mut order[pos + 1..]);
             if let Some(tcp) = tcp {
                 return Ok(tcp);
             }
         }
         Err("backend unavailable".into())
-    })
-    .await??;
-    bridge(tcp, stream, stop, app).await
+    }
 }
 
-async fn dial_backend(entry: &str, stop: &Stop) -> Result<Tcp> {
-    let addr = match entry.parse::<u16>() {
-        Ok(p) => format!("127.0.0.1:{p}"),
-        Err(_) => entry.to_owned(),
-    };
-    if let Ok(choices) = tokio::net::lookup_host(&addr).await {
-        for dst in choices.take(8) {
-            if let Ok(tcp) = Tcp::connect(dst, &mut scope(stop.clone(), 3)).await {
-                return Result::Ok(tcp);
-            }
+async fn dial_backend(entry: &str, stop: &Stop, budget: Deadline) -> Result<Tcp> {
+    // The usual single IP or local port needs neither DNS nor a String.
+    let literal = entry
+        .parse::<u16>()
+        .map(|p| SocketAddr::from(([127, 0, 0, 1], p)))
+        .or_else(|_| entry.parse::<SocketAddr>());
+    if let Ok(dst) = literal {
+        let limit = budget.capped(Duration::from_secs(3));
+        return Ok(Tcp::connect(dst, &mut Scope::new(stop.clone(), limit)).await?);
+    }
+    let addrs: Vec<_> = budget
+        .run(tokio::net::lookup_host(entry))
+        .await??
+        .take(8)
+        .collect();
+    for (pos, &dst) in addrs.iter().enumerate() {
+        let share = attempt(budget.remaining(), addrs.len() - pos);
+        if share.is_zero() || stop.requested() {
+            break;
+        }
+        let mut ctx = Scope::new(stop.clone(), budget.capped(share));
+        if let Ok(tcp) = Tcp::connect(dst, &mut ctx).await {
+            return Ok(tcp);
         }
     }
     Err("backend unavailable".into())
@@ -342,15 +405,68 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
 #[cfg(test)]
 mod tests {
     #[test]
+    fn backend_timeout_preserves_fallback_and_cooldown() {
+        use super::*;
+        assert_eq!(attempt(Duration::from_secs(10), 2), Duration::from_secs(3));
+        assert_eq!(
+            attempt(Duration::from_secs(1), 2),
+            Duration::from_millis(500)
+        );
+        assert_eq!(attempt(Duration::ZERO, 1), Duration::ZERO);
+        runtime(RuntimeConfig::new(1, 2).unwrap())
+            .unwrap()
+            .block_on(async {
+                let pool = Backends::default();
+                let key = "slow|ready";
+                let budget = || Deadline::after(Duration::from_secs(1)).unwrap();
+                let result = pool
+                    .connect(key, 2, budget(), |index, _| async move {
+                        if index == 0 {
+                            std::future::pending::<()>().await;
+                        }
+                        Ok(index)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(result, 1);
+                // The rotation wraps around after the next success. A timed-out
+                // member must still sort behind the responsive one.
+                for _ in 0..3 {
+                    assert_eq!(pool.order(key, 2), [1, 0]);
+                }
+                assert!(
+                    pool.connect(key, 2, Deadline::after(Duration::ZERO).unwrap(), |_, _| {
+                        std::future::ready(Result::Ok(()))
+                    })
+                    .await
+                    .is_err()
+                );
+            });
+    }
+
+    #[test]
+    fn backend_retry_uses_concurrent_success_without_replaying() {
+        let pool = super::Backends::default();
+        let key = "a|b|c|d";
+        let mut plan = pool.order(key, 4);
+        pool.record(key, 3, true, &mut []);
+        pool.record(key, 0, false, &mut plan[1..]);
+        assert_eq!(plan, [0, 3, 1, 2]);
+        pool.record(key, 3, false, &mut plan[2..]);
+        assert_eq!(plan, [0, 3, 1, 2]);
+        assert_eq!(pool.order(key, 4), [1, 2, 3, 0]);
+    }
+
+    #[test]
     fn backend_rotation_and_recovery() {
         let pool = super::Backends::default();
         let key = "a|b|c";
         assert_eq!(pool.order(key, 3), [0, 1, 2]);
         assert_eq!(pool.order(key, 3), [1, 2, 0]);
-        pool.record(key, 2, false);
+        pool.record(key, 2, false, &mut []);
         assert_eq!(pool.order(key, 3), [0, 1, 2]);
         assert_eq!(pool.order(key, 3), [1, 0, 2]);
-        pool.record(key, 2, true);
+        pool.record(key, 2, true, &mut []);
         assert_eq!(pool.order(key, 3), [2, 0, 1]);
     }
     #[test]

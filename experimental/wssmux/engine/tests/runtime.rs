@@ -8,9 +8,19 @@ fn retry_uses_one_absolute_clock_budget() {
         .unwrap()
         .block_on(async {
             assert!(Deadline::after(Duration::MAX).is_none());
+            let outer = Deadline::after(Duration::from_secs(30)).unwrap();
+            assert!(outer.capped(Duration::ZERO).remaining().is_zero());
+            assert!(!outer.remaining().is_zero());
             let deadline = Deadline::after(Duration::from_millis(5)).unwrap();
             assert!(deadline.run(pending::<()>()).await.is_err());
             assert_eq!(deadline.remaining(), Duration::ZERO);
+            assert!(
+                deadline
+                    .capped(Duration::from_secs(1))
+                    .remaining()
+                    .is_zero()
+            );
+            assert!(deadline.capped(Duration::MAX).remaining().is_zero());
             assert!(deadline.run(pending::<()>()).await.is_err());
         });
 }

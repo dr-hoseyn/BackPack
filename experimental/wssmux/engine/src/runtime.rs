@@ -21,6 +21,15 @@ impl Deadline {
     pub fn after(duration: Duration) -> Option<Self> {
         tokio::time::Instant::now().checked_add(duration).map(Self)
     }
+    /// Limit a child operation without extending the parent deadline,
+    /// even if the task was descheduled while calculating its budget.
+    pub fn capped(self, duration: Duration) -> Self {
+        let now = tokio::time::Instant::now();
+        match now.checked_add(duration) {
+            Some(end) if end < self.0 => Self(end),
+            _ => self,
+        }
+    }
     pub fn remaining(self) -> Duration {
         self.0
             .saturating_duration_since(tokio::time::Instant::now())
