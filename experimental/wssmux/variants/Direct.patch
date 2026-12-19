@@ -16,7 +16,7 @@
      Ok(())
  }
  // A full 2 KiB read qualifies for 8 KiB. Only a full 8 KiB read
-@@ -234,18 +233,11 @@
+@@ -234,36 +233,11 @@
  
  /// Poll both directions independently. EOF seals only that half.
  /// Drop on error cancels the opposite future and the owner resets this stream.
@@ -26,7 +26,25 @@
 -    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 -    // The client and server both hold stop.until over the entire bridge.
 -    // Reuse that cancellation registration across plain TCP operations.
--    let (mut r, mut w) = tcp.relay_halves();
+-    // A TCP FIN can be interpreted as a complete response. If the
+-    // carrier dies before stream EOF, signal truncation instead. Drop
+-    // also runs when the control owner cancels this bridge mid-write.
+-    struct Reply<'a> {
+-        writer: tokio::net::tcp::WriteHalf<'a>,
+-        incomplete: bool,
+-    }
+-    impl Drop for Reply<'_> {
+-        fn drop(&mut self) {
+-            if self.incomplete {
+-                let _ = self.writer.as_ref().set_zero_linger();
+-            }
+-        }
+-    }
+-    let (mut r, writer) = tcp.relay_halves();
+-    let mut reply = Reply {
+-        writer,
+-        incomplete: app.cfg.managed,
+-    };
 -    let check = || -> Result<()> {
 -        if stop.requested() {
 -            return Err("relay stopped".into());
@@ -39,7 +57,7 @@
      let start = Instant::now();
      let last = AtomicU64::new(0);
      let progress = || {
-@@ -257,13 +249,12 @@
+@@ -275,13 +249,12 @@
          let mut b = vec![0; BASE];
          let mut lease = None;
          loop {
@@ -55,19 +73,20 @@
              if n == b.len() && n <= STEP {
                  app.grants.grow(&mut b, &mut lease);
              }
-@@ -276,18 +267,12 @@
+@@ -294,19 +267,12 @@
          loop {
              let n = stream.read(&mut b).await?;
              if n == 0 {
 -                check()?;
--                w.shutdown().await?;
+-                reply.writer.shutdown().await?;
+-                reply.incomplete = false;
 +                w.finish(&mut output).await?;
                  return Result::Ok(());
              }
              let mut off = 0;
              while off < n {
 -                check()?;
--                let sent = w.write(&b[off..n]).await?;
+-                let sent = reply.writer.write(&b[off..n]).await?;
 -                if sent == 0 {
 -                    return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
 -                }

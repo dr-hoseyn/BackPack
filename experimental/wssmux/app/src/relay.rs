@@ -239,7 +239,25 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     // The client and server both hold stop.until over the entire bridge.
     // Reuse that cancellation registration across plain TCP operations.
-    let (mut r, mut w) = tcp.relay_halves();
+    // A TCP FIN can be interpreted as a complete response. If the
+    // carrier dies before stream EOF, signal truncation instead. Drop
+    // also runs when the control owner cancels this bridge mid-write.
+    struct Reply<'a> {
+        writer: tokio::net::tcp::WriteHalf<'a>,
+        incomplete: bool,
+    }
+    impl Drop for Reply<'_> {
+        fn drop(&mut self) {
+            if self.incomplete {
+                let _ = self.writer.as_ref().set_zero_linger();
+            }
+        }
+    }
+    let (mut r, writer) = tcp.relay_halves();
+    let mut reply = Reply {
+        writer,
+        incomplete: app.cfg.managed,
+    };
     let check = || -> Result<()> {
         if stop.requested() {
             return Err("relay stopped".into());
@@ -277,13 +295,14 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
             let n = stream.read(&mut b).await?;
             if n == 0 {
                 check()?;
-                w.shutdown().await?;
+                reply.writer.shutdown().await?;
+                reply.incomplete = false;
                 return Result::Ok(());
             }
             let mut off = 0;
             while off < n {
                 check()?;
-                let sent = w.write(&b[off..n]).await?;
+                let sent = reply.writer.write(&b[off..n]).await?;
                 if sent == 0 {
                     return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
                 }

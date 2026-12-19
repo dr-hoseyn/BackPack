@@ -92,6 +92,48 @@ def exchange(port, processes):
     raise RuntimeError("no verified echo")
 
 
+def interruption(binary, directory, server_config, client_config, user):
+    # Use a raw backend so each side can observe the TCP end condition.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        target = listener.getsockname()[1]
+        port = free_port()
+        while f":{port}" in server_config:
+            port = free_port()
+        config = server_config.replace("ports = [", f'ports = ["127.0.0.1:{port}={target}", ')
+        for role in ("client", "server"):
+            with endpoint(binary, directory, "server", "rust", config) as server, \
+                    endpoint(binary, directory, "client", "rust", client_config) as client:
+                exchange(user, (server, client))
+                with socket.create_connection(("127.0.0.1", user), 5) as normal:
+                    data = secrets.token_bytes(32769)
+                    normal.sendall(data)
+                    normal.shutdown(socket.SHUT_WR)
+                    with normal.makefile("rb") as response:
+                        if response.read(len(data) + 1) != data:
+                            raise RuntimeError("half-close did not preserve response and EOF")
+                with socket.create_connection(("127.0.0.1", port), 5) as user_socket, \
+                        listener.accept()[0] as backend:
+                    backend.settimeout(5)
+                    user_socket.sendall(b"x")
+                    if backend.recv(1) != b"x":
+                        raise RuntimeError("request prefix missing")
+                    backend.sendall(b"y")
+                    if user_socket.recv(1) != b"y":
+                        raise RuntimeError("response prefix missing")
+                    proc, reader = (client, user_socket) if role == "client" else (server, backend)
+                    proc.terminate()
+                    proc.wait(timeout=10)
+                    try:
+                        reader.recv(1)
+                    except ConnectionResetError:
+                        continue
+                    raise RuntimeError(f"{role} loss appeared as a completed stream")
+    print("PASS interrupted streams reset in both directions", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -137,6 +179,7 @@ def main():
                         if s.poll() is not None or bad.poll() is not None:
                             raise RuntimeError("endpoint stopped during negative check")
                 print("PASS wrong token rejected", flush=True)
+                interruption(binary, directory, server_config, client_config, user)
             with endpoint(binary, directory, "client", client, client_config) as c:
                 for _ in range(2 if server == client else 1):
                     with endpoint(binary, directory, "server", server, server_config) as s:

@@ -4,6 +4,8 @@ The standard Linux amd64 and arm64 Makefile builds include the Rust engine. Exis
 
 On the authenticated WSS control connection, current managed peers negotiate `X-Backpack-Control-Heartbeat: 3` during the upgrade. The server sends a heartbeat at least every three seconds and the client echoes it. Either end times out after 12 seconds of control silence. This detects a stalled path even when TCP stays open. Reconnection also depends on the configured retry interval and network availability. When the header is absent the Rust client keeps its 100-second timeout for older servers, and the Rust server retains its 10-second heartbeat and 30-second timeout.
 
+For supervised TCP streams, a normal remote half-close delivers the remaining response followed by EOF. If the relay is cancelled before receiving the stream FIN, the surviving worker requests a TCP reset so applications that read until EOF can detect a truncated reply.
+
 The Rust server counts pending users against the stream capacity of each requested carrier. It retries unanswered requests after one second while a user is still waiting. The server can release spare WSSMux connections after a burst. Both peers must negotiate idle retirement and the client pool size. The server checks every five seconds and closes excess carriers after at least 60 seconds with no assigned users. A connected user keeps its carrier even if it sends no data. Run `python3 -B experimental/wssmux/interop/retirement.py ./backpack` on Linux to check expansion, retirement and reuse.
 
 ## Build the integrated executable
