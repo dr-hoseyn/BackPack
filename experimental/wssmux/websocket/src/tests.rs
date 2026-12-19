@@ -297,3 +297,49 @@ fn masked_copy_preserves_offsets_and_tail() {
         }
     }
 }
+
+#[test]
+fn packed_buffers_grow_only_for_payloads() {
+    run(async {
+        let g = Supervisor::new(cfg());
+        let mut s = scope(&g, 3000);
+        let (a, b) = pair(&mut s).await;
+        let socket = |tcp: Tcp, server| {
+            let (rx, tx) = tcp.split();
+            Socket::open(Input::new(rx, &[]), tx, server, Limits::DATA)
+        };
+        let mut client = socket(a, false);
+        let mut server = socket(b, true);
+        for (src, dst) in [
+            (&mut client.writer, &mut server.reader),
+            (&mut server.writer, &mut client.reader),
+        ] {
+            src.pack_prefix();
+            assert_eq!(src.scratch.len(), SMALL_FRAME);
+            for (n, capacity) in [
+                (8, SMALL_FRAME),
+                (256, SMALL_FRAME),
+                (257, SMALL_FRAME),
+                (512, STEP),
+                (STEP, PACKED_FRAME),
+                (8, PACKED_FRAME),
+            ] {
+                let payload = vec![0x55; n];
+                src.send(Kind::Binary, true, &payload, &mut s)
+                    .await
+                    .unwrap();
+                assert_eq!(src.scratch.len(), capacity);
+                let mut buf = [0; 4096];
+                let mut received = Vec::new();
+                loop {
+                    let part = dst.receive(&mut buf, &mut s).await.unwrap();
+                    received.extend_from_slice(&buf[..part.len]);
+                    if part.message_end {
+                        break;
+                    }
+                }
+                assert_eq!(received, payload);
+            }
+        }
+    })
+}

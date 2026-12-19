@@ -219,7 +219,7 @@ async fn receive(c: Arc<Core>, reader: Reader) -> Result<()> {
         hi: 0,
     };
     let mut scope = c.scope(Duration::from_secs(86400 * 365));
-    let mut body = vec![0; 65535];
+    let mut body = Vec::new();
     let mut bytes = [0; 8];
     loop {
         if !c.cfg.secure {
@@ -275,6 +275,11 @@ async fn receive(c: Arc<Core>, reader: Reader) -> Result<()> {
                     raw.lo += n;
                     &raw.buf[start..raw.lo]
                 } else {
+                    // Allocate only for fragmented frames. Payload length
+                    // is a u16, so the largest reusable buffer is 64 KiB.
+                    if body.len() < n {
+                        body.resize(n.next_power_of_two().max(2048), 0);
+                    }
                     raw.exact(&c, &mut body[..n], &mut scope).await?;
                     &body[..n]
                 };

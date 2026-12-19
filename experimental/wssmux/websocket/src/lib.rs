@@ -224,6 +224,10 @@ impl Reader {
     }
 }
 
+// Even a masked frame with a 256-byte payload fits in this buffer.
+const SMALL_FRAME: usize = 270;
+const PACKED_FRAME: usize = 128 * 1024;
+
 pub struct Writer {
     tx: Tx,
     client: bool,
@@ -231,6 +235,7 @@ pub struct Writer {
     limits: Limits,
     flags: Arc<AtomicU8>,
     scratch: Box<[u8]>,
+    scratch_limit: usize,
     busy: bool,
     random: SystemRandom,
 }
@@ -250,10 +255,9 @@ impl Writer {
     /// Gather a server header into the first plaintext block without a
     /// separate short TLS write. No change to frame boundaries or masking.
     pub fn pack_prefix(&mut self) {
-        const STAGING: usize = 131072;
-        if self.scratch.len() < STAGING {
-            self.scratch = vec![0; STAGING].into_boxed_slice();
-        }
+        // Idle carriers only send small control messages. Defer allocation
+        // until a validated frame actually needs the larger write buffer.
+        self.scratch_limit = PACKED_FRAME;
     }
     /// Each send is a frame transaction. If a partially polled send is dropped,
     /// discard the connection. Starting a new frame here could corrupt the wire.
@@ -286,6 +290,14 @@ impl Writer {
         let mut seq = self.seq;
         let actual = seq.start(h, self.limits)?;
         seq.body(actual, data, fin)?;
+        if self.scratch.len() < self.scratch_limit && data.len() > self.scratch.len() - size {
+            let capacity = if data.len() <= STEP - size {
+                STEP
+            } else {
+                self.scratch_limit
+            };
+            self.scratch = vec![0; capacity].into_boxed_slice();
+        }
         self.busy = true;
         if kind == Kind::Close {
             self.flags.fetch_or(SENT, Ordering::Release);
@@ -302,7 +314,7 @@ impl Writer {
             )
             .await?;
             frame_all(&mut self.tx, self.scratch.len().max(STEP), &data[n..], ctx).await?;
-        } else if mask.is_some() || data.len() <= 256 {
+        } else if mask.is_some() || data.len() <= self.scratch.len() - size {
             self.scratch[..size].copy_from_slice(&header[..size]);
             let mut pos = 0;
             let mut prefix = size;
@@ -398,7 +410,8 @@ impl Socket {
                 limits,
                 flags,
                 seq: Sequence::default(),
-                scratch: vec![0; if server { 270 } else { STEP }].into_boxed_slice(),
+                scratch: vec![0; SMALL_FRAME].into_boxed_slice(),
+                scratch_limit: if server { SMALL_FRAME } else { STEP },
                 busy: false,
                 random: SystemRandom::new(),
             },
