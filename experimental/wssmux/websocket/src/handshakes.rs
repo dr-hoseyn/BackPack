@@ -97,6 +97,29 @@ fn client_response_selection_and_proofs() {
         heartbeat_3s: true,
         ..opts
     };
+    let mux = Options {
+        data_heartbeat_4s: true,
+        ..opts
+    };
+    let data = format!(
+        "{ok}Sec-WebSocket-Protocol: binary\r\nX-Backpack-Mux-Version: 2\r\nX-Backpack-Mux-Heartbeat: 4\r\n\r\n"
+    );
+    let selected_mux = |s: &str, o| decode(s, Route::Data, o, None).unwrap().0.data_heartbeat_4s;
+    assert!(selected_mux(&data, mux));
+    let repeated = data.replace(
+        "Heartbeat: 4",
+        "Heartbeat: 4\r\nX-Backpack-Mux-Heartbeat: 4",
+    );
+    assert!(decode(&repeated, Route::Data, mux, None).is_err());
+    assert!(!selected_mux(&data, opts));
+    assert!(!selected_mux(&framed, mux));
+    assert!(!selected_mux(&data.replace(": 4", ": 3"), mux));
+    assert!(
+        !validate_response(data.as_bytes(), key, Route::Data, mux, None, false)
+            .unwrap()
+            .0
+            .data_heartbeat_4s
+    );
     let offer = format!("{ok}X-Backpack-Control-Heartbeat: 3\r\n\r\n");
     let selected = |s: &str, o| decode(s, Route::Control, o, None).unwrap().0.heartbeat_3s;
     assert!(selected(&offer, fast));

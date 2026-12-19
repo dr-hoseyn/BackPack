@@ -22,6 +22,9 @@ fn config() -> Config {
     c
 }
 async fn links(cfg: Config) -> (ws::Upgraded, ws::Upgraded) {
+    negotiated_links(cfg, false, false).await
+}
+async fn negotiated_links(cfg: Config, offer: bool, accept: bool) -> (ws::Upgraded, ws::Upgraded) {
     let l = Listener::bind("127.0.0.1:0".parse().unwrap())
         .await
         .unwrap();
@@ -48,12 +51,20 @@ async fn links(cfg: Config) -> (ws::Upgraded, ws::Upgraded) {
         } else {
             Link::plain(b)
         };
-        ws::accept(link, "fixture", opt, &mut t)
-            .await
-            .unwrap()
-            .admit(true, &mut t)
-            .await
-            .unwrap()
+        ws::accept(
+            link,
+            "fixture",
+            Options {
+                data_heartbeat_4s: accept,
+                ..opt
+            },
+            &mut t,
+        )
+        .await
+        .unwrap()
+        .admit(true, &mut t)
+        .await
+        .unwrap()
     });
     let link = if cfg.secure {
         Link::secure(
@@ -67,9 +78,19 @@ async fn links(cfg: Config) -> (ws::Upgraded, ws::Upgraded) {
     } else {
         Link::plain(a)
     };
-    let client = ws::connect(link, "test.local", "/tunnel/x", "fixture", opt, &mut s)
-        .await
-        .unwrap();
+    let client = ws::connect(
+        link,
+        "test.local",
+        "/tunnel/x",
+        "fixture",
+        Options {
+            data_heartbeat_4s: offer,
+            ..opt
+        },
+        &mut s,
+    )
+    .await
+    .unwrap();
     (client, task.await.unwrap())
 }
 async fn pair(cfg: Config) -> (Session, Session) {
@@ -393,6 +414,39 @@ fn saturated_output_and_writer_cancellation() {
         s.shutdown().await.unwrap();
         task.await.unwrap();
         assert_eq!(s.status().payloads, 0)
+    })
+}
+#[test]
+fn fast_data_heartbeat_requires_mutual_wss_support() {
+    run(async {
+        for secure in [true, false] {
+            for (offer, accept) in [(true, true), (true, false), (false, true)] {
+                let mut cfg = config();
+                cfg.secure = secure;
+                let (a, b) = negotiated_links(cfg, offer, accept).await;
+                assert_eq!(a.info.data_heartbeat_4s, secure && offer && accept);
+                assert_eq!(b.info.data_heartbeat_4s, a.info.data_heartbeat_4s);
+            }
+        }
+    })
+}
+#[test]
+fn a_silent_carrier_expires_independently_of_idle_healthy_carriers() {
+    run(async {
+        let mut cfg = config();
+        cfg.keepalive = Some((Duration::from_millis(40), Duration::from_millis(400)));
+        let (a, b) = pair(cfg).await;
+        let x = a.open().await.unwrap();
+        let y = b.accept().await.unwrap();
+        let (_peer, silent) = raw(cfg).await;
+        assert_eq!(timeout(SEC, silent.closed()).await.unwrap(), Error::Idle);
+        x.write_all(b"a").await.unwrap();
+        let mut buf = [0];
+        assert_eq!(y.read(&mut buf).await, Ok(1));
+        assert_eq!(buf, *b"a");
+        silent.shutdown().await.unwrap();
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap()
     })
 }
 #[test]

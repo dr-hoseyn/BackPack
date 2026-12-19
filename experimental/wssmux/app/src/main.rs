@@ -103,6 +103,9 @@ impl App {
     fn start(&self, up: ws::Upgraded, role: Role) -> Result<Arc<Session>> {
         let mut cfg = MuxConfig::new(up.info.version, self.cfg.secure());
         cfg.max_streams = self.cfg.max.max(self.cfg.per);
+        if up.info.data_heartbeat_4s {
+            cfg.keepalive = Some((Duration::from_secs(4), Duration::from_secs(12)));
+        }
         cfg.frame = self.cfg.frame;
         cfg.receive = self.cfg.receive;
         cfg.stream = self.cfg.stream;

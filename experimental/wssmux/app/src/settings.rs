@@ -177,6 +177,7 @@ impl Config {
             idle: secure,
             admission: secure,
             heartbeat_3s: managed && secure,
+            data_heartbeat_4s: managed && secure,
             allow_raw: true,
             ..Default::default()
         };

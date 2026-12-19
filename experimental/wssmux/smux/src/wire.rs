@@ -81,7 +81,7 @@ pub(super) fn spawn(c: &Arc<Core>, socket: Carrier) -> JoinSet<()> {
     jobs
 }
 impl Hub {
-    // Only trim after an entire ping interval without a stream. Registering
+    // Only trim after an entire sampling interval without a stream. Registering
     // even a short-lived stream resets the sample. Keep the carrier alive.
     fn trim_due(&mut self) -> bool {
         let empty = self.slots.is_empty();
@@ -91,6 +91,8 @@ impl Hub {
 
 async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> {
     let now = Instant::now();
+    let trim_interval = Duration::from_secs(20);
+    let mut trim_at = now + trim_interval;
     let (mut p, mut t) = (now + ping, now + check);
     loop {
         c.stop
@@ -106,15 +108,20 @@ async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> 
             p = now + ping;
             h.nop = true;
             c.writer.notify_one();
-            if h.trim_due() {
-                retired = Some((std::mem::take(&mut h.pool), std::mem::take(&mut h.rx_pool)));
+            if now >= trim_at {
+                trim_at = now + trim_interval;
+                if h.trim_due() {
+                    retired = Some((std::mem::take(&mut h.pool), std::mem::take(&mut h.rx_pool)));
+                }
             }
         }
-        if now >= t {
+        // Sample activity on existing ping wakes. Nothing on the hot
+        // path needs to read a clock or reset a timer. Local receive
+        // backpressure is not evidence that the remote carrier failed.
+        if h.pressured || std::mem::take(&mut h.active) {
             t = now + check;
-            if !h.pressured && !std::mem::take(&mut h.active) {
-                return Err(Error::Idle);
-            }
+        } else if now >= t {
+            return Err(Error::Idle);
         }
         drop(h);
         drop(retired);

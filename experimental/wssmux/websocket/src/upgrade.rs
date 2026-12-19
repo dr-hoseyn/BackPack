@@ -57,6 +57,8 @@ pub struct Options {
     pub admission: bool,
     /// A secure control server promises heartbeats at most three seconds apart.
     pub heartbeat_3s: bool,
+    /// Both framed WSS peers send a smux keepalive every four seconds.
+    pub data_heartbeat_4s: bool,
     pub allow_raw: bool,
     pub limits: Limits,
 }
@@ -68,6 +70,7 @@ impl Default for Options {
             idle: false,
             admission: false,
             heartbeat_3s: false,
+            data_heartbeat_4s: false,
             allow_raw: false,
             limits: Limits::DATA,
         }
@@ -82,6 +85,8 @@ pub struct Negotiated {
     pub admission: bool,
     /// A secure control server promises heartbeats at most three seconds apart.
     pub heartbeat_3s: bool,
+    /// Both framed WSS peers send a smux keepalive every four seconds.
+    pub data_heartbeat_4s: bool,
 }
 pub enum Carrier {
     Framed(Socket),
@@ -314,6 +319,7 @@ fn validate_response(
         idle: false,
         admission: false,
         heartbeat_3s: false,
+        data_heartbeat_4s: false,
     };
     if path == Route::Control && secure && opts.heartbeat_3s {
         info.heartbeat_3s = field(h, "X-Backpack-Control-Heartbeat")? == Some("3");
@@ -329,6 +335,10 @@ fn validate_response(
                 return Err(BAD);
             }
             info.version = v;
+            info.data_heartbeat_4s = secure
+                && !raw
+                && opts.data_heartbeat_4s
+                && field(h, "X-Backpack-Mux-Heartbeat")? == Some("4");
             let floor = field(h, "X-Backpack-Mux-Pool")?;
             info.floor = opts.floor.filter(|n| Some(n.to_string().as_str()) == floor);
             info.idle = secure
@@ -421,6 +431,9 @@ async fn connect_inner(
         write!(req, "{MUX}Versions: {offer}\r\n").unwrap();
         if let Some(n) = opts.floor {
             write!(req, "{MUX}Pool: {n}\r\n").unwrap()
+        }
+        if link.secure && binary && opts.data_heartbeat_4s {
+            write!(req, "{MUX}Heartbeat: 4\r\n").unwrap()
         }
         if link.secure && opts.idle {
             write!(req, "{MUX}Idle: 1\r\n").unwrap()
@@ -543,6 +556,7 @@ fn response(
         idle: false,
         admission: false,
         heartbeat_3s: false,
+        data_heartbeat_4s: false,
     };
     let mut raw = false;
     if path == Route::Probe {
@@ -583,6 +597,13 @@ fn response(
                 && opts.admission
                 && binary
                 && field(h, "X-Backpack-Mux-Admission")? == Some("1");
+            info.data_heartbeat_4s = link.secure
+                && binary
+                && opts.data_heartbeat_4s
+                && field(h, "X-Backpack-Mux-Heartbeat")? == Some("4");
+            if info.data_heartbeat_4s {
+                write!(res, "{MUX}Heartbeat: 4\r\n").unwrap()
+            }
             if info.idle {
                 write!(res, "{MUX}Idle: 1\r\n").unwrap()
             }
