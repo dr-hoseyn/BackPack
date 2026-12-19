@@ -12,10 +12,18 @@ struct Carrier {
     epoch: Arc<Epoch>,
     assigned: AtomicUsize,
 }
+// Only idle-capable peers advertise a floor. A live assignment includes
+// opening, half-closed and completely silent users.
+struct Entry {
+    link: Arc<Carrier>,
+    floor: Option<usize>,
+    idle_since: Option<Instant>,
+}
+
 #[derive(Default)]
 struct State {
     current: Option<Arc<Epoch>>,
-    entries: Vec<Arc<Carrier>>,
+    entries: Vec<Entry>,
 }
 #[derive(Default)]
 struct Pool {
@@ -41,23 +49,68 @@ impl Pool {
             .as_ref()
             .is_some_and(|v| Arc::ptr_eq(v, epoch))
     }
+    fn retire_idle(&self, now: Instant) {
+        let mut retired = Vec::new();
+        {
+            // Reserve and remove under the same lock used by acquire. A
+            // replaced control connection must never count towards the floor.
+            let mut state = self.state.lock().unwrap();
+            let State { current, entries } = &mut *state;
+            let Some(epoch) = current else { return };
+            let mut count = 0;
+            let mut floor = 0;
+            for entry in entries.iter().filter(|e| Arc::ptr_eq(&e.link.epoch, epoch)) {
+                if let Some(minimum) = entry.floor {
+                    count += 1;
+                    floor = floor.max(minimum);
+                }
+            }
+            if count <= floor {
+                return;
+            }
+            entries.retain_mut(|entry| {
+                if count <= floor
+                    || entry.floor.is_none()
+                    || !Arc::ptr_eq(&entry.link.epoch, epoch)
+                    || entry.link.assigned.load(Relaxed) != 0
+                {
+                    return true;
+                }
+                let since = *entry.idle_since.get_or_insert(now);
+                if now.duration_since(since) < Duration::from_secs(60) {
+                    return true;
+                }
+                count -= 1;
+                retired.push(entry.link.clone());
+                false
+            });
+        }
+        // Wake accept() and let the existing owner join its I/O drivers.
+        for link in retired {
+            link.session.close();
+        }
+    }
+
     async fn acquire(&self, per: usize) -> Assignment<'_> {
         let mut asked = false;
         loop {
             let wake = self.changed.notified();
             {
-                let state = self.state.lock().unwrap();
-                if let Some(epoch) = &state.current {
-                    if let Some(link) = state
-                        .entries
-                        .iter()
-                        .filter(|c| Arc::ptr_eq(&c.epoch, epoch) && c.assigned.load(Relaxed) < per)
-                        .min_by_key(|c| c.assigned.load(Relaxed))
+                let mut state = self.state.lock().unwrap();
+                let State { current, entries } = &mut *state;
+                if let Some(epoch) = current {
+                    if let Some((_, entry)) = entries
+                        .iter_mut()
+                        .filter(|e| Arc::ptr_eq(&e.link.epoch, epoch))
+                        .map(|e| (e.link.assigned.load(Relaxed), e))
+                        .filter(|(load, _)| *load < per)
+                        .min_by_key(|(load, _)| *load)
                     {
-                        link.assigned.fetch_add(1, Relaxed);
+                        entry.idle_since = None;
+                        entry.link.assigned.fetch_add(1, Relaxed);
                         return Assignment {
                             pool: self,
-                            link: link.clone(),
+                            link: entry.link.clone(),
                         };
                     }
                     if !asked {
@@ -134,6 +187,11 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 return Err("capacity".into());
             };
             let ready = pending.admit(true, &mut ctx).await?;
+            let floor = ready
+                .info
+                .floor
+                .filter(|_| ready.info.idle)
+                .map(|n| n as usize);
             let carrier = Arc::new(Carrier {
                 session: app.start(ready, Role::Client)?,
                 epoch: epoch.clone(),
@@ -144,7 +202,11 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 if !s.current.as_ref().is_some_and(|v| Arc::ptr_eq(v, &epoch)) {
                     return Err("stale epoch".into());
                 }
-                s.entries.push(carrier.clone())
+                s.entries.push(Entry {
+                    link: carrier.clone(),
+                    floor,
+                    idle_since: Some(Instant::now()),
+                })
             }
             pool.changed.notify_waiters();
             // The physical server opens every stream. A reverse SYN retires this carrier.
@@ -157,7 +219,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 .lock()
                 .unwrap()
                 .entries
-                .retain(|c| !Arc::ptr_eq(c, &carrier));
+                .retain(|e| !Arc::ptr_eq(&e.link, &carrier));
             pool.changed.notify_waiters();
             carrier.session.shutdown().await?;
             Ok(())
@@ -271,7 +333,13 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
         tasks.spawn(listen(app.clone(), pool.clone(), socket, target));
     }
     println!("LISTEN");
-    app.halt.token().cancelled().await;
+    let mut halt = app.halt.token();
+    while timeout(Duration::from_secs(5), halt.cancelled())
+        .await
+        .is_err()
+    {
+        pool.retire_idle(Instant::now());
+    }
     finish(&mut tasks).await;
     Ok(())
 }

@@ -4,6 +4,8 @@ The standard Linux amd64 and arm64 Makefile builds include the Rust engine. Exis
 
 On the authenticated WSS control connection, current managed peers negotiate `X-Backpack-Control-Heartbeat: 3` during the upgrade. The server sends a heartbeat at least every three seconds and the client echoes it. Either end times out after 12 seconds of control silence. This detects a stalled path even when TCP stays open. Reconnection also depends on the configured retry interval and network availability. When the header is absent the Rust client keeps its 100-second timeout for older servers, and the Rust server retains its 10-second heartbeat and 30-second timeout.
 
+The Rust server can release spare WSSMux connections after a burst. Both peers must negotiate idle retirement and the client pool size. The server checks every five seconds and closes excess carriers after at least 60 seconds with no assigned users. A connected user keeps its carrier even if it sends no data. Run `python3 -B experimental/wssmux/interop/retirement.py ./backpack` on Linux to check expansion, retirement and reuse.
+
 ## Build the integrated executable
 
 From the repository root, install the Go toolchain specified in go.mod, rustup and Zig 0.15.2 on PATH. The workspace pins the Rust toolchain. The build uses Zig for musl C dependencies and rust-lld for the final worker. It embeds the worker into a single executable. No Rust toolchain or separate worker installation is needed on the target machine.
