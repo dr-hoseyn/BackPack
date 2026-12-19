@@ -20,6 +20,7 @@ pub(super) struct Backends(Mutex<std::collections::HashMap<String, Group>>);
 #[derive(Default)]
 struct Group {
     next: usize,
+    ticket: u8,
     members: Vec<Member>,
 }
 #[derive(Clone, Copy)]
@@ -29,7 +30,7 @@ enum Member {
     RetryAt(Instant),
 }
 impl Backends {
-    fn order(&self, key: &str, count: usize) -> Vec<usize> {
+    fn order(&self, key: &str, count: usize) -> (Vec<usize>, u8) {
         let mut groups = self.0.lock().unwrap();
         if groups.len() >= 256 && !groups.contains_key(key) {
             let victim = groups.keys().next().unwrap().clone();
@@ -42,7 +43,9 @@ impl Backends {
         // Keep failed members as last-resort choices during cooldown.
         order.sort_by_key(|&i| matches!(group.members[i], Member::RetryAt(t) if t > now));
         group.next = (order[0] + 1) % count;
-        order
+        let ticket = group.ticket;
+        group.ticket = ticket.wrapping_add(1);
+        (order, ticket)
     }
     fn record(&self, key: &str, index: usize, ok: bool, remaining: &mut [usize]) {
         if let Some(group) = self.0.lock().unwrap().get_mut(key) {
@@ -115,6 +118,14 @@ fn attempt(remaining: Duration, count: usize) -> Duration {
     (remaining / count as u32).min(Duration::from_secs(3))
 }
 
+// Spread a burst of first-attempt timeouts across eight slots. No sleep
+// or extra timer is needed. Leave at least 80% of the first share and
+// give unused time back to the remaining members.
+fn first_share(share: Duration, ticket: u8) -> Duration {
+    let spread = (share / 5).min(Duration::from_millis(50));
+    share - spread * u32::from(ticket % 8) / 7
+}
+
 impl Backends {
     async fn connect<T, F: Future<Output = Result<T>>>(
         &self,
@@ -123,10 +134,13 @@ impl Backends {
         budget: Deadline,
         dial: impl Fn(usize, Deadline) -> F,
     ) -> Result<T> {
-        let mut order = self.order(key, count);
+        let (mut order, ticket) = self.order(key, count);
         for pos in 0..count {
             let index = order[pos];
-            let share = attempt(budget.remaining(), count - pos);
+            let mut share = attempt(budget.remaining(), count - pos);
+            if pos == 0 && count > 1 {
+                share = first_share(share, ticket);
+            }
             if share.is_zero() {
                 break;
             }
@@ -539,7 +553,7 @@ mod tests {
                 // The rotation wraps around after the next success. A timed-out
                 // member must still sort behind the responsive one.
                 for _ in 0..3 {
-                    assert_eq!(pool.order(key, 2), [1, 0]);
+                    assert_eq!(pool.order(key, 2).0, [1, 0]);
                 }
                 assert!(
                     pool.connect(key, 2, Deadline::after(Duration::ZERO).unwrap(), |_, _| {
@@ -552,29 +566,47 @@ mod tests {
     }
 
     #[test]
+    fn first_attempt_spreads_across_a_bounded_window() {
+        use super::*;
+        let pool = Backends::default();
+        for n in 0..=u8::MAX {
+            let (order, ticket) = pool.order("a|b", 2);
+            assert_eq!(order[0], usize::from(n % 2));
+            assert_eq!(ticket, n);
+            let d = first_share(Duration::from_millis(250), ticket);
+            assert!((Duration::from_millis(200)..=Duration::from_millis(250)).contains(&d));
+        }
+        assert_eq!(pool.order("a|b", 2).1, 0);
+        assert_eq!(
+            first_share(Duration::from_secs(3), 7),
+            Duration::from_millis(2950)
+        );
+    }
+
+    #[test]
     fn backend_retry_uses_concurrent_success_without_replaying() {
         let pool = super::Backends::default();
         let key = "a|b|c|d";
-        let mut plan = pool.order(key, 4);
+        let mut plan = pool.order(key, 4).0;
         pool.record(key, 3, true, &mut []);
         pool.record(key, 0, false, &mut plan[1..]);
         assert_eq!(plan, [0, 3, 1, 2]);
         pool.record(key, 3, false, &mut plan[2..]);
         assert_eq!(plan, [0, 3, 1, 2]);
-        assert_eq!(pool.order(key, 4), [1, 2, 3, 0]);
+        assert_eq!(pool.order(key, 4).0, [1, 2, 3, 0]);
     }
 
     #[test]
     fn backend_rotation_and_recovery() {
         let pool = super::Backends::default();
         let key = "a|b|c";
-        assert_eq!(pool.order(key, 3), [0, 1, 2]);
-        assert_eq!(pool.order(key, 3), [1, 2, 0]);
+        assert_eq!(pool.order(key, 3).0, [0, 1, 2]);
+        assert_eq!(pool.order(key, 3).0, [1, 2, 0]);
         pool.record(key, 2, false, &mut []);
-        assert_eq!(pool.order(key, 3), [0, 1, 2]);
-        assert_eq!(pool.order(key, 3), [1, 0, 2]);
+        assert_eq!(pool.order(key, 3).0, [0, 1, 2]);
+        assert_eq!(pool.order(key, 3).0, [1, 0, 2]);
         pool.record(key, 2, true, &mut []);
-        assert_eq!(pool.order(key, 3), [2, 0, 1]);
+        assert_eq!(pool.order(key, 3).0, [2, 0, 1]);
     }
     #[test]
     fn proxy_addresses() {
