@@ -1,6 +1,6 @@
 --- a/experimental/wssmux/app/src/relay.rs
 +++ b/experimental/wssmux/app/src/relay.rs
-@@ -64,13 +64,12 @@
+@@ -130,13 +130,12 @@
  }
  pub async fn prelude(st: &Stream, tcp: &Tcp, target: &str, with_proxy: bool) -> Result<()> {
      let len = u16::try_from(target.len())?;
@@ -16,7 +16,7 @@
      Ok(())
  }
  // A full 2 KiB read qualifies for 8 KiB. Only a full 8 KiB read
-@@ -168,19 +167,11 @@
+@@ -234,18 +233,11 @@
  
  /// Poll both directions independently. EOF seals only that half.
  /// Drop on error cancels the opposite future and the owner resets this stream.
@@ -27,10 +27,9 @@
 -    // The client and server both hold stop.until over the entire bridge.
 -    // Reuse that cancellation registration across plain TCP operations.
 -    let (mut r, mut w) = tcp.relay_halves();
--    let deadline = Instant::now() + Duration::from_secs(31_536_000);
 -    let check = || -> Result<()> {
--        if stop.requested() || Instant::now() >= deadline {
--            return Err("relay stopped or expired".into());
+-        if stop.requested() {
+-            return Err("relay stopped".into());
 -        }
 -        Ok(())
 -    };
@@ -40,12 +39,12 @@
      let start = Instant::now();
      let last = AtomicU64::new(0);
      let progress = || {
-@@ -192,13 +183,12 @@
+@@ -257,13 +249,12 @@
          let mut b = vec![0; BASE];
          let mut lease = None;
          loop {
 -            check()?;
--            let n = tokio::time::timeout_at(deadline, r.read(&mut b)).await??;
+-            let n = r.read(&mut b).await?;
 +            let n = r.read_relay(&mut b, &mut input).await?;
              if n == 0 {
                  stream.close_write().await?;
@@ -56,19 +55,19 @@
              if n == b.len() && n <= STEP {
                  app.grants.grow(&mut b, &mut lease);
              }
-@@ -211,18 +201,12 @@
+@@ -276,18 +267,12 @@
          loop {
              let n = stream.read(&mut b).await?;
              if n == 0 {
 -                check()?;
--                tokio::time::timeout_at(deadline, w.shutdown()).await??;
+-                w.shutdown().await?;
 +                w.finish(&mut output).await?;
                  return Result::Ok(());
              }
              let mut off = 0;
              while off < n {
 -                check()?;
--                let sent = tokio::time::timeout_at(deadline, w.write(&b[off..n])).await??;
+-                let sent = w.write(&b[off..n]).await?;
 -                if sent == 0 {
 -                    return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
 -                }

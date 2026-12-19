@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use tokio::{sync::Notify, time::Instant};
 
@@ -20,15 +21,44 @@ struct Entry {
     idle_since: Option<Instant>,
 }
 
+// Requests are per control generation. One new carrier can serve many
+// waiters. Expire unanswered requests before the 3s forwarding deadline.
+#[derive(Default)]
+struct Demand(VecDeque<Instant>);
+
+impl Demand {
+    fn request(&mut self, now: Instant, waiting: usize, per: usize, epoch: &Epoch) {
+        while self.0.front().is_some_and(|due| *due <= now) {
+            self.0.pop_front();
+        }
+        let needed = waiting
+            .div_ceil(per)
+            .min(epoch.capacity.available_permits());
+        if self.0.len() < needed && epoch.ask.try_send(()).is_ok() {
+            self.0.push_back(now + Duration::from_secs(1));
+        }
+    }
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct State {
     current: Option<Arc<Epoch>>,
     entries: Vec<Entry>,
+    demand: Demand,
 }
 #[derive(Default)]
 struct Pool {
     state: Mutex<State>,
     changed: Notify,
+    waiting: AtomicUsize,
 }
 struct Assignment<'a> {
     pool: &'a Pool,
@@ -55,7 +85,9 @@ impl Pool {
             // Reserve and remove under the same lock used by acquire. A
             // replaced control connection must never count towards the floor.
             let mut state = self.state.lock().unwrap();
-            let State { current, entries } = &mut *state;
+            let State {
+                current, entries, ..
+            } = &mut *state;
             let Some(epoch) = current else { return };
             let mut count = 0;
             let mut floor = 0;
@@ -92,12 +124,16 @@ impl Pool {
     }
 
     async fn acquire(&self, per: usize) -> Assignment<'_> {
-        let mut asked = false;
+        let mut waiting = None;
         loop {
             let wake = self.changed.notified();
             {
                 let mut state = self.state.lock().unwrap();
-                let State { current, entries } = &mut *state;
+                let State {
+                    current,
+                    entries,
+                    demand,
+                } = &mut *state;
                 if let Some(epoch) = current {
                     if let Some((_, entry)) = entries
                         .iter_mut()
@@ -106,6 +142,7 @@ impl Pool {
                         .filter(|(load, _)| *load < per)
                         .min_by_key(|(load, _)| *load)
                     {
+                        drop(waiting);
                         entry.idle_since = None;
                         entry.link.assigned.fetch_add(1, Relaxed);
                         return Assignment {
@@ -113,15 +150,14 @@ impl Pool {
                             link: entry.link.clone(),
                         };
                     }
-                    if !asked {
-                        let _ = epoch.ask.try_send(());
-                        asked = true
-                    }
+                    waiting.get_or_insert_with(|| {
+                        self.waiting.fetch_add(1, Relaxed);
+                        Waiting(&self.waiting)
+                    });
+                    demand.request(Instant::now(), self.waiting.load(Relaxed), per, epoch);
                 }
             }
-            if timeout(Duration::from_millis(250), wake).await.is_err() {
-                asked = false
-            }
+            let _ = timeout(Duration::from_millis(250), wake).await;
         }
     }
 }
@@ -146,13 +182,18 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
         Route::Control => {
             let heartbeat_3s = pending.info().heartbeat_3s;
             let socket = pending.admit(true, &mut ctx).await?.framed()?;
-            let (ask, rx) = mpsc::channel(1);
+            let (ask, rx) = mpsc::channel(app.cfg.sessions.min(32));
             let epoch = Arc::new(Epoch {
                 end: owner(),
                 ask,
                 capacity: Arc::new(Semaphore::new(app.cfg.sessions)),
             });
-            if let Some(old) = pool.state.lock().unwrap().current.replace(epoch.clone()) {
+            let previous = {
+                let mut state = pool.state.lock().unwrap();
+                state.demand.0.clear();
+                state.current.replace(epoch.clone())
+            };
+            if let Some(old) = previous {
                 old.end.request_stop()
             }
             pool.changed.notify_waiters();
@@ -202,6 +243,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 if !s.current.as_ref().is_some_and(|v| Arc::ptr_eq(v, &epoch)) {
                     return Err("stale epoch".into());
                 }
+                s.demand.0.pop_front();
                 s.entries.push(Entry {
                     link: carrier.clone(),
                     floor,
@@ -342,4 +384,37 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
     }
     finish(&mut tasks).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demand_accounts_for_multiple_users_and_retries_dropped_requests() {
+        let (ask, mut rx) = mpsc::channel(2);
+        let epoch = Epoch {
+            ask,
+            end: owner(),
+            capacity: Arc::new(Semaphore::new(4)),
+        };
+        let mut demand = Demand::default();
+        let now = Instant::now();
+        for n in 1..=512 {
+            demand.request(now, n, 128, &epoch);
+        }
+        // A full control queue must not count unsent requests.
+        assert_eq!(demand.0.len(), 2);
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        for _ in 0..128 {
+            demand.request(now, 257, 128, &epoch);
+        }
+        assert_eq!(demand.0.len(), 3);
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+        demand.request(now + Duration::from_secs(1), 1, 128, &epoch);
+        assert_eq!(demand.0.len(), 1);
+        assert!(rx.try_recv().is_ok());
+    }
 }

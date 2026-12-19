@@ -240,10 +240,9 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
     // The client and server both hold stop.until over the entire bridge.
     // Reuse that cancellation registration across plain TCP operations.
     let (mut r, mut w) = tcp.relay_halves();
-    let deadline = Instant::now() + Duration::from_secs(31_536_000);
     let check = || -> Result<()> {
-        if stop.requested() || Instant::now() >= deadline {
-            return Err("relay stopped or expired".into());
+        if stop.requested() {
+            return Err("relay stopped".into());
         }
         Ok(())
     };
@@ -259,7 +258,7 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
         let mut lease = None;
         loop {
             check()?;
-            let n = tokio::time::timeout_at(deadline, r.read(&mut b)).await??;
+            let n = r.read(&mut b).await?;
             if n == 0 {
                 stream.close_write().await?;
                 return Result::Ok(());
@@ -278,13 +277,13 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
             let n = stream.read(&mut b).await?;
             if n == 0 {
                 check()?;
-                tokio::time::timeout_at(deadline, w.shutdown()).await??;
+                w.shutdown().await?;
                 return Result::Ok(());
             }
             let mut off = 0;
             while off < n {
                 check()?;
-                let sent = tokio::time::timeout_at(deadline, w.write(&b[off..n])).await??;
+                let sent = w.write(&b[off..n]).await?;
                 if sent == 0 {
                     return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
                 }

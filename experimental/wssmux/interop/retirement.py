@@ -41,7 +41,7 @@ def check(binary, directory, backend, client):
     shared = f'token = "{secrets.token_hex(24)}"\nmux_version = 2\n'
     server_config = shared + (
         f'bind_addr = "127.0.0.1:{hub}"\nports = ["127.0.0.1:{user}={backend}"]\n'
-        'mux_con = 2\nwssmux_max_sessions = 12\n')
+        'mux_con = 8\nwssmux_max_sessions = 12\n')
     client_config = shared + (
         f'remote_addr = "127.0.0.1:{hub}"\nconnection_pool = {floor}\n'
         'wsmux_max_sessions = 12\nretry_interval = 1\n')
@@ -50,12 +50,15 @@ def check(binary, directory, backend, client):
         exchange(user, (c, s))
         with contextlib.ExitStack() as users:
             def connect():
-                stream = users.enter_context(socket.create_connection(("127.0.0.1", user), 5))
-                verify(stream)
-                return stream
+                return users.enter_context(socket.create_connection(("127.0.0.1", user), 5))
 
             quiet, active = connect(), connect()
-            burst = [connect() for _ in range(12)]
+            verify(quiet)
+            verify(active)
+            # Queue the entire burst before waiting for individual echoes.
+            burst = [connect() for _ in range(54)]
+            for stream in burst:
+                verify(stream)
             peak = connections(hub) - 1  # one persistent control connection
             if peak < 7:
                 raise RuntimeError(f"pool did not grow: {peak}")
@@ -78,8 +81,8 @@ def check(binary, directory, backend, client):
             verify(quiet)
             verify(active)
             # Exercise expansion again after retirement.
-            for _ in range(4):
-                connect()
+            for _ in range(16):
+                verify(connect())
             print(f"PASS {client} floor={floor} quiet and active users survived, pool grew again")
 
 
