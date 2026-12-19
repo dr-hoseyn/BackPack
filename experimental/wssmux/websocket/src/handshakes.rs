@@ -104,6 +104,31 @@ fn client_response_selection_and_proofs() {
     let data = format!(
         "{ok}Sec-WebSocket-Protocol: binary\r\nX-Backpack-Mux-Version: 2\r\nX-Backpack-Mux-Heartbeat: 4\r\n\r\n"
     );
+    let reset = Options {
+        stream_reset: true,
+        ..opts
+    };
+    let flag = data.replace("Heartbeat: 4", "Reset: 1");
+    assert!(
+        decode(&flag, Route::Data, reset, None)
+            .unwrap()
+            .0
+            .stream_reset
+    );
+    assert!(
+        !decode(&flag, Route::Data, mux, None)
+            .unwrap()
+            .0
+            .stream_reset
+    );
+    assert!(
+        !decode(&data, Route::Data, reset, None)
+            .unwrap()
+            .0
+            .stream_reset
+    );
+    let duplicate = flag.replace("Reset: 1", "Reset: 1\r\nX-Backpack-Mux-Reset: 1");
+    assert!(decode(&duplicate, Route::Data, reset, None).is_err());
     let selected_mux = |s: &str, o| decode(s, Route::Data, o, None).unwrap().0.data_heartbeat_4s;
     assert!(selected_mux(&data, mux));
     let repeated = data.replace(

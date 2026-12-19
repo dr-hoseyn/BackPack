@@ -109,7 +109,7 @@ pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<()> {
     } else {
         dial_backend(first, &stop, budget).await?
     };
-    bridge(tcp, stream, stop, app).await
+    bridge(Endpoint::new(tcp, app.cfg.managed), stream, stop, app).await
 }
 
 // Share the remaining time, so an early timeout cannot consume the
@@ -352,32 +352,40 @@ mod grant_tests {
     }
 }
 
-/// Poll both directions independently. EOF seals only that half.
-/// Drop on error cancels the opposite future and the owner resets this stream.
-pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Result<()> {
-    let half = app.cfg.half;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // The client and server both hold stop.until over the entire bridge.
-    // Reuse that cancellation registration across plain TCP operations.
-    // A TCP FIN can be interpreted as a complete response. If the
-    // carrier dies before stream EOF, signal truncation instead. Drop
-    // also runs when the control owner cancels this bridge mid-write.
-    struct Reply<'a> {
-        writer: tokio::net::tcp::WriteHalf<'a>,
-        incomplete: bool,
-    }
-    impl Drop for Reply<'_> {
-        fn drop(&mut self) {
-            if self.incomplete {
-                let _ = self.writer.as_ref().set_zero_linger();
-            }
+// Arm before waiting for a carrier. A rejected or cancelled connection
+// must not look like a successful empty response. Only a remote FIN
+// followed by a successful TCP half-close disarms the guard.
+pub(super) struct Endpoint {
+    pub(super) tcp: Tcp,
+    incomplete: bool,
+}
+impl Endpoint {
+    pub(super) fn new(tcp: Tcp, managed: bool) -> Self {
+        Self {
+            tcp,
+            incomplete: managed,
         }
     }
-    let (mut r, writer) = tcp.relay_halves();
-    let mut reply = Reply {
-        writer,
-        incomplete: app.cfg.managed,
-    };
+}
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if self.incomplete {
+            let _ = self.tcp.relay_halves().1.as_ref().set_zero_linger();
+        }
+    }
+}
+
+/// Poll both directions independently. EOF seals only that half.
+/// Drop on error cancels the opposite future and the owner resets this stream.
+pub(super) async fn bridge(
+    mut endpoint: Endpoint,
+    stream: &Stream,
+    stop: Stop,
+    app: &App,
+) -> Result<()> {
+    let half = app.cfg.half;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut r, mut writer) = endpoint.tcp.relay_halves();
     let check = || -> Result<()> {
         if stop.requested() {
             return Err("relay stopped".into());
@@ -415,14 +423,14 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
             let n = stream.read(&mut b).await?;
             if n == 0 {
                 check()?;
-                reply.writer.shutdown().await?;
-                reply.incomplete = false;
+                writer.shutdown().await?;
+                endpoint.incomplete = false;
                 return Result::Ok(());
             }
             let mut off = 0;
             while off < n {
                 check()?;
-                let sent = reply.writer.write(&b[off..n]).await?;
+                let sent = writer.write(&b[off..n]).await?;
                 if sent == 0 {
                     return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
                 }
@@ -461,6 +469,27 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn rejected_managed_user_observes_reset_even_before_a_carrier_is_assigned() {
+        use super::*;
+        use tokio::io::AsyncReadExt;
+        runtime(RuntimeConfig::new(1, 2).unwrap())
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let mut user = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let (socket, _) = listener.accept().await.unwrap();
+                drop(Endpoint::new(Tcp::adopt(socket).unwrap(), true));
+                let error = timeout(Duration::from_secs(2), user.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+            });
+    }
     #[test]
     fn dual_stack_dial_uses_first_success_and_cancels_the_loser() {
         use super::*;

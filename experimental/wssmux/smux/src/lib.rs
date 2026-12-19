@@ -198,6 +198,7 @@ struct Slot {
     remote: bool,
     sealed: bool,
     fin_pending: bool,
+    reset_pending: bool,
     queued: bool,
     packet: Option<Vec<u8>>,
     busy: bool,
@@ -221,6 +222,7 @@ impl Slot {
             remote: false,
             sealed: false,
             fin_pending: false,
+            reset_pending: false,
             queued: false,
             packet: None,
             busy: false,
@@ -341,6 +343,37 @@ impl Hub {
             }
         }
     }
+    fn reset(&mut self, id: u32, core: &Core, from_peer: bool) {
+        let Some(s) = self.slots.get_mut(&id) else {
+            return;
+        };
+        if s.sig.reset.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let n = s.rx.len();
+        s.rx = VecDeque::new();
+        s.update = None;
+        if !s.sealed {
+            s.sealed = true;
+            s.fin_pending = true;
+            // Do not reflect a reset. An ordinary FIN lets the writer
+            // complete any in-flight turn before the slot is reaped.
+            s.reset_pending = core.stream_reset && !from_peer;
+        }
+        s.sig.wake();
+        if from_peer {
+            self.accept.retain(|&pending| pending != id);
+        }
+        self.release(n, core);
+        self.enqueue(id, core);
+        self.reap(id);
+        #[cfg(feature = "diagnostics")]
+        {
+            self.stats.resets += 1;
+        }
+        core.space.notify_waiters();
+        core.capacity.notify_one();
+    }
     fn release(&mut self, n: usize, core: &Core) {
         if self.budget.release(n as u32).expect("charged payload") {
             core.capacity.notify_one()
@@ -351,6 +384,7 @@ struct Core {
     deprioritized: AtomicBool,
     peer_stalled: AtomicBool,
     hints: bool,
+    stream_reset: bool,
     cfg: Config,
     hub: Mutex<Hub>,
     writer: Notify,
@@ -423,9 +457,21 @@ impl Session {
         if up.info.route != Route::Data || up.info.version != cfg.version {
             return Err(Error::Config);
         }
-        Self::attach(up.carrier, role, cfg, up.info.data_heartbeat_4s)
+        Self::attach(
+            up.carrier,
+            role,
+            cfg,
+            up.info.data_heartbeat_4s,
+            up.info.stream_reset,
+        )
     }
-    fn attach(socket: Carrier, role: Role, cfg: Config, hints: bool) -> Result<Self> {
+    fn attach(
+        socket: Carrier,
+        role: Role,
+        cfg: Config,
+        hints: bool,
+        stream_reset: bool,
+    ) -> Result<Self> {
         cfg.validate()?;
         tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
         let h = Hub {
@@ -452,6 +498,7 @@ impl Session {
             deprioritized: AtomicBool::new(false),
             peer_stalled: AtomicBool::new(false),
             hints,
+            stream_reset,
             cfg,
             hub: Mutex::new(h),
             writer: Notify::new(),
@@ -838,28 +885,12 @@ impl Stream {
         .await
         .map_err(|_| Error::Timeout)?
     }
-    /// Local full close. The Go protocol represents it with FIN only.
+    /// Full close. Negotiated peers distinguish an abort from a clean FIN.
     pub fn reset(&self) {
         let mut h = self.core.lock();
-        let Ok(s) = self.slot(&mut h) else { return };
-        self.sig.reset.store(true, Ordering::Release);
-        let n = s.rx.len();
-        s.rx = VecDeque::new();
-        s.update = None;
-        if !s.sealed {
-            s.sealed = true;
-            s.fin_pending = true
+        if self.slot(&mut h).is_ok() {
+            h.reset(self.id, &self.core, false);
         }
-        h.release(n, &self.core);
-        h.enqueue(self.id, &self.core);
-        h.reap(self.id);
-        #[cfg(feature = "diagnostics")]
-        {
-            h.stats.resets += 1;
-        }
-        self.sig.wake();
-        self.core.space.notify_waiters();
-        self.core.capacity.notify_one();
     }
 }
 impl Drop for Stream {

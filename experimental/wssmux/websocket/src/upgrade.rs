@@ -59,6 +59,8 @@ pub struct Options {
     pub heartbeat_3s: bool,
     /// Both framed WSS peers send a smux keepalive every four seconds.
     pub data_heartbeat_4s: bool,
+    /// An empty smux PUSH signals abnormal stream termination.
+    pub stream_reset: bool,
     pub allow_raw: bool,
     pub limits: Limits,
 }
@@ -71,6 +73,7 @@ impl Default for Options {
             admission: false,
             heartbeat_3s: false,
             data_heartbeat_4s: false,
+            stream_reset: false,
             allow_raw: false,
             limits: Limits::DATA,
         }
@@ -87,6 +90,8 @@ pub struct Negotiated {
     pub heartbeat_3s: bool,
     /// Both framed WSS peers send a smux keepalive every four seconds.
     pub data_heartbeat_4s: bool,
+    /// An empty smux PUSH signals abnormal stream termination.
+    pub stream_reset: bool,
 }
 pub enum Carrier {
     Framed(Socket),
@@ -320,6 +325,7 @@ fn validate_response(
         admission: false,
         heartbeat_3s: false,
         data_heartbeat_4s: false,
+        stream_reset: false,
     };
     if path == Route::Control && secure && opts.heartbeat_3s {
         info.heartbeat_3s = field(h, "X-Backpack-Control-Heartbeat")? == Some("3");
@@ -339,6 +345,10 @@ fn validate_response(
                 && !raw
                 && opts.data_heartbeat_4s
                 && field(h, "X-Backpack-Mux-Heartbeat")? == Some("4");
+            info.stream_reset = secure
+                && !raw
+                && opts.stream_reset
+                && field(h, "X-Backpack-Mux-Reset")? == Some("1");
             let floor = field(h, "X-Backpack-Mux-Pool")?;
             info.floor = opts.floor.filter(|n| Some(n.to_string().as_str()) == floor);
             info.idle = secure
@@ -431,6 +441,9 @@ async fn connect_inner(
         write!(req, "{MUX}Versions: {offer}\r\n").unwrap();
         if let Some(n) = opts.floor {
             write!(req, "{MUX}Pool: {n}\r\n").unwrap()
+        }
+        if link.secure && binary && opts.stream_reset {
+            write!(req, "{MUX}Reset: 1\r\n").unwrap()
         }
         if link.secure && binary && opts.data_heartbeat_4s {
             write!(req, "{MUX}Heartbeat: 4\r\n").unwrap()
@@ -557,6 +570,7 @@ fn response(
         admission: false,
         heartbeat_3s: false,
         data_heartbeat_4s: false,
+        stream_reset: false,
     };
     let mut raw = false;
     if path == Route::Probe {
@@ -601,6 +615,13 @@ fn response(
                 && binary
                 && opts.data_heartbeat_4s
                 && field(h, "X-Backpack-Mux-Heartbeat")? == Some("4");
+            info.stream_reset = link.secure
+                && binary
+                && opts.stream_reset
+                && field(h, "X-Backpack-Mux-Reset")? == Some("1");
+            if info.stream_reset {
+                write!(res, "{MUX}Reset: 1\r\n").unwrap()
+            }
             if info.data_heartbeat_4s {
                 write!(res, "{MUX}Heartbeat: 4\r\n").unwrap()
             }

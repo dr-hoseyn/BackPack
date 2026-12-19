@@ -313,6 +313,9 @@ async fn receive(c: Arc<Core>, reader: Reader) -> Result<()> {
             Command::Push => {
                 let n = hdr.body_len();
                 if n == 0 {
+                    if c.stream_reset {
+                        c.lock().reset(id, &c, true);
+                    }
                     continue;
                 }
                 let keep = !c.cfg.secure || capacity(&c, Some(id)).await?;
@@ -473,7 +476,12 @@ impl Hub {
         } else {
             st.fin_pending = false;
             st.credit_last = false;
-            Item::control(c.cfg, id, Command::Fin, None)
+            let op = if st.reset_pending {
+                Command::Push
+            } else {
+                Command::Fin
+            };
+            Item::control(c.cfg, id, op, None)
         };
         #[cfg(feature = "diagnostics")]
         {
@@ -507,7 +515,7 @@ impl Hub {
                 sig.write.notify_waiters();
                 id
             }
-            Item::Control(id, Command::Fin, _) => {
+            Item::Control(id, Command::Fin | Command::Push, _) => {
                 let sig = &self.slots[&id].sig;
                 sig.fin.store(true, Ordering::Release);
                 sig.write.notify_waiters();

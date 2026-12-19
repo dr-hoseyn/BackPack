@@ -178,6 +178,7 @@ impl Config {
             admission: secure,
             heartbeat_3s: managed && secure,
             data_heartbeat_4s: managed && secure,
+            stream_reset: managed && secure,
             allow_raw: true,
             ..Default::default()
         };

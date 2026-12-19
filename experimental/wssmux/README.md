@@ -4,7 +4,9 @@ The standard Linux amd64 and arm64 Makefile builds include the Rust engine. Exis
 
 On the authenticated WSS control connection, current managed peers negotiate `X-Backpack-Control-Heartbeat: 3` during the upgrade. The server sends a heartbeat at least every three seconds and the client echoes it. Either end times out after 12 seconds of control silence. This detects a stalled path even when TCP stays open. Reconnection also depends on the configured retry interval and network availability. When the header is absent the Rust client keeps its 100-second timeout for older servers, and the Rust server retains its 10-second heartbeat and 30-second timeout.
 
-For supervised TCP streams, a normal remote half-close delivers the remaining response followed by EOF. If the relay is cancelled before receiving the stream FIN, the surviving worker requests a TCP reset so applications that read until EOF can detect a truncated reply.
+Managed peers negotiate `X-Backpack-Mux-Reset: 1` on framed WSS data connections. When both sides opt in, an empty smux PUSH identifies a stream abort. It discards unread bytes on that stream and wakes its waiters without shutting down the carrier. A normal half-close still uses FIN. With an older peer, the stream uses FIN for either outcome and a backend failure can look like EOF.
+
+For supervised TCP streams, a normal remote half-close delivers the remaining response followed by EOF. If a managed user is rejected or cannot obtain a carrier within three seconds, the server requests a TCP reset. If the relay is cancelled before receiving the stream FIN, the surviving worker requests a TCP reset so applications that read until EOF can detect a truncated reply.
 
 The Rust server counts pending users against the stream capacity of each requested carrier. It retries unanswered requests after one second while a user is still waiting. The server can release spare WSSMux connections after a burst. Both peers must negotiate idle retirement and the client pool size. The server checks every five seconds and closes excess carriers after at least 60 seconds with no assigned users. A connected user keeps its carrier even if it sends no data. Run `python3 -B experimental/wssmux/interop/retirement.py ./backpack` on Linux to check expansion, retirement and reuse.
 
@@ -90,7 +92,7 @@ Use a distinct secret and a valid certificate and key for any separate lab. Avoi
 
 | Variable | Meaning |
 |---|---|
-| W7_HUB, W7_TOKEN | Required literal tunnel IP and port, shared secret of 1–4096 printable non-space ASCII bytes |
+| W7_HUB, W7_TOKEN | Required literal tunnel IP and port, shared secret of 1â€“4096 printable non-space ASCII bytes |
 | W7_CERT, W7_KEY | Server certificate chain and unencrypted private key files. Use PEM or a single DER item per file |
 | W7_CA, W7_NAME | Client and probe trust anchors, expected name or IP. Defaults to hub IP for the name |
 | W7_MAP | Server rules such as `127.0.0.1:8000=8080`, up to 256 separated by semicolons |
@@ -100,7 +102,7 @@ Use a distinct secret and a valid certificate and key for any separate lab. Avoi
 | W7_POOL, W7_SESSIONS, W7_PER | Floor 1, ceiling 4 carriers (at most 1024), assignment limit 4096 per carrier (at most 65536) |
 | W7_DIAL | TCP backend connection budget in seconds, default 10. Sequential alternatives share the remaining time. Each gets at most 3 seconds. With multiple targets the first attempt can end up to 50 ms early (at most 20% of its share) to spread simultaneous retries. A failed member moves to the end of the rotation for 10 seconds. Retries prefer an untried member that previously accepted a connection |
 | W7_LIMIT, W7_WORKERS | Process admission 4096 (at most 65536), runtime workers 2 (at most 128) |
-| W7_HALF, W7_PROXY | Half-close idle timeout in seconds 0–86400, zero disables it. PROXY=1 prepends v2 on the server. Use only with a compatible backend |
+| W7_HALF, W7_PROXY | Half-close idle timeout in seconds 0â€“86400, zero disables it. PROXY=1 prepends v2 on the server. Use only with a compatible backend |
 | W7_ADMIN | Default 0. With 1 send one local line for status, drain or stop. EOF acts as stop. Drain waits up to five seconds before cancellation |
 
 `status` reports in order users, carriers, streams, buffered bytes, ready and outstanding payload counts, runtime tasks, allocation counters and smux counters. Optional instrumentation is built separately using `cargo build -p wssmux --release --frozen --features profile-alloc`. Keep the two executables separate. The ordinary counters in the optional fields are zero.

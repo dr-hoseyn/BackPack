@@ -276,7 +276,7 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
         }
     }
 }
-async fn forward(app: &App, pool: &Pool, tcp: Tcp, target: &str) -> Result<()> {
+async fn forward(app: &App, pool: &Pool, endpoint: relay::Endpoint, target: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let (assignment, stream) = tokio::time::timeout_at(deadline, async {
         loop {
@@ -286,7 +286,7 @@ async fn forward(app: &App, pool: &Pool, tcp: Tcp, target: &str) -> Result<()> {
                     continue;
                 }
                 // Never replay an uncertain target or user bytes.
-                relay::prelude(&st, &tcp, target, app.cfg.proxy).await?;
+                relay::prelude(&st, &endpoint.tcp, target, app.cfg.proxy).await?;
                 return Result::Ok((a, st));
             }
             drop(a);
@@ -302,12 +302,12 @@ async fn forward(app: &App, pool: &Pool, tcp: Tcp, target: &str) -> Result<()> {
             .unwrap()
             .iter()
             .position(|v| v.as_ptr() == Arc::as_ptr(&assignment.link.session));
-        if let (Ok(addr), Some(id)) = (tcp.peer_addr(), id) {
+        if let (Ok(addr), Some(id)) = (endpoint.tcp.peer_addr(), id) {
             println!("ASSIGN {} {id}", addr.port());
         }
     }
     let mut stop = assignment.link.epoch.end.token();
-    stop.until(relay::bridge(tcp, &stream, stop.clone(), app))
+    stop.until(relay::bridge(endpoint, &stream, stop.clone(), app))
         .await??;
     Ok(())
 }
@@ -337,26 +337,34 @@ async fn listen(app: Arc<App>, pool: Arc<Pool>, listener: Listener, target: Opti
             sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let resource = if target.is_some() {
-            app.users.clone()
-        } else {
-            pending.clone()
+        enum Connection {
+            User(relay::Endpoint, Arc<str>),
+            Carrier(Tcp),
+        }
+        let (resource, connection) = match target.clone() {
+            Some(addr) => (
+                app.users.clone(),
+                Connection::User(relay::Endpoint::new(tcp, app.cfg.managed), addr),
+            ),
+            None => (pending.clone(), Connection::Carrier(tcp)),
         };
         let Ok(permit) = resource.try_acquire_owned() else {
             continue;
         };
-        let (cfg, pool, dest) = (app.clone(), pool.clone(), target.clone());
+        let (cfg, pool) = (app.clone(), pool.clone());
         tasks.spawn(async move {
             let _lease = permit;
-            let response = if let Some(addr) = dest {
-                cfg.halt
+            let response = match connection {
+                Connection::User(endpoint, addr) => cfg
+                    .halt
                     .token()
-                    .until(forward(&cfg, &pool, tcp, &addr))
+                    .until(forward(&cfg, &pool, endpoint, &addr))
                     .await
-                    .unwrap_or(Ok(()))
-            } else {
-                // Do not embed the entire handshake state in every forwarded user.
-                Box::pin(incoming(&cfg, &pool, tcp)).await
+                    .unwrap_or(Ok(())),
+                Connection::Carrier(tcp) => {
+                    // Do not embed the entire handshake state in every forwarded user.
+                    Box::pin(incoming(&cfg, &pool, tcp)).await
+                }
             };
             if let Err(_e) = response {
                 #[cfg(feature = "diagnostics")]

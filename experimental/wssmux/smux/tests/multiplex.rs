@@ -56,6 +56,7 @@ async fn negotiated_links(cfg: Config, offer: bool, accept: bool) -> (ws::Upgrad
             "fixture",
             Options {
                 data_heartbeat_4s: accept,
+                stream_reset: accept,
                 ..opt
             },
             &mut t,
@@ -85,6 +86,7 @@ async fn negotiated_links(cfg: Config, offer: bool, accept: bool) -> (ws::Upgrad
         "fixture",
         Options {
             data_heartbeat_4s: offer,
+            stream_reset: offer,
             ..opt
         },
         &mut s,
@@ -420,7 +422,7 @@ fn saturated_output_and_writer_cancellation() {
     })
 }
 #[test]
-fn fast_data_heartbeat_requires_mutual_wss_support() {
+fn data_features_require_mutual_wss_support() {
     run(async {
         for secure in [true, false] {
             for (offer, accept) in [(true, true), (true, false), (false, true)] {
@@ -429,8 +431,97 @@ fn fast_data_heartbeat_requires_mutual_wss_support() {
                 let (a, b) = negotiated_links(cfg, offer, accept).await;
                 assert_eq!(a.info.data_heartbeat_4s, secure && offer && accept);
                 assert_eq!(b.info.data_heartbeat_4s, a.info.data_heartbeat_4s);
+                assert_eq!(a.info.stream_reset, secure && offer && accept);
+                assert_eq!(b.info.stream_reset, a.info.stream_reset);
             }
         }
+    })
+}
+#[test]
+fn abort_is_distinct_from_eof_only_with_mutual_support() {
+    run(async {
+        for version in [Version::V1, Version::V2] {
+            for negotiated in [false, true] {
+                let mut cfg = config();
+                cfg.version = version;
+                let (x, y) = negotiated_links(cfg, true, negotiated).await;
+                let a = Session::start(x, Role::Client, cfg).unwrap();
+                let b = Session::start(y, Role::Server, cfg).unwrap();
+                let tx = a.open().await.unwrap();
+                let rx = b.accept().await.unwrap();
+                tx.close_write().await.unwrap();
+                assert_eq!(rx.read(&mut [0]).await, Ok(0));
+                rx.write_all(b"x").await.unwrap();
+                assert_eq!(tx.read(&mut [0]).await, Ok(1));
+                rx.reset();
+                let end = tx.read(&mut [0]).await;
+                assert_eq!(end, if negotiated { Err(Error::Reset) } else { Ok(0) });
+                until(|| a.status().active == 0 && b.status().active == 0).await;
+                a.shutdown().await.unwrap();
+                b.shutdown().await.unwrap();
+            }
+        }
+    })
+}
+#[test]
+fn simultaneous_aborts_reclaim_both_queues_and_keep_the_carrier_live() {
+    run(async {
+        for policy in [Policy::RoundRobin, Policy::Short, Policy::Batch] {
+            let mut cfg = config();
+            cfg.policy = policy;
+            let (x, y) = negotiated_links(cfg, true, true).await;
+            let a = Session::start(x, Role::Client, cfg).unwrap();
+            let b = Session::start(y, Role::Server, cfg).unwrap();
+            let healthy = a.open().await.unwrap();
+            let peer = b.accept().await.unwrap();
+            let mut pairs = Vec::new();
+            for _ in 0..64 {
+                let left = a.open().await.unwrap();
+                let right = b.accept().await.unwrap();
+                pairs.push((left, right));
+            }
+            for (left, right) in pairs {
+                left.admit(&[1; 1024]).await.unwrap();
+                right.admit(&[2; 1024]).await.unwrap();
+                left.reset();
+                right.reset();
+            }
+            until(|| a.status().active == 1 && b.status().active == 1).await;
+            assert_eq!(a.status().buffered + b.status().buffered, 0);
+            healthy.write_all(b"z").await.unwrap();
+            let mut buf = [0];
+            assert_eq!(peer.read(&mut buf).await, Ok(1));
+            assert_eq!(buf, *b"z");
+            a.shutdown().await.unwrap();
+            b.shutdown().await.unwrap();
+        }
+    })
+}
+#[test]
+fn reset_before_accept_releases_buffered_data_without_poisoning_next_stream() {
+    run(async {
+        let cfg = config();
+        let (x, y) = negotiated_links(cfg, true, true).await;
+        let a = Session::start(x, Role::Client, cfg).unwrap();
+        let b = Session::start(y, Role::Server, cfg).unwrap();
+        let aborted = a.open().await.unwrap();
+        aborted.write_all(&[1; 8192]).await.unwrap();
+        until(|| b.status().buffered == 8192).await;
+        aborted.reset();
+        until(|| b.status().active == 0).await;
+        assert_eq!(b.status().buffered, 0);
+        assert_eq!(b.status().pending_accept, 0);
+        let tx = a.open().await.unwrap();
+        let rx = b.accept().await.unwrap();
+        assert_eq!(tx.id(), rx.id());
+        tx.write_all(b"x").await.unwrap();
+        tx.close_write().await.unwrap();
+        assert_eq!(rx.read(&mut [0]).await, Ok(1));
+        assert_eq!(rx.read(&mut [0]).await, Ok(0));
+        rx.close_write().await.unwrap();
+        assert_eq!(tx.read(&mut [0]).await, Ok(0));
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap();
     })
 }
 #[test]
