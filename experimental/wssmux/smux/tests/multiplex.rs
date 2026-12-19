@@ -202,6 +202,45 @@ fn plain_waits_before_header() {
     })
 }
 #[test]
+fn interleaved_ping_does_not_consume_bulk_payload() {
+    run(async {
+        let (mut socket, session) = raw(config()).await;
+        let g = Supervisor::new(runtime_config());
+        let mut s = scope(&g, 3000);
+        let prefix = [2, 0, 0, 0, 3, 0, 0, 0, 2, 2, 0xff, 0xff, 3, 0, 0, 0];
+        let payload: Vec<u8> = (0..65535).map(|i| (i % 251) as u8).collect();
+        socket
+            .writer
+            .send(Kind::Binary, false, &prefix, &mut s)
+            .await
+            .unwrap();
+        socket
+            .writer
+            .send(Kind::Ping, true, b"ack", &mut s)
+            .await
+            .unwrap();
+        socket
+            .writer
+            .send(Kind::Continuation, true, &payload, &mut s)
+            .await
+            .unwrap();
+        let stream = session.accept().await.unwrap();
+        let mut buf = [0; 125];
+        let pong = socket.next(&mut buf, &mut s).await.unwrap();
+        assert_eq!((pong.kind, &buf[..pong.len]), (Kind::Pong, &b"ack"[..]));
+        let mut received = vec![0; payload.len()];
+        let mut pos = 0;
+        while pos < received.len() {
+            let n = stream.read(&mut received[pos..]).await.unwrap();
+            assert!(n > 0);
+            pos += n;
+        }
+        assert_eq!(received, payload);
+        session.shutdown().await.unwrap();
+    })
+}
+
+#[test]
 fn duplicate_wrong_parity_zero_and_late_data() {
     run(async {
         let (mut x, y) = raw(config()).await;
