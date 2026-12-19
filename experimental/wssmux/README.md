@@ -12,6 +12,10 @@ The Rust server counts pending users against the stream capacity of each request
 
 Managed peers also negotiate `X-Backpack-Mux-Heartbeat: 4` separately on each framed WSS data connection. Both ends send a smux keepalive every four seconds. After 12 seconds without an incoming frame, sampled at four-second intervals, the affected carrier normally expires in 12 to 16 seconds. Local receive backpressure suspends expiry. Streams on that carrier must reconnect. Other carriers remain available. Without mutual support, data keepalives retain the 20-second interval and 40-second silence threshold.
 
+With that heartbeat, a full quiet interval triggers a second check one second later. After 5 to 9 seconds of silence the server prefers other carriers for new streams. Receive backpressure also lowers priority at the next sample. If the alternatives are full the server may still use the affected carrier. Existing streams stay on their original carrier.
+
+A stalled receiver reports the problem over the return path using the four ID bytes `SLOW` in a smux NOP. The next ordinary NOP clears this hint. The hint affects only new stream placement, never the expiry deadline. Only framed WSS carriers with the negotiated four-second heartbeat use this signal. Older peers ignore the NOP ID, so a one-way failure can still go unnoticed until the peer closes the connection.
+
 Fresh Rust data carriers allocate their large WebSocket write buffers and fragmented smux payload buffers on demand. A carrier with no streams for an entire 20-second sampling interval drops its cached send and receive buffers at the next sample. That normally takes 20 to 40 seconds after the last stream closes. This does not close the carrier or change the 12-second control timeout. Allocator reuse can keep memory resident after the buffers are dropped.
 
 ## Build the integrated executable

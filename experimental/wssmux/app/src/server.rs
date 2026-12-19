@@ -140,7 +140,9 @@ impl Pool {
                         .filter(|e| Arc::ptr_eq(&e.link.epoch, epoch))
                         .map(|e| (e.link.assigned.load(Relaxed), e))
                         .filter(|(load, _)| *load < per)
-                        .min_by_key(|(load, _)| *load)
+                        // Fall back to the least loaded suspect carrier if
+                        // every healthy one is full. Never replay a stream.
+                        .min_by_key(|(load, e)| (e.link.session.deprioritized(), *load))
                     {
                         drop(waiting);
                         entry.idle_since = None;
@@ -395,6 +397,96 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Leave the remote socket open without starting its smux driver.
+    async fn quiet_link(epoch: &Arc<Epoch>, timed: bool) -> (Entry, ws::Upgraded) {
+        let listener = Listener::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let mut ctx = scope(epoch.end.token(), 5);
+        let mut peer_ctx = scope(epoch.end.token(), 5);
+        let a = Tcp::connect(listener.local_addr().unwrap(), &mut ctx)
+            .await
+            .unwrap();
+        let b = listener.accept(&mut peer_ctx).await.unwrap();
+        let opts = ws::Options {
+            version: Some(Version::V2),
+            ..Default::default()
+        };
+        let peer = tokio::spawn(async move {
+            ws::accept(ws::Link::plain(b), "fixture", opts, &mut peer_ctx)
+                .await
+                .unwrap()
+                .admit(true, &mut peer_ctx)
+                .await
+                .unwrap()
+        });
+        let up = ws::connect(
+            ws::Link::plain(a),
+            "test.local",
+            "/tunnel/x",
+            "fixture",
+            opts,
+            &mut ctx,
+        )
+        .await
+        .unwrap();
+        let mut cfg = MuxConfig::new(Version::V2, false);
+        cfg.keepalive = timed.then_some((Duration::from_millis(40), Duration::from_secs(10)));
+        let link = Arc::new(Carrier {
+            session: Arc::new(Session::start(up, Role::Client, cfg).unwrap()),
+            epoch: epoch.clone(),
+            assigned: AtomicUsize::new(0),
+        });
+        (
+            Entry {
+                link,
+                floor: None,
+                idle_since: None,
+            },
+            peer.await.unwrap(),
+        )
+    }
+
+    #[test]
+    fn prefer_responsive_link_until_full_then_fall_back() {
+        runtime(RuntimeConfig::new(2, 8).unwrap())
+            .unwrap()
+            .block_on(async {
+                let epoch = Arc::new(Epoch {
+                    ask: mpsc::channel(1).0,
+                    end: owner(),
+                    capacity: Arc::new(Semaphore::new(2)),
+                });
+                let (slow, _a) = quiet_link(&epoch, true).await;
+                let (other, _b) = quiet_link(&epoch, false).await;
+                let slow_link = slow.link.clone();
+                let other_link = other.link.clone();
+                let pool = Pool::default();
+                {
+                    let mut state = pool.state.lock().unwrap();
+                    state.current = Some(epoch);
+                    state.entries.extend([slow, other]);
+                }
+                timeout(Duration::from_secs(3), async {
+                    while !slow_link.session.deprioritized() {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                    let a = pool.acquire(2).await;
+                    let b = pool.acquire(2).await;
+                    assert!(Arc::ptr_eq(&a.link, &other_link));
+                    assert!(Arc::ptr_eq(&b.link, &other_link));
+                    let c = pool.acquire(2).await;
+                    assert!(Arc::ptr_eq(&c.link, &slow_link));
+                    drop(a);
+                    assert!(Arc::ptr_eq(&pool.acquire(2).await.link, &other_link));
+                })
+                .await
+                .unwrap();
+                slow_link.session.shutdown().await.unwrap();
+                other_link.session.shutdown().await.unwrap();
+            })
+    }
 
     #[test]
     fn demand_accounts_for_multiple_users_and_retries_dropped_requests() {

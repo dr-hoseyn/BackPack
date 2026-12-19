@@ -174,6 +174,7 @@ fn secure_full_bucket_control_discard_and_wakeup() {
         let mut cfg = config();
         cfg.stream = 1;
         cfg.receive = 1;
+        cfg.keepalive = Some((Duration::from_millis(80), Duration::from_secs(2)));
         let (mut x, y) = raw(cfg).await;
         let g = Supervisor::new(runtime_config());
         let mut t = scope(&g, 3000);
@@ -189,12 +190,14 @@ fn secure_full_bucket_control_discard_and_wakeup() {
         let first = y.accept().await.unwrap();
         let second = y.accept().await.unwrap();
         until(|| y.status().blocked).await;
+        until(|| y.deprioritized()).await;
         assert_eq!(y.status().buffered, 65535);
         first.reset();
         let mut b = [0];
         assert_eq!(second.read(&mut b).await, Ok(1));
         assert_eq!(b, [1]);
         assert_eq!(y.status().buffered, 0);
+        until(|| !y.deprioritized()).await;
         y.shutdown().await.unwrap()
     })
 }
@@ -447,6 +450,52 @@ fn a_silent_carrier_expires_independently_of_idle_healthy_carriers() {
         silent.shutdown().await.unwrap();
         a.shutdown().await.unwrap();
         b.shutdown().await.unwrap()
+    })
+}
+#[test]
+fn peer_stall_hint_is_negotiated_and_cleared_by_regular_nop() {
+    run(async {
+        for negotiated in [false, true] {
+            let cfg = config();
+            let (a, b) = negotiated_links(cfg, true, negotiated).await;
+            let mut socket = a.framed().unwrap();
+            let session = Session::start(b, Role::Server, cfg).unwrap();
+            let g = Supervisor::new(runtime_config());
+            let mut t = scope(&g, 3000);
+            for (id, marker) in [(3u8, *b"SLOW"), (5, [0; 4])] {
+                // A following SYN serves as a barrier for the receive task.
+                let mut bytes = vec![2, 3, 0, 0];
+                bytes.extend_from_slice(&marker);
+                bytes.extend_from_slice(&[2, 0, 0, 0, id, 0, 0, 0]);
+                socket
+                    .writer
+                    .send(Kind::Binary, true, &bytes, &mut t)
+                    .await
+                    .unwrap();
+                let stream = session.accept().await.unwrap();
+                assert_eq!(stream.id(), u32::from(id));
+                assert_eq!(session.deprioritized(), negotiated && id == 3);
+            }
+            session.shutdown().await.unwrap()
+        }
+    })
+}
+#[test]
+fn quiet_carrier_recovers_its_priority_after_a_frame() {
+    run(async {
+        let mut cfg = config();
+        cfg.keepalive = Some((Duration::from_millis(60), Duration::from_secs(2)));
+        let (mut peer, session) = raw(cfg).await;
+        until(|| session.deprioritized()).await;
+        let g = Supervisor::new(runtime_config());
+        let mut t = scope(&g, 3000);
+        peer.writer
+            .send(Kind::Binary, true, &[2, 3, 0, 0, 0, 0, 0, 0], &mut t)
+            .await
+            .unwrap();
+        until(|| !session.deprioritized()).await;
+        assert!(session.status().error.is_none());
+        session.shutdown().await.unwrap()
     })
 }
 #[test]

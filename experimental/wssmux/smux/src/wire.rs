@@ -89,22 +89,40 @@ impl Hub {
     }
 }
 
+// NOP has no stream semantics. Older peers ignore its ID. Never reflect
+// peer_stalled: only a local observation may set this advisory marker.
+const STALLED: u32 = u32::from_le_bytes(*b"SLOW");
+
 async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> {
     let now = Instant::now();
     let trim_interval = Duration::from_secs(20);
     let mut trim_at = now + trim_interval;
+    let mut recheck = None;
     let (mut p, mut t) = (now + ping, now + check);
     loop {
         c.stop
             .token()
-            .until(tokio::time::sleep_until(p.min(t)))
+            .until(tokio::time::sleep_until(recheck.unwrap_or(p).min(t)))
             .await
             .map_err(|_| Error::Closed)?;
         let now = Instant::now();
         let mut h = c.lock();
         h.check()?;
         let mut retired = None;
-        if now >= p {
+        // A peer ping can arrive just after our own tick. On the first
+        // quiet interval, allow a quarter interval for jitter. Observe
+        // activity without consuming it or shifting the expiry deadline.
+        if recheck.take().is_some() && now < p && now < t {
+            let stalled = h.pressured || !h.active;
+            c.deprioritized.store(stalled, Ordering::Relaxed);
+            if stalled && c.hints {
+                h.nop = true;
+                c.writer.notify_one();
+            }
+            continue;
+        }
+        let ping_due = now >= p;
+        if ping_due {
             p = now + ping;
             h.nop = true;
             c.writer.notify_one();
@@ -118,10 +136,14 @@ async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> 
         // Sample activity on existing ping wakes. Nothing on the hot
         // path needs to read a clock or reset a timer. Local receive
         // backpressure is not evidence that the remote carrier failed.
-        if h.pressured || std::mem::take(&mut h.active) {
+        let active = std::mem::take(&mut h.active);
+        if h.pressured || active {
             t = now + check;
+            c.deprioritized.store(h.pressured, Ordering::Relaxed);
         } else if now >= t {
             return Err(Error::Idle);
+        } else if ping_due && !c.deprioritized.load(Ordering::Relaxed) {
+            recheck = Some(now + ping / 4);
         }
         drop(h);
         drop(retired);
@@ -256,7 +278,11 @@ async fn receive(c: Arc<Core>, reader: Reader) -> Result<()> {
             h.active = true;
         }
         match hdr.command() {
-            Command::Nop => (),
+            Command::Nop => {
+                if c.hints {
+                    c.peer_stalled.store(id == STALLED, Ordering::Relaxed);
+                }
+            }
             Command::Syn => incoming(&c, id).await?,
             Command::Fin => {
                 let mut h = c.lock();
@@ -417,7 +443,12 @@ impl Hub {
                 return Some(Item::Pong(b));
             }
             if std::mem::take(&mut self.nop) {
-                return Some(Item::control(c.cfg, 0, Command::Nop, None));
+                let id = if c.hints && c.deprioritized.load(Ordering::Relaxed) {
+                    STALLED
+                } else {
+                    0
+                };
+                return Some(Item::control(c.cfg, id, Command::Nop, None));
             }
         }
         let id = self.choose(c.cfg)?;

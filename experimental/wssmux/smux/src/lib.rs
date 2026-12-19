@@ -348,6 +348,9 @@ impl Hub {
     }
 }
 struct Core {
+    deprioritized: AtomicBool,
+    peer_stalled: AtomicBool,
+    hints: bool,
     cfg: Config,
     hub: Mutex<Hub>,
     writer: Notify,
@@ -376,6 +379,7 @@ impl Core {
             return;
         }
         h.failure = Some(cause);
+        self.deprioritized.store(true, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {
             h.stats.released += h.slots.len() as u64;
@@ -419,9 +423,9 @@ impl Session {
         if up.info.route != Route::Data || up.info.version != cfg.version {
             return Err(Error::Config);
         }
-        Self::attach(up.carrier, role, cfg)
+        Self::attach(up.carrier, role, cfg, up.info.data_heartbeat_4s)
     }
-    fn attach(socket: Carrier, role: Role, cfg: Config) -> Result<Self> {
+    fn attach(socket: Carrier, role: Role, cfg: Config, hints: bool) -> Result<Self> {
         cfg.validate()?;
         tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
         let h = Hub {
@@ -445,6 +449,9 @@ impl Session {
             stats: Counters::default(),
         };
         let core = Arc::new(Core {
+            deprioritized: AtomicBool::new(false),
+            peer_stalled: AtomicBool::new(false),
+            hints,
             cfg,
             hub: Mutex::new(h),
             writer: Notify::new(),
@@ -458,6 +465,12 @@ impl Session {
             core,
             tasks: tokio::sync::Mutex::new(jobs),
         })
+    }
+    /// Advisory only. Prefer another carrier for new streams when possible.
+    /// No hub lock is needed while scanning the pool.
+    pub fn deprioritized(&self) -> bool {
+        self.core.deprioritized.load(Ordering::Relaxed)
+            || self.core.peer_stalled.load(Ordering::Relaxed)
     }
     pub fn status(&self) -> Status {
         let h = self.core.lock();
