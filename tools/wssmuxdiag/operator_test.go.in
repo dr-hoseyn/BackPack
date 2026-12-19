@@ -1,0 +1,105 @@
+package handlers
+
+import (
+	"encoding/json"
+	"github.com/xtaci/smux"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestOperationalUnknown(t *testing.T) {
+	if StartWSSMuxDiagnostics(false, time.Minute) != nil || smux.EvOn() {
+		t.Fatal("disabled")
+	}
+	d := StartWSSMuxDiagnostics(true, time.Minute)
+	if d == nil {
+		t.Fatal("start")
+	}
+	defer d.Stop(nil)
+	var x smux.EvTrack
+	for range 2 {
+		x.Delivery(1, 0, 15, 16, time.Now(), 60*time.Millisecond)
+		x.Delivery(1, 0, 400, 4096, time.Now(), 0)
+	}
+	x.End(0)
+	var v WSSMuxDiagnostic
+	if !d.Request() {
+		t.Fatal("request")
+	}
+	end := time.Now().Add(2 * time.Second)
+	for !d.Take(&v) {
+		if time.Now().After(end) {
+			t.Fatal("timeout")
+		}
+		runtime.Gosched()
+	}
+	if v.MuxToBackend.UnknownScopeBytes != 30 || v.MuxToBackend.SlowHandoffs != 2 || v.Scoped.Admitted != 0 || v.Scoped.EOFProgressBytes != 0 || v.Final || !strings.Contains(v.Attribution, "unknown") {
+		t.Fatal("scope")
+	}
+	if !d.Stop(&v) || !v.Final || v.MuxToBackend.ForwardedBytes != 830 || v.MuxToBackend.UnknownScopeHandoffs != 2 {
+		t.Fatal("stop")
+	}
+	b, e := json.Marshal(v)
+	if e != nil || len(b) > 6816 {
+		t.Fatal("budget")
+	}
+	for _, key := range []string{"concurr", "lease", "address", "identifier", "payload", "port", "streamid", "rtt", "peak", "active"} {
+		if strings.Contains(strings.ToLower(string(b)), key) {
+			t.Fatal(key)
+		}
+	}
+	t.Log("encoded bytes", len(b))
+	if d.Take(&v) || d.Request() || d.Stop(&v) || v != (WSSMuxDiagnostic{}) {
+		t.Fatal("stale")
+	}
+}
+func TestOperationalBound(t *testing.T) {
+	d := StartWSSMuxDiagnostics(true, time.Minute)
+	if d == nil {
+		t.Fatal("owner")
+	}
+	defer d.Stop(nil)
+	var x, y smux.EvTrack
+	now := time.Now()
+	x.Delivery(1, 1, 100, 100, now, time.Second)
+	x.Delivery(1, 1, 200, 200, now.Add(time.Second), 0)
+	x.End(0)
+	y.Delivery(3, 0, 7, 9, now, time.Second)
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				d.Request()
+			}
+		}()
+	}
+	wg.Wait()
+	var v WSSMuxDiagnostic
+	if !d.Stop(&v) || v.Scoped.Admitted != 1 || v.Scoped.ProgressObserved != 1 || v.Scoped.EOFProgressBytes != 200 || v.Scoped.EOFProgressNS != 1e9 || v.MuxToFrontend.UnknownScopeBytes != 7 || !strings.Contains(v.Attribution, "uncertain") || d.Take(&v) {
+		t.Fatal("mixed scope")
+	}
+}
+func TestOperationalExpiry(t *testing.T) {
+	d := StartWSSMuxDiagnostics(true, 100*time.Millisecond)
+	if d == nil {
+		t.Fatal("owner")
+	}
+	defer d.Stop(nil)
+	var x smux.EvTrack
+	x.Delivery(1, 1, 10, 10, time.Now(), time.Second)
+	select {
+	case <-d.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("expiry")
+	}
+	var v WSSMuxDiagnostic
+	if d.Request() || !d.Stop(&v) || v.Scoped.Cutoff != 1 || v.Scoped.NoFurtherProgress != 1 || smux.EvOn() {
+		t.Fatal("cutoff")
+	}
+	x.End(1)
+}

@@ -53,17 +53,21 @@ func (s *stream) receiveCredit() uint32 {
 	return uint32(s.sess.config.MaxStreamBuffer)
 }
 
-// Batched sessions grow on fast drains. Non-batched LAN sessions grow
-// when a single stream remains. Keep the session token budget in force
-// and never revoke advertised bytes.
+// Batched sessions grow on fast drains. Regular WSSMux grows when the
+// bucket has headroom, LAN when a single stream remains. Never revoke
+// advertised bytes.
 func (s *stream) advanceCredit() {
 	drained := s.incr
 	s.incr = 0
 	w := s.receiveLimit.Load()
 	if w != 0 && s.sess.payloadSlots == nil {
-		// LAN streams share a carrier. Expand only when this is the
-		// sole registered stream. Once expanded, never revoke credit.
-		if s.sess.fanout.Load() == 1 {
+		if s.sess.ordinaryWSSMux {
+			// A short target or greeting says little about drain speed.
+			// Retry at half-window intervals if other streams are busy.
+			if atomic.LoadInt32(&s.sess.bucket) >= int32(s.sess.config.MaxReceiveBuffer/2) {
+				s.receiveLimit.Store(0)
+			}
+		} else if s.sess.fanout.Load() == 1 {
 			s.receiveLimit.Store(0)
 		}
 		s.windowUpdateThreshold = s.receiveCredit() / 2

@@ -1,0 +1,750 @@
+--- a/internal/utils/handlers/mux_relay_tcp.go
++++ b/internal/utils/handlers/mux_relay_tcp.go
+@@ -44,6 +44,7 @@
+ // of the physical carrier. A TCP FIN after an incomplete reply looks like a
+ // successful end to protocols that read their response until EOF.
+ type muxRelayTCP struct {
++	evUnit uint16
+ 	net.Conn
+ 	tcp         *net.TCPConn
+ 	backend     bool // WSSMux client side only, fixed before either copy starts
+--- a/internal/utils/handlers/tcp_handler.go
++++ b/internal/utils/handlers/tcp_handler.go
+@@ -19,6 +19,7 @@
+ // RelayReadFrames aligns large source reads to whole destination frames.
+ // WSSMux also supplies its session's buffer budget for both directions.
+ type RelayReadFrames struct {
++	EvUnit uint16
+ 	From   int // from -> to
+ 	To     int // to -> from
+ 	Budget *MuxRelayBufferBudget
+@@ -62,6 +63,7 @@
+ 			muxTCP = toLocal
+ 		}
+ 		if muxTCP != nil && muxTCP.mux != nil {
++			muxTCP.evUnit = sizes.EvUnit
+ 			muxTCP.mux.PreserveCompletedReads()
+ 			replyDone = make(chan struct{})
+ 		}
+@@ -247,6 +249,7 @@
+ // outstanding use of the buffer.
+ func copyBuffered(from net.Conn, to net.Conn, buffer *relayCopyBuffer, logger *logrus.Logger, usage *traffic.Usage, remotePort int, sniffer bool) (reusable bool, readErr error) {
+ 	mux := buffer.mux.budget != nil
++	var watch smux.EvTrack
+ 	var receiver syscall.RawConn
+ 	local, _ := from.(*muxRelayTCP)
+ 	if local != nil && !local.backend {
+@@ -312,10 +315,24 @@
+ 		// puts a different reader here.
+ 		if r > 0 {
+ 			if !writeAll(to, buf[:r], logger, buffer.guard, buffer.writeLimit) {
++				if watch.Has() {
++					watch.End(1)
++				}
+ 				return false, nil
+ 			}
+ 		}
+ 		if err != nil {
++			if mux && r > 0 && smux.EvOn() {
++				now := time.Now()
++				evDelivery(&watch, from, to, r, len(buf), now, now.Sub(readDone))
++			}
++			if watch.Has() {
++				reason := 1
++				if errors.Is(err, io.EOF) {
++					reason = 0
++				}
++				watch.End(reason)
++			}
+ 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+ 				logger.Trace("reader stream closed or EOF received")
+ 			} else {
+@@ -326,6 +343,9 @@
+ 		if mux && r > 0 {
+ 			writeDone := time.Now()
+ 			buffer.tuneMuxBuffer(r, len(buf), readDone, writeDone, muxRelayMemoryPressure(writeDone))
++			if smux.EvOn() {
++				evDelivery(&watch, from, to, r, len(buf), writeDone, writeDone.Sub(readDone))
++			}
+ 		} else if r == len(buf) {
+ 			buffer.grow(len(*buffer.p))
+ 		}
+@@ -512,3 +532,19 @@
+ 	}
+ 	closeRelayPair(from, to)
+ }
++
++func evDelivery(x *smux.EvTrack, from, to net.Conn, n, capacity int, t time.Time, d time.Duration) {
++	if r, ok := to.(*muxRelayTCP); ok && r.mux != nil {
++		lane := 3
++		if r.backend {
++			lane = 1
++		}
++		x.Delivery(lane, r.evUnit, n, capacity, t, d)
++	} else if r, ok := from.(*muxRelayTCP); ok && r.mux != nil {
++		lane := 0
++		if r.backend {
++			lane = 2
++		}
++		x.Delivery(lane, 0, n, capacity, t, d)
++	}
++}
+--- /dev/null
++++ b/internal/utils/handlers/wssmux_diagnostic.go
+@@ -0,0 +1,125 @@
++// Lab-only operator view. No listener or polling loop.
++package handlers
++
++import (
++	"encoding/binary"
++	"github.com/xtaci/smux"
++	"time"
++)
++
++// WSSMuxDelivery contains statistics for successfully forwarded reads.
++// Slow handoffs are not an application transaction or a network RTT.
++type WSSMuxDelivery struct {
++	ForwardedReads, ForwardedBytes, FullReads             uint64
++	ReadSize                                              [32]uint64
++	SlowHandoffs, UnknownScopeHandoffs, UnknownScopeBytes uint64
++}
++
++// WSSMuxDiagnostic deliberately has no per-stream or exact concurrency fields.
++// Timing and counts in Scoped refer only to explicitly scoped directions.
++type WSSMuxDiagnostic struct {
++	WindowAgeNS                                              uint64
++	Final                                                    bool
++	Attribution                                              string
++	FrontendToMux, MuxToBackend, BackendToMux, MuxToFrontend WSSMuxDelivery
++	SuccessfulWriteOperations, WriteBytes, LimitedGrants     uint64
++	ProcessedRequests, DiscardedReplies                      uint64
++	ProcessUserNS, ProcessSystemNS                           uint64
++	ProcessCPUAvailable                                      bool
++	Scoped                                                   struct {
++		Admitted, ProgressObserved, NoFurtherProgress, Interrupted, Cutoff, Dropped uint64
++		EOFProgressBytes, EOFProgressNS                                             uint64
++	}
++}
++type WSSMuxDiagnostics struct{ window *smux.EvWindow }
++
++// StartWSSMuxDiagnostics requires an explicit opt-in and one management owner.
++// The owner must call Stop even when expiry occurs automatically.
++func StartWSSMuxDiagnostics(enabled bool, lifetime time.Duration) *WSSMuxDiagnostics {
++	if !enabled {
++		return nil
++	}
++	w := smux.EvStart("enable", 3, lifetime)
++	if w == nil {
++		return nil
++	}
++	return &WSSMuxDiagnostics{window: w}
++}
++func (d *WSSMuxDiagnostics) Request() bool { return d != nil && d.window.Request() }
++func (d *WSSMuxDiagnostics) Done() <-chan struct{} {
++	if d == nil || d.window == nil {
++		return nil
++	}
++	return d.window.Done()
++}
++
++// Take returns one complete cumulative snapshot, or false if unavailable.
++// One management reader should consume replies. Requests may coalesce.
++func (d *WSSMuxDiagnostics) Take(out *WSSMuxDiagnostic) bool {
++	if out == nil {
++		return false
++	}
++	*out = WSSMuxDiagnostic{}
++	var raw [smux.EVBytes]byte
++	if d == nil || !d.window.Take(raw[:]) {
++		return false
++	}
++	select {
++	case <-d.Done():
++		return false
++	default:
++		return decodeWSSMux(&raw, false, out)
++	}
++}
++
++// Stop joins the worker. On an invalid window no report is available.
++func (d *WSSMuxDiagnostics) Stop(out *WSSMuxDiagnostic) bool {
++	if out != nil {
++		*out = WSSMuxDiagnostic{}
++	}
++	var raw [smux.EVBytes]byte
++	return d != nil && d.window.Finish(raw[:]) == len(raw) && out != nil && decodeWSSMux(&raw, true, out)
++}
++func decodeWSSMux(raw *[smux.EVBytes]byte, final bool, out *WSSMuxDiagnostic) bool {
++	value := func(i int) uint64 { return binary.LittleEndian.Uint64(raw[i*8:]) }
++	if value(0) != 2 || value(1) != 3 || value(2) != 4 || value(3) != smux.EVBytes || value(7) != 256 {
++		return false
++	}
++	out.Final = final
++	out.WindowAgeNS = value(6)
++	out.Attribution = "unknown application boundaries; slow handoffs only"
++	for i, v := range [4]*WSSMuxDelivery{&out.FrontendToMux, &out.MuxToBackend, &out.BackendToMux, &out.MuxToFrontend} {
++		at := 8 + i*208
++		v.ForwardedReads = value(at)
++		v.ForwardedBytes = value(at + 1)
++		v.FullReads = value(at + 2)
++		for j := range v.ReadSize {
++			v.ReadSize[j] = value(at + 48 + j)
++		}
++		v.SlowHandoffs = value(at + 10)
++		v.UnknownScopeHandoffs = value(at + 11)
++		v.UnknownScopeBytes = value(at + 24)
++		out.Scoped.Admitted += value(at + 12)
++		out.Scoped.ProgressObserved += value(at + 13)
++		out.Scoped.Interrupted += value(at + 15)
++		out.Scoped.Cutoff += value(at + 16)
++		out.Scoped.NoFurtherProgress += value(at + 17)
++		out.Scoped.EOFProgressBytes += value(at + 18)
++		out.Scoped.EOFProgressNS += value(at + 19)
++		out.Scoped.Dropped += value(at + 27)
++	}
++	if out.Scoped.Admitted != 0 {
++		out.Attribution = "declared directions only; other handoffs uncertain"
++	}
++	out.SuccessfulWriteOperations = value(11)
++	out.WriteBytes = value(12)
++	out.LimitedGrants = value(13)
++	out.ProcessedRequests = value(38)
++	out.DiscardedReplies = value(39)
++	if value(840) != ^uint64(0) && value(841) != ^uint64(0) {
++		out.ProcessCPUAvailable = true
++		out.ProcessUserNS = value(840)
++		out.ProcessSystemNS = value(841)
++	}
++	return true
++}
+--- /dev/null
++++ b/third_party/smux/events.go
+@@ -0,0 +1,441 @@
++// Isolated test overlay. No production option or endpoint.
++package smux
++
++import (
++	"encoding/binary"
++	"math/bits"
++	"runtime"
++	"runtime/metrics"
++	"sync/atomic"
++	"time"
++	"unsafe"
++)
++
++const (
++	EVSmall   = (8 + 4*48 + 12) * 8
++	EVLarge   = EVBytes + 8*4*208*8
++	EVCollect = 1
++	EVDetect  = 2
++	EVBytes   = (8 + 4*(48+5*32) + 12) * 8
++	evShards  = 8
++	evMax     = 256
++)
++
++type counts struct {
++	total [48]atomic.Uint64
++	hist  [5][32]atomic.Uint64
++}
++type lease struct {
++	used        atomic.Bool
++	lane        uint8
++	first, last int64
++	bytes       uint64
++	// diagnostic-position
++}
++type bank struct {
++	bins                 [evShards][4]counts
++	records              [evMax]lease
++	cursor, active, peak atomic.Uint64
++	mode                 int
++	origin               time.Time
++}
++type pin struct {
++	n atomic.Int64
++	_ [56]byte
++}
++
++var ev struct {
++	enabled, gen, next atomic.Uint64
++	own                atomic.Bool
++	pins               [evShards]pin
++	data               *bank
++}
++
++type EvWindow struct {
++	done, req, stop chan struct{}
++	finished        atomic.Bool
++	gen             uint64
++	valid           bool
++	format          int
++	compact         chan [EVSmall]byte
++	expanded        chan [EVLarge]byte
++	large           *[EVLarge]byte
++	reports         chan [EVBytes]byte
++	snap            [EVBytes]byte
++	samples         [3]metrics.Sample
++}
++
++func EvSize() uintptr {
++	return unsafe.Sizeof(ev) + unsafe.Sizeof(bank{}) + unsafe.Sizeof(EvWindow{}) + 65536 + 2*EVBytes
++}
++func EvOn() bool { return ev.enabled.Load() != 0 }
++func quietEV() bool {
++	for i := range ev.pins {
++		if ev.pins[i].n.Load() != 0 {
++			return false
++		}
++	}
++	return true
++}
++func EvStart(opt string, mode int, ttl time.Duration) *EvWindow {
++	return EvSized(opt, mode, ttl, EVBytes)
++}
++func EvSized(opt string, mode int, ttl time.Duration, format int) *EvWindow {
++	if format != EVBytes && format != EVSmall && format != EVLarge {
++		return nil
++	}
++	if opt != "enable" || mode < 1 || mode > 3 || ttl <= 0 || ttl > 10*time.Minute || !ev.own.CompareAndSwap(false, true) {
++		return nil
++	}
++	if !quietEV() {
++		ev.own.Store(false)
++		return nil
++	}
++	if ev.data == nil {
++		ev.data = new(bank)
++	} else {
++		*ev.data = bank{}
++	}
++	b := ev.data
++	b.mode = mode
++	b.origin = time.Now()
++	w := &EvWindow{format: format, done: make(chan struct{}), stop: make(chan struct{}), req: make(chan struct{}, 1), gen: ev.gen.Add(1)}
++	switch format {
++	case EVSmall:
++		w.compact = make(chan [EVSmall]byte, 1)
++	case EVLarge:
++		w.large = new([EVLarge]byte)
++		w.expanded = make(chan [EVLarge]byte, 1)
++	default:
++		w.reports = make(chan [EVBytes]byte, 1)
++	}
++	w.samples = [3]metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/cycles/total:gc-cycles"}}
++	ev.enabled.Store(w.gen)
++	go w.run(b.origin.Add(ttl))
++	return w
++}
++func enter(g uint64, s int) *bank {
++	if g == 0 || ev.enabled.Load() != g {
++		return nil
++	}
++	ev.pins[s].n.Add(1)
++	if ev.enabled.Load() != g {
++		ev.pins[s].n.Add(-1)
++		return nil
++	}
++	return ev.data
++}
++func leave(s int)                        { ev.pins[s].n.Add(-1) }
++func (c *counts) add(i int, n uint64)    { c.total[i].Add(n) }
++func (c *counts) sample(i int, x uint64) { c.hist[i][min(31, bits.Len64(x))].Add(1) }
++func (w *EvWindow) Request() bool {
++	if w == nil || ev.enabled.Load() != w.gen {
++		return false
++	}
++	select {
++	case w.req <- struct{}{}:
++		return true
++	default:
++		return false
++	}
++}
++func (w *EvWindow) Done() <-chan struct{} { return w.done }
++func (w *EvWindow) run(at time.Time) {
++	defer close(w.done)
++	alarm := time.NewTimer(time.Until(at))
++	defer alarm.Stop()
++	b := ev.data
++loop:
++	for {
++		select {
++		case <-w.stop:
++			break loop
++		case <-alarm.C:
++			break loop
++		case <-w.req:
++			if !time.Now().Before(at) {
++				break loop
++			}
++			b.bins[0][0].add(30, 1)
++			w.encode()
++			switch w.format {
++			case EVSmall:
++				select {
++				case w.compact <- [EVSmall]byte(w.snap[:EVSmall]):
++				default:
++					b.bins[0][0].add(31, 1)
++				}
++			case EVLarge:
++				select {
++				case w.expanded <- *w.large:
++				default:
++					b.bins[0][0].add(31, 1)
++				}
++			default:
++				select {
++				case w.reports <- w.snap:
++				default:
++					b.bins[0][0].add(31, 1)
++				}
++			}
++		}
++	}
++	ev.enabled.Store(0)
++	// Non-quiescent windows are explicitly discarded. Never park a relay.
++	if !quietEV() {
++		return
++	}
++	for i := range b.records {
++		v := &b.records[i]
++		if v.used.Load() {
++			releaseEV(b, v, &b.bins[0][v.lane], 2)
++		}
++	}
++	w.encode()
++	w.valid = true
++}
++func (w *EvWindow) encode() {
++	b := ev.data
++	pos := 0
++	dst := w.snap[:]
++	if w.large != nil {
++		dst = w.large[:]
++	}
++	put := func(n uint64) { binary.LittleEndian.PutUint64(dst[pos:], n); pos += 8 }
++	put(2)
++	put(uint64(b.mode))
++	put(4)
++	put(uint64(w.format))
++	put(b.active.Load())
++	put(b.peak.Load())
++	put(uint64(time.Since(b.origin)))
++	put(256)
++	for l := 0; l < 4; l++ {
++		for j := 0; j < 48; j++ {
++			var n uint64
++			for i := range b.bins {
++				n += b.bins[i][l].total[j].Load()
++			}
++			put(n)
++		}
++		if w.format == EVSmall {
++			continue
++		}
++		for h := 0; h < 5; h++ {
++			for j := 0; j < 32; j++ {
++				var n uint64
++				for i := range b.bins {
++					n += b.bins[i][l].hist[h][j].Load()
++				}
++				put(n)
++			}
++		}
++	}
++	u := evUsage()
++	for _, x := range u {
++		put(uint64(x))
++	}
++	metrics.Read(w.samples[:])
++	for _, f := range w.samples {
++		if f.Value.Kind() == metrics.KindUint64 {
++			put(f.Value.Uint64())
++		} else {
++			put(^uint64(0))
++		}
++	}
++	put(uint64(runtime.NumGoroutine()))
++	if w.format == EVLarge {
++		for i := range b.bins {
++			for l := range b.bins[i] {
++				c := &b.bins[i][l]
++				for j := range c.total {
++					put(c.total[j].Load())
++				}
++				for j := range c.hist {
++					for k := range c.hist[j] {
++						put(c.hist[j][k].Load())
++					}
++				}
++			}
++		}
++	}
++	if pos != w.format {
++		panic("bad layout")
++	}
++}
++func (w *EvWindow) Finish(dst []byte) int {
++	if w == nil || !w.finished.CompareAndSwap(false, true) {
++		return 0
++	}
++	close(w.stop)
++	<-w.done
++	defer ev.own.Store(false)
++	if !w.valid || len(dst) < w.format {
++		return 0
++	}
++	if w.large != nil {
++		return copy(dst, w.large[:])
++	}
++	return copy(dst, w.snap[:w.format])
++}
++
++// Low bits encode a private window-local slot, not a stream identity.
++type EvTrack struct{ key uint64 }
++
++func releaseEV(b *bank, v *lease, c *counts, why int) {
++	c.add(14+why, 1)
++	if v.bytes == 0 {
++		c.add(17, 1)
++	} else {
++		c.add(18+why*2, v.bytes)
++		c.add(19+why*2, uint64(v.last-v.first))
++		c.sample(3, v.bytes)
++		c.sample(4, uint64(v.last-v.first)/1000)
++	}
++	// diagnostic-event
++	b.active.Add(^uint64(0))
++	v.used.Store(false)
++}
++func (x *EvTrack) End(why int) {
++	k := x.key
++	x.key = 0
++	if k == 0 || k&511 == 0 {
++		return
++	}
++	sh := int(k & 7)
++	b := enter(k>>9, sh)
++	if b == nil {
++		return
++	}
++	v := &b.records[(k&511)-1]
++	releaseEV(b, v, &b.bins[sh][v.lane], why)
++	leave(sh)
++}
++func (x *EvTrack) Delivery(lane int, scope uint16, n, capacity int, t time.Time, d time.Duration) {
++	g := ev.enabled.Load()
++	if g == 0 {
++		return
++	}
++	sh := int((uint64(n)>>5 + uint64(lane)) & 7)
++	b := enter(g, sh)
++	if b == nil {
++		return
++	}
++	c := &b.bins[sh][lane]
++	if b.mode&EVCollect != 0 {
++		c.add(0, 1)
++		c.add(1, uint64(n))
++		if n == capacity {
++			c.add(2, 1)
++		}
++		c.sample(0, uint64(n))
++		if n <= 1024 {
++			kind := 1
++			if b.active.Load() != 0 {
++				kind = 2
++			}
++			c.sample(kind, uint64(d)/1000)
++		}
++	}
++	if b.mode&EVDetect != 0 && lane&1 != 0 {
++		slow := d >= 50*time.Millisecond
++		if slow {
++			c.add(10, 1)
++		}
++		if scope == 0 {
++			if slow {
++				c.add(11, 1)
++				c.add(24, uint64(n))
++			}
++		} else if x.key>>9 == g {
++			if id := x.key & 511; id != 0 {
++				v := &b.records[id-1]
++				if v.bytes == 0 {
++					c.add(13, 1)
++				}
++				v.last = t.Sub(b.origin).Nanoseconds()
++				v.bytes += uint64(n)
++				if slow {
++					c.add(25, 1)
++				}
++			}
++		} else if slow {
++			base := b.cursor.Add(1)
++			x.key = g << 9
++			for i := range evMax {
++				slot := (int(base) + i) & 255
++				v := &b.records[slot]
++				if !v.used.CompareAndSwap(false, true) {
++					continue
++				}
++				v.lane = uint8(lane)
++				v.first = t.Sub(b.origin).Nanoseconds()
++				v.last = v.first
++				v.bytes = 0
++				// diagnostic-bind
++				x.key |= uint64(slot + 1)
++				c.add(12, 1)
++				c.add(26, uint64(n))
++				count := b.active.Add(1)
++				for p := b.peak.Load(); count > p && !b.peak.CompareAndSwap(p, count); p = b.peak.Load() {
++				}
++				break
++			}
++			if x.key&511 == 0 {
++				c.add(27, 1)
++			}
++		}
++	}
++	leave(sh)
++}
++func evFrame(n int, credit bool) {
++	g := ev.enabled.Load()
++	sh := (n >> 5) & 7
++	b := enter(g, sh)
++	if b == nil {
++		return
++	}
++	if b.mode&EVCollect != 0 {
++		c := &b.bins[sh][0]
++		if credit {
++			c.add(5, 1)
++			c.add(6, uint64(n))
++		} else {
++			c.add(3, 1)
++			c.add(4, uint64(n))
++		}
++	}
++	leave(sh)
++}
++
++func (x *EvTrack) Has() bool { return x.key != 0 }
++func (w *EvWindow) Take(dst []byte) bool {
++	if w == nil || len(dst) < w.format {
++		return false
++	}
++	switch w.format {
++	case EVSmall:
++		select {
++		case p := <-w.compact:
++			copy(dst, p[:])
++			return true
++		default:
++			return false
++		}
++	case EVLarge:
++		select {
++		case p := <-w.expanded:
++			copy(dst, p[:])
++			return true
++		default:
++			return false
++		}
++	}
++	select {
++	case p := <-w.reports:
++		copy(dst, p[:])
++		return true
++	default:
++		return false
++	}
++}
+--- /dev/null
++++ b/third_party/smux/events_linux.go
+@@ -0,0 +1,56 @@
++package smux
++
++import "syscall"
++
++func evUsage() (out [8]int64) {
++	for i := range out {
++		out[i] = -1
++	}
++	var u syscall.Rusage
++	if syscall.Getrusage(syscall.RUSAGE_SELF, &u) == nil {
++		out[0] = u.Utime.Nano()
++		out[1] = u.Stime.Nano()
++		out[2] = u.Nvcsw
++		out[3] = u.Nivcsw
++	}
++	fd, e := syscall.Open("/proc/stat", syscall.O_CLOEXEC|syscall.O_RDONLY, 0)
++	if e != nil {
++		return
++	}
++	var buf [512]byte
++	n, e := syscall.Read(fd, buf[:])
++	syscall.Close(fd)
++	if e != nil || n < 8 || string(buf[:4]) != "cpu " {
++		return
++	}
++	var v [8]int64
++	i := 0
++	digit := false
++	for _, c := range buf[4:n] {
++		if c >= '0' && c <= '9' {
++			v[i] = v[i]*10 + int64(c-'0')
++			digit = true
++			continue
++		}
++		if digit {
++			i++
++			digit = false
++			if i == 8 {
++				break
++			}
++		}
++		if c == '\n' {
++			break
++		}
++	}
++	if i == 8 {
++		out[4] = 0
++		for _, x := range v {
++			out[4] += x
++		}
++		out[5] = v[3] + v[4]
++		out[6] = v[6]
++		out[7] = v[7]
++	}
++	return
++}
+--- /dev/null
++++ b/third_party/smux/events_windows.go
+@@ -0,0 +1,3 @@
++package smux
++
++func evUsage() [8]int64 { return [8]int64{-1, -1, -1, -1, -1, -1, -1, -1} }
+--- a/third_party/smux/stream.go
++++ b/third_party/smux/stream.go
+@@ -824,6 +824,9 @@
+ 		if win > 0 {
+ 			// Limit this batch to the available window space.
+ 			n := min(len(b), int(win))
++			if EvOn() && n < len(b) && s.sess.ordinaryWSSMux {
++				evFrame(len(b)-n, true)
++			}
+ 
+ 			// Split the batch into frames and send them in order.
+ 			bts := b[:n]
+@@ -836,6 +839,9 @@
+ 
+ 				nw, err := s.writeDataFrame(frame)
+ 				sent += nw
++				if EvOn() && err == nil && nw == size && s.sess.ordinaryWSSMux && s.frameSize == 32752 {
++					evFrame(nw, false)
++				}
+ 				if err != nil {
+ 					return sent, err
+ 				}

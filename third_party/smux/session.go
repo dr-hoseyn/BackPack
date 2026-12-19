@@ -183,6 +183,7 @@ type Session struct {
 	conn io.ReadWriteCloser
 
 	config           *Config
+	ordinaryWSSMux   bool
 	goAway           int32  // flag id exhausted
 	nextStreamID     uint32 // next stream identifier
 	nextStreamIDLock sync.Mutex
@@ -274,6 +275,20 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
 	s.chShaperConsumed = make(chan struct{}, 1)
 	s.chShaperDone = make(chan struct{})
 	s.sq = NewShaperQueue()
+	if wire, ok := conn.(interface{ OrdinaryWSSMux() bool }); ok &&
+		config.Version == 2 && !config.BatchWrites && wire.OrdinaryWSSMux() {
+		s.ordinaryWSSMux = true
+		s.sq.joinAfterRound = true
+		// Leave room for siblings even if the configured stream window
+		// equals the entire bucket. Never assume less than the protocol's
+		// initial grant when deciding whether to delay the first update.
+		limit := max(initialPeerWindow, config.MaxReceiveBuffer/2)
+		if config.MaxStreamBuffer > limit {
+			local := *config
+			local.MaxStreamBuffer = limit
+			s.config = &local
+		}
+	}
 
 	s.nextStreamID = 0
 	if client {

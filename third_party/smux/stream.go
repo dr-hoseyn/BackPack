@@ -267,9 +267,9 @@ func newStream(id uint32, frameSize int, sess *Session) *stream {
 	if sess.config.GrowReceiveWindow && sess.payloadSlots != nil && sess.config.Version == 2 && sess.config.MaxStreamBuffer > initialPeerWindow {
 		s.receiveLimit.Store(initialPeerWindow)
 		s.windowUpdateThreshold = initialPeerWindow / 2
-	} else if c := sess.config; c.GrowReceiveWindow && c.Version == 2 && !c.BatchWrites &&
+	} else if c := sess.config; (c.GrowReceiveWindow || sess.ordinaryWSSMux) && c.Version == 2 && !c.BatchWrites &&
 		c.PackSmallReceiveFrames && c.AsyncWindowUpdates && c.MaxStreamBuffer >= initialPeerWindow {
-		// The LAN peer already has initialPeerWindow bytes of credit.
+		// The peer already has initialPeerWindow bytes of credit.
 		// Let a short exchange finish without advertising it again.
 		s.receiveLimit.Store(initialPeerWindow)
 		s.windowUpdateThreshold = smallFrameLimit + 1
@@ -573,7 +573,7 @@ func (s *stream) writeToV2(w io.Writer) (n int64, err error) {
 }
 
 // accountRead runs under bufferLock for both Read and WriteTo. Keep the
-// ordinary first-read advertisement except during non-batched LAN startup.
+// first-read advertisement except during non-batched adaptive startup.
 // The separate boolean preserves a valid zero acknowledgement after wrap.
 func (s *stream) accountRead(n uint32) (uint32, bool) {
 	first := s.numRead == 0

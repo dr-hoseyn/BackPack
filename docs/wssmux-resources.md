@@ -27,6 +27,30 @@ while a pending smux send still references it. Smux allocates receive payload
 storage as data arrives, under the
 `mux_recievebuffer` session limit and the `mux_streambuffer` version 2 window.
 
+## Ordinary framed WSSMux v2
+
+The sender starts with 256 KiB of protocol credit. For windows at least
+that large, the receiver skips the first window update for exchanges up
+to 256 bytes, including the target address. At 257 bytes consumed, it can
+expand if at least half the session budget is free. Under pressure it
+keeps the initial window and checks again after another half window has
+drained. Expanded windows stay open. No buffer is allocated by a grant.
+
+The effective ceiling in bytes is
+`min(mux_streambuffer, max(262144, mux_recievebuffer / 2))`.
+Defaults remain 16 MiB per stream and 32 MiB per session. A smaller
+configured stream window still goes out on the first read. A peer can
+already send 256 KiB before that update. Allow space for initial grants
+and one incoming frame. These limits count payload bytes. Several
+stalled streams can together exhaust a session and block later frames
+on its ordered TCP connection.
+
+Newly active streams join behind the pending round. Each stream keeps
+its own control and data ordering. A short data frame can still take
+one early turn before a large frame. These changes apply independently
+on each endpoint with no wire negotiation or new settings. Legacy raw,
+v1, plain WebSocket, explicit batch and LAN paths retain their policies.
+
 ## Short-connection announcements
 
 The reverse WSSMux server follows each smux stream-open header with its target
@@ -145,10 +169,9 @@ an older client is not asked to understand retirement. Upgrade peers in either
 order; upgrading both enables the new session behavior.
 
 Version 2 makes `mux_streambuffer` effective. A hand-written small stream window
-can cap throughput on a high-RTT route. Existing explicit window sizes are
-preserved. Choose a matching preset on both ends or size the window from the
-needed per-stream rate and round-trip time; do not shrink all mux/socket
-windows just to obtain a smaller RAM figure. Leave `so_pin_tcp = false` unless
+can cap throughput on a high-RTT route. For ordinary framed WSSMux v2, check
+the effective ceiling above when sizing both windows for the required
+per-stream rate and round-trip time. Leave `so_pin_tcp = false` unless
 measurements justify fixed TCP buffers. When enabled, positive `so_rcvbuf` and
 `so_sndbuf` values apply to the client's data connections and to connections
 accepted on the server's WSSMux port. Zero leaves the corresponding buffer to

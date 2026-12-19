@@ -1,0 +1,71 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+// Exercise the typed management interface with an actual relay. No scope
+// permission is supplied for this arbitrary stream.
+func TestOperationalRelayOwner(t *testing.T) {
+	d := StartWSSMuxDiagnostics(true, 20*time.Second)
+	if d == nil {
+		t.Fatal("collector unavailable")
+	}
+	defer d.Stop(nil)
+	tx, rx := muxRelaySource(t, 2)
+	local, peer := tcpPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		TCPConnectionHandler(ctx, false, rx, local, quietLogger(), nil, 0, false, RelayReadFrames{
+			To: 32752, Budget: NewMuxRelayBufferBudget(2),
+			MuxCarrierDone: ctx.Done(), WSMuxBackend: true,
+		})
+	}()
+	data := bytes.Repeat([]byte{9}, 4096)
+	if _, err := tx.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(peer)
+	if err != nil || !bytes.Equal(data, got) {
+		t.Fatal("delivery failed", err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if !d.Request() {
+		t.Fatal("demand rejected")
+	}
+	var v WSSMuxDiagnostic
+	for !d.Take(&v) {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond): // test reader only
+		}
+	}
+	if v.Final || v.MuxToBackend.ForwardedBytes != uint64(len(data)) || v.Scoped.Admitted != 0 {
+		t.Fatal("incorrect live export")
+	}
+	if !d.Stop(&v) || !v.Final || v.ProcessedRequests != 1 || v.MuxToBackend.ForwardedBytes != uint64(len(data)) {
+		t.Fatal("incorrect final export")
+	}
+}

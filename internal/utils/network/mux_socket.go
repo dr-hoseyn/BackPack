@@ -206,6 +206,13 @@ type muxVectorSocket struct {
 	writer muxVectorWriter
 }
 
+// OrdinaryWSSMux identifies negotiated, non-LAN v2 sessions at smux
+// construction. Raw, plain and batch carriers retain their own policies.
+func (c *muxVectorSocket) OrdinaryWSSMux() bool {
+	ws, ok := c.writer.(*webSocketStream)
+	return ok && ws.queueFrames
+}
+
 func (c *muxVectorSocket) WriteBuffers(p [][]byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil

@@ -83,6 +83,7 @@ type shaperStream struct {
 
 // shaperQueue schedules writeRequests from multiple streams in round-robin order.
 type shaperQueue struct {
+	joinAfterRound           bool         // place arrivals behind every pending turn
 	preferShort, servedShort bool         // owned by the sender
 	recentBulk               uint64       // regular sender only, protected by mu
 	count                    atomic.Int64 // atomic counter for fast Len() and IsEmpty()
@@ -125,6 +126,11 @@ func (sq *shaperQueue) pushLocked(req writeRequest) bool {
 			stream.next = stream
 			sq.beforeNext = stream
 		} else {
+			// A fixed insertion tail can keep moving ahead of a stream
+			// waiting for its second turn under continuous arrivals.
+			if sq.joinAfterRound {
+				sq.tail = sq.beforeNext
+			}
 			stream.next = sq.tail.next
 			sq.tail.next = stream
 			if sq.beforeNext == sq.tail {
