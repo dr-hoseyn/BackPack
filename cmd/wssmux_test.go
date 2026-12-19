@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"net/netip"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -101,5 +105,33 @@ func TestWSSMuxCompatibilitySelection(t *testing.T) {
 				t.Fatal("unsupported configuration selected Rust")
 			}
 		})
+	}
+}
+
+func TestWSSMuxWorkerAddress(t *testing.T) {
+	ips := []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1")}
+	if _, err := workerAddress(ips, "443"); !errors.Is(err, errUseGo) {
+		t.Fatal(err)
+	}
+	if addr, err := workerAddress(ips[:1], "443"); err != nil || addr != "[2001:db8::1]:443" {
+		t.Fatal(addr, err)
+	}
+}
+
+func TestWSSMuxWorkerExecFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux worker")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "non-executable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	plan, reason := planWSSMux(nativeConfig(), "server")
+	if plan == nil {
+		t.Fatal(reason)
+	}
+	if err := plan.serve(t.Context(), f); !errors.Is(err, errUseGo) {
+		t.Fatal(err)
 	}
 }

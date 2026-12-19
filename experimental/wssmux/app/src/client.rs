@@ -153,14 +153,18 @@ async fn generation(app: Arc<App>) -> Result<()> {
 pub async fn connect(app: Arc<App>) -> Result<()> {
     let mut stop = app.halt.token();
     while !stop.requested() {
-        if let Err(_e) = generation(app.clone()).await {
-            #[cfg(feature = "diagnostics")]
-            eprintln!("control ended {_e}");
-        }
-        // Re-enter the supervisor on control loss so DNS and any peer
-        // certificate pin are refreshed through a new authenticated probe.
+        let result = generation(app.clone()).await;
+        // A managed restart refreshes DNS and the peer pin. Signal failure
+        // without exposing peer-provided data in supervisor logs.
         if app.cfg.managed {
-            break;
+            if stop.requested() {
+                return Ok(());
+            }
+            return result.map_err(|_| "WSSMux control connection failed".into());
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Err(e) = result {
+            eprintln!("control ended {e}");
         }
         let _ = stop.until(sleep(Duration::from_millis(400))).await;
     }

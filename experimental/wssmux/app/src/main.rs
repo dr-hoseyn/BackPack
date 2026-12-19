@@ -82,6 +82,7 @@ struct App {
     halt: Supervisor,
     users: Arc<Semaphore>,
     grants: relay::Grants,
+    backends: relay::Backends,
     #[cfg(feature = "diagnostics")]
     trace: bool,
     sessions: Mutex<Vec<Weak<Session>>>,
@@ -296,6 +297,7 @@ fn main() -> Result<()> {
     let rt = runtime(RuntimeConfig::new(cfg.workers, cfg.max)?)?;
     let app = Arc::new(App {
         grants: relay::Grants::new(),
+        backends: relay::Backends::default(),
         #[cfg(feature = "diagnostics")]
         trace: settings::value("TRACE_CARRIERS", "0") == "1",
         users: Arc::new(Semaphore::new(cfg.max)),

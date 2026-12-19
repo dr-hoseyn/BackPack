@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -18,6 +19,8 @@ import (
 	"github.com/backpack/backpack/internal/utils/network"
 	utls "github.com/refraction-networking/utls"
 )
+
+var errUseGo = errors.New("Rust worker unavailable")
 
 // Each worker belongs to a single validated configuration generation. Keep
 // credentials off argv and out of the environment, including generated keys.
@@ -213,9 +216,21 @@ func (p *rustPlan) inputs(ctx context.Context) ([]string, []byte, error) {
 		if err != nil || len(ips) == 0 {
 			return nil, nil, fmt.Errorf("cannot resolve WSSMux hub")
 		}
-		addr = net.JoinHostPort(ips[0].String(), port)
+		addr, err = workerAddress(ips, port)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	return append(p.env, "W7_HUB="+addr), b.Bytes(), nil
+}
+
+// The worker accepts one literal address. Let the Go dialer handle
+// failover and Happy Eyeballs for multi-address CA-verified hubs.
+func workerAddress(ips []netip.Addr, port string) (string, error) {
+	if len(ips) != 1 {
+		return "", fmt.Errorf("%w: multiple hub addresses", errUseGo)
+	}
+	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
 func (p *rustPlan) serve(ctx context.Context, worker *os.File) error {
@@ -240,7 +255,7 @@ func (p *rustPlan) serve(ctx context.Context, worker *os.File) error {
 	proc.Cancel = func() error { return stdin.Close() }
 	proc.WaitDelay = 5 * time.Second
 	if err = proc.Start(); err != nil {
-		return err
+		return fmt.Errorf("%w: start: %w", errUseGo, err)
 	}
 	_, writeErr := stdin.Write(secret)
 	clear(secret)
@@ -279,6 +294,10 @@ func runRustWSSMux(ctx context.Context, cfg *config.Config, role string) bool {
 		err := p.serve(ctx, worker)
 		if ctx.Err() != nil {
 			break
+		}
+		if errors.Is(err, errUseGo) {
+			logger.Warnf("wssmux engine=go (%v)", err)
+			return false
 		}
 		if err != nil {
 			logger.Warnf("wssmux Rust worker: %v", err)

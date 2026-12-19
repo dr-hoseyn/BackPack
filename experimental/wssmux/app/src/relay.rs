@@ -13,6 +13,38 @@ pub(super) async fn exact(stream: &Stream, mut buf: &mut [u8]) -> Result<()> {
     }
     Ok(())
 }
+// Keep the single-target path free of locks. Bound both the number of
+// peer-supplied lists and the number of members, as in the Go client.
+#[derive(Default)]
+pub(super) struct Backends(Mutex<std::collections::HashMap<String, Group>>);
+#[derive(Default)]
+struct Group {
+    next: usize,
+    retry: Vec<Option<Instant>>,
+}
+impl Backends {
+    fn order(&self, key: &str, count: usize) -> Vec<usize> {
+        let mut groups = self.0.lock().unwrap();
+        if groups.len() >= 256 && !groups.contains_key(key) {
+            let victim = groups.keys().next().unwrap().clone();
+            groups.remove(&victim);
+        }
+        let group = groups.entry(key.to_owned()).or_default();
+        group.retry.resize(count, None);
+        let now = Instant::now();
+        let mut order: Vec<_> = (0..count).map(|i| (group.next + i) % count).collect();
+        // Keep failed members as last-resort choices during cooldown.
+        order.sort_by_key(|&i| group.retry[i].is_some_and(|t| t > now));
+        group.next = (order[0] + 1) % count;
+        order
+    }
+    fn record(&self, key: &str, index: usize, ok: bool) {
+        if let Some(group) = self.0.lock().unwrap().get_mut(key) {
+            group.retry[index] = (!ok).then(|| Instant::now() + Duration::from_secs(10));
+        }
+    }
+}
+
 pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<()> {
     let mut len = [0; 2];
     let target = timeout(Duration::from_secs(15), async {
@@ -39,23 +71,43 @@ pub async fn backend(app: &App, stream: &Stream, stop: Stop) -> Result<()> {
         return Err("target not allowed".into());
     }
     let tcp = timeout(Duration::from_secs(app.cfg.dial), async {
-        for entry in target.split('|').map(str::trim).filter(|s| !s.is_empty()) {
-            let addr = match entry.parse::<u16>() {
-                Ok(p) => format!("127.0.0.1:{p}"),
-                Err(_) => entry.to_owned(),
-            };
-            if let Ok(choices) = tokio::net::lookup_host(&addr).await {
-                for dst in choices.take(8) {
-                    if let Ok(tcp) = Tcp::connect(dst, &mut scope(stop.clone(), 3)).await {
-                        return Result::Ok(tcp);
-                    }
-                }
+        let mut choices = target
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(32);
+        let first = choices.next().ok_or("empty backend list")?;
+        let Some(second) = choices.next() else {
+            return dial_backend(first, &stop).await;
+        };
+        let entries: Vec<_> = [first, second].into_iter().chain(choices).collect();
+        for index in app.backends.order(&target, entries.len()) {
+            let result = timeout(Duration::from_secs(3), dial_backend(entries[index], &stop)).await;
+            let tcp = result.ok().and_then(Result::ok);
+            app.backends.record(&target, index, tcp.is_some());
+            if let Some(tcp) = tcp {
+                return Ok(tcp);
             }
         }
         Err("backend unavailable".into())
     })
     .await??;
     bridge(tcp, stream, stop, app).await
+}
+
+async fn dial_backend(entry: &str, stop: &Stop) -> Result<Tcp> {
+    let addr = match entry.parse::<u16>() {
+        Ok(p) => format!("127.0.0.1:{p}"),
+        Err(_) => entry.to_owned(),
+    };
+    if let Ok(choices) = tokio::net::lookup_host(&addr).await {
+        for dst in choices.take(8) {
+            if let Ok(tcp) = Tcp::connect(dst, &mut scope(stop.clone(), 3)).await {
+                return Result::Ok(tcp);
+            }
+        }
+    }
+    Err("backend unavailable".into())
 }
 fn proxy(src: SocketAddr, dst: SocketAddr) -> Result<Vec<u8>> {
     let mut out = b"\r\n\r\n\0\r\nQUIT\n\x21".to_vec();
@@ -271,6 +323,18 @@ pub async fn bridge(mut tcp: Tcp, stream: &Stream, stop: Stop, app: &App) -> Res
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backend_rotation_and_recovery() {
+        let pool = super::Backends::default();
+        let key = "a|b|c";
+        assert_eq!(pool.order(key, 3), [0, 1, 2]);
+        assert_eq!(pool.order(key, 3), [1, 2, 0]);
+        pool.record(key, 2, false);
+        assert_eq!(pool.order(key, 3), [0, 1, 2]);
+        assert_eq!(pool.order(key, 3), [1, 0, 2]);
+        pool.record(key, 2, true);
+        assert_eq!(pool.order(key, 3), [2, 0, 1]);
+    }
     #[test]
     fn proxy_addresses() {
         let p = super::proxy(
