@@ -88,6 +88,18 @@ struct App {
     sessions: Mutex<Vec<Weak<Session>>>,
 }
 impl App {
+    // Only the supervised parent consumes these control transitions.
+    fn report_peer(&self, peer: Option<std::net::SocketAddr>) {
+        use std::io::Write;
+        if self.cfg.managed {
+            let mut out = std::io::stdout().lock();
+            let _ = match peer {
+                Some(addr) => writeln!(out, "PEER {addr}"),
+                None => writeln!(out, "DISCONNECTED"),
+            };
+        }
+    }
+
     fn start(&self, up: ws::Upgraded, role: Role) -> Result<Arc<Session>> {
         let mut cfg = MuxConfig::new(up.info.version, self.cfg.secure());
         cfg.max_streams = self.cfg.max.max(self.cfg.per);

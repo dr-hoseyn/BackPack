@@ -65,7 +65,9 @@ def endpoint(binary, directory, role, engine, config, expect_probe_failure=False
             output = log.read().decode(errors="replace")
             if expect_probe_failure and "authenticated WSSMux probe failed" not in output:
                 raise RuntimeError("client did not reject unauthenticated peer")
-            if f"engine={engine}" not in output or "worker:" in output and "exit status" in output:
+            if (f"engine={engine}" not in output
+                    or (engine == "rust" and "engine=go" in output)
+                    or ("worker:" in output and "exit status" in output)):
                 raise RuntimeError(f"{role} did not run {engine}\n{output[-1400:]}")
 
 

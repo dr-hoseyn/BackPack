@@ -12,7 +12,31 @@ import (
 	"testing"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/metrics"
 )
+
+func TestWSSMuxWorkerStatus(t *testing.T) {
+	metrics.ClearPeer()
+	defer metrics.ClearPeer()
+	var w workerStatus
+	var ctl engineControl
+	check := func(data, want string) {
+		t.Helper()
+		if n, err := w.Write([]byte(data)); err != nil || n != len(data) {
+			t.Fatalf("write: %d %v", n, err)
+		}
+		if got := metrics.SnapshotPeer(); got != want || ctl.Status().Connected != (want != "") {
+			t.Fatalf("peer %q, want %q", got, want)
+		}
+	}
+	check("LISTEN\nPE", "")
+	check("ER 127.0.0.1:443", "")
+	check("\nSTATUS 123\nPEER invalid\n", "127.0.0.1:443")
+	check(strings.Repeat("x", 256), "127.0.0.1:443")
+	check("DISCONNECTED\nPEER 127.0.0.1:0\n", "127.0.0.1:443")
+	check("DISCONNECTED\nPEER [::1]:443\n", "[::1]:443")
+	check("DISCONNECTED\n", "")
+}
 
 func nativeConfig() *config.Config {
 	cfg := new(config.Config)

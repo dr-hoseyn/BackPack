@@ -113,6 +113,7 @@ async fn generation(app: Arc<App>) -> Result<()> {
         heartbeat_3s: up.info.heartbeat_3s,
     };
     let socket = up.framed()?;
+    app.report_peer(Some(app.cfg.hub));
     let (demand, mut rx) = mpsc::channel(app.cfg.sessions);
     let mut tasks = JoinSet::new();
     let epoch = owner();
@@ -150,6 +151,7 @@ async fn generation(app: Arc<App>) -> Result<()> {
         Side::First(r) => r,
         _ => Ok(()),
     };
+    app.report_peer(None);
     epoch.request_stop();
     finish(&mut tasks).await;
     // A Go hub can shut down without a WebSocket close frame. Only

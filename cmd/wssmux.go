@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/backpack/backpack/config"
+	"github.com/backpack/backpack/internal/metrics"
 	transport "github.com/backpack/backpack/internal/server/transport"
 	"github.com/backpack/backpack/internal/utils/network"
 	utls "github.com/refraction-networking/utls"
@@ -233,7 +234,41 @@ func workerAddress(ips []netip.Addr, port string) (string, error) {
 	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
+// workerStatus receives stdout from one supervised worker. Ignore diagnostics
+// and discard oversized lines in full, even across os/exec copy boundaries.
+type workerStatus struct {
+	line [128]byte
+	n    int
+}
+
+func (w *workerStatus) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b != '\n' {
+			if w.n < len(w.line) {
+				w.line[w.n] = b
+				w.n++
+			}
+			continue
+		}
+		if w.n < len(w.line) {
+			line := string(w.line[:w.n])
+			if line == "DISCONNECTED" {
+				metrics.ClearPeer()
+			} else if addr, ok := strings.CutPrefix(line, "PEER "); ok {
+				if peer, err := netip.ParseAddrPort(addr); err == nil && peer.Port() != 0 {
+					metrics.ReportPeer(peer.String())
+				}
+			}
+		}
+		w.n = 0
+	}
+	return len(p), nil
+}
+
 func (p *rustPlan) serve(ctx context.Context, worker *os.File) error {
+	metrics.ClearPeer()
+	// Wait drains stdout before returning, including on an unexpected exit.
+	defer metrics.ClearPeer()
 	setup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	env, secret, err := p.inputs(setup)
 	cancel()
@@ -244,7 +279,7 @@ func (p *rustPlan) serve(ctx context.Context, worker *os.File) error {
 	proc := exec.CommandContext(ctx, "/proc/self/fd/3", p.role, "--supervised")
 	proc.ExtraFiles = []*os.File{worker}
 	proc.Env = env
-	proc.Stdout, proc.Stderr = os.Stdout, os.Stderr
+	proc.Stdout, proc.Stderr = &workerStatus{}, os.Stderr
 	stdin, err := proc.StdinPipe()
 	if err != nil {
 		return err

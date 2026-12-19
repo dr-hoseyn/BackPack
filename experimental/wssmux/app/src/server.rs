@@ -163,6 +163,7 @@ impl Pool {
 }
 async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
     let mut ctx = scope(app.halt.token(), 15);
+    let peer = tcp.peer_addr().ok();
     let link = match &app.cfg.security {
         Security::Listen(tls) => ws::Link::secure(tls.accept(tcp, &mut ctx).await?, app.cfg.bound)?,
         Security::Plain => ws::Link::plain(tcp),
@@ -191,7 +192,11 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
             let previous = {
                 let mut state = pool.state.lock().unwrap();
                 state.demand.0.clear();
-                state.current.replace(epoch.clone())
+                // Serialize reports with replacement so a retiring control
+                // cannot clear its successor's live peer.
+                let old = state.current.replace(epoch.clone());
+                app.report_peer(peer);
+                old
             };
             if let Some(old) = previous {
                 old.end.request_stop()
@@ -213,7 +218,8 @@ async fn incoming(app: &App, pool: &Pool, tcp: Tcp) -> Result<()> {
                 .as_ref()
                 .is_some_and(|v| Arc::ptr_eq(v, &epoch))
             {
-                state.current = None
+                state.current = None;
+                app.report_peer(None);
             }
             pool.changed.notify_waiters();
             result
