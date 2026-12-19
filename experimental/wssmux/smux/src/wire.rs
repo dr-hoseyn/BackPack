@@ -80,6 +80,15 @@ pub(super) fn spawn(c: &Arc<Core>, socket: Carrier) -> JoinSet<()> {
     }
     jobs
 }
+impl Hub {
+    // Only trim after an entire ping interval without a stream. Registering
+    // even a short-lived stream resets the sample. Keep the carrier alive.
+    fn trim_due(&mut self) -> bool {
+        let empty = self.slots.is_empty();
+        std::mem::replace(&mut self.empty_since_ping, empty) && empty
+    }
+}
+
 async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> {
     let now = Instant::now();
     let (mut p, mut t) = (now + ping, now + check);
@@ -92,17 +101,23 @@ async fn heartbeat(c: Arc<Core>, ping: Duration, check: Duration) -> Result<()> 
         let now = Instant::now();
         let mut h = c.lock();
         h.check()?;
+        let mut retired = None;
         if now >= p {
-            p += ping;
+            p = now + ping;
             h.nop = true;
-            c.writer.notify_one()
+            c.writer.notify_one();
+            if h.trim_due() {
+                retired = Some((std::mem::take(&mut h.pool), std::mem::take(&mut h.rx_pool)));
+            }
         }
         if now >= t {
-            t += check;
+            t = now + check;
             if !h.pressured && !std::mem::take(&mut h.active) {
                 return Err(Error::Idle);
             }
         }
+        drop(h);
+        drop(retired);
     }
 }
 struct Input {
@@ -591,5 +606,20 @@ mod tests {
             }
             assert!(last.iter().all(|v| *v >= 8192 - 128))
         }
+    }
+    #[test]
+    fn cache_trimming_requires_an_uninterrupted_idle_interval() {
+        let mut h = super::super::tests::hub(1);
+        assert!(!h.trim_due());
+        h.register(2, Config::new(Version::V2, true), true).unwrap();
+        h.slots.clear();
+        assert!(!h.trim_due());
+        assert!(h.trim_due());
+        h.register(4, Config::new(Version::V2, true), true).unwrap();
+        assert!(!h.trim_due());
+        assert!(!h.trim_due());
+        h.slots.clear();
+        assert!(!h.trim_due());
+        assert!(h.trim_due());
     }
 }

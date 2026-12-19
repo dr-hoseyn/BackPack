@@ -8,6 +8,10 @@ For supervised TCP streams, a normal remote half-close delivers the remaining re
 
 The Rust server counts pending users against the stream capacity of each requested carrier. It retries unanswered requests after one second while a user is still waiting. The server can release spare WSSMux connections after a burst. Both peers must negotiate idle retirement and the client pool size. The server checks every five seconds and closes excess carriers after at least 60 seconds with no assigned users. A connected user keeps its carrier even if it sends no data. Run `python3 -B experimental/wssmux/interop/retirement.py ./backpack` on Linux to check expansion, retirement and reuse.
 
+### Idle memory
+
+Fresh Rust data carriers allocate their large WebSocket write buffers and fragmented smux payload buffers on demand. A carrier with no streams for an entire smux ping interval drops its cached send and receive buffers on the next ping. With the default 20-second interval, that normally takes 20 to 40 seconds after the last stream closes. This does not close the carrier or change the 12-second control timeout. Allocator reuse can keep memory resident after the buffers are dropped.
+
 ## Build the integrated executable
 
 From the repository root, install the Go toolchain specified in go.mod, rustup and Zig 0.15.2 on PATH. The workspace pins the Rust toolchain. The build uses Zig for musl C dependencies and rust-lld for the final worker. It embeds the worker into a single executable. No Rust toolchain or separate worker installation is needed on the target machine.

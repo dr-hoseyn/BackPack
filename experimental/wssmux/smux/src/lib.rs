@@ -265,6 +265,7 @@ struct Hub {
     payloads: usize,
     pool: Vec<Vec<u8>>,
     rx_pool: Vec<VecDeque<u8>>,
+    empty_since_ping: bool,
     failure: Option<Error>,
     pressured: bool,
     active: bool,
@@ -295,6 +296,7 @@ impl Hub {
         let slot = Slot::new(cfg, local);
         let sig = slot.sig.clone();
         self.slots.insert(id, slot);
+        self.empty_since_ping = false;
         #[cfg(feature = "diagnostics")]
         {
             self.stats.opened += 1;
@@ -431,6 +433,7 @@ impl Session {
             payloads: 0,
             pool: Vec::new(),
             rx_pool: Vec::new(),
+            empty_since_ping: false,
             failure: None,
             pressured: false,
             active: false,
@@ -864,6 +867,7 @@ mod tests {
             payloads: 0,
             pool: Vec::new(),
             rx_pool: Vec::new(),
+            empty_since_ping: false,
             failure: None,
             pressured: false,
             active: false,
