@@ -136,6 +136,24 @@ def interruption(binary, directory, server_config, client_config, user):
     print("PASS interrupted streams reset in both directions", flush=True)
 
 
+def backup_addresses(binary, directory, target):
+    ports = set()
+    while len(ports) < 3:
+        ports.add(free_port())
+    primary, backup, user = ports
+    shared = f'token = "{secrets.token_hex(24)}"\n'
+    config = shared + f'remote_addr = "127.0.0.1:{primary}"\nretry_interval = 1\n'
+    config += f'fallback_addrs = ["127.0.0.1:{backup}"]\n'
+    # Keep one client alive across both cuts. Each new server generates a
+    # fresh certificate, so reusing a previous hub's pin must fail.
+    with endpoint(binary, directory, "client", "rust", config) as client:
+        for hub in (primary, backup, primary):
+            server = shared + f'bind_addr = "127.0.0.1:{hub}"\nports = ["127.0.0.1:{user}={target}"]\n'
+            with endpoint(binary, directory, "server", "rust", server) as proc:
+                exchange(user, (proc, client))
+    print("PASS Rust primary -> backup -> primary with fresh pins", flush=True)
+
+
 def compatibility(binary, directory, target):
     # The server certificate is trusted by only one source at a time.
     for name in ("server", "other"):
@@ -170,6 +188,7 @@ def main():
         threading.Thread(target=udp.serve_forever, daemon=True).start()
         directory = Path(tmp)
         compatibility(binary, directory, echo.server_address[1])
+        backup_addresses(binary, directory, echo.server_address[1])
         for server, client in [("rust", "rust"), ("go", "rust"), ("rust", "go")]:
             hub, user = free_port(), free_port()
             while user == hub:

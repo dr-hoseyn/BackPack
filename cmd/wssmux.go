@@ -26,6 +26,7 @@ var errUseGo = errors.New("Rust worker unavailable")
 // Each worker belongs to a single validated configuration generation. Keep
 // credentials off argv and out of the environment, including generated keys.
 type rustPlan struct {
+	hubs              []rustHub
 	role, token, addr string
 	env               []string
 	retry             time.Duration
@@ -100,7 +101,7 @@ func planWSSMux(cfg *config.Config, role string, dualStack func() bool) (*rustPl
 		if c.Transport != config.WSSMUX {
 			return nil, ""
 		}
-		if len(c.FallbackTransports) > 0 || len(c.FallbackAddrs) > 0 || len(c.WSSMuxRoutes) > 0 ||
+		if len(c.FallbackTransports) > 0 || len(c.WSSMuxRoutes) > 0 ||
 			c.WSSAllowLegacyServer || c.HealthFailover || c.LoadBalance || c.Proxy != "" || c.Interface != "" ||
 			c.LocalAddr != "" || c.SOMark != 0 || c.MPTCP || c.MPTCPRequired || c.MSS != 0 || c.SOPinTCP ||
 			c.Sniffer || c.PPROF || c.AggressivePool {
@@ -123,25 +124,26 @@ func planWSSMux(cfg *config.Config, role string, dualStack func() bool) (*rustPl
 			return nil, "custom dial timeout"
 		}
 		p.set("DIAL", c.DialTimeout)
-		host, port, err := net.SplitHostPort(c.RemoteAddr)
-		if err != nil || host == "" {
-			return nil, "invalid hub address"
-		}
-		name := c.WSSServerName
-		if name == "" {
-			name = host
-		}
-		p.set("NAME", name)
-		p.addr = c.RemoteAddr
-		if c.EdgeIP != "" {
-			p.addr = net.JoinHostPort(c.EdgeIP, port)
+		for _, addr := range append([]string{c.RemoteAddr}, c.FallbackAddrs...) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil || host == "" {
+				return nil, "invalid hub address"
+			}
+			name := c.WSSServerName
+			if name == "" {
+				name = host
+			}
+			if c.EdgeIP != "" {
+				addr = net.JoinHostPort(c.EdgeIP, port)
+			}
+			p.hubs = append(p.hubs, rustHub{addr, name})
 		}
 		// Go augments the system roots with the configured PEM. The
 		// standalone Rust CA store only contains roots from that file.
 		if c.WSSCAFile != "" || simple {
 			return nil, "system CA selection"
 		}
-		p.probe = &network.WSSClientOptions{ServerName: name, HTTP11Only: true}
+		p.selectHub(0)
 	}
 	if frame < 1 || frame > 65536 || recv < 1 || recv > 2147483647 || stream < 1 || stream > recv {
 		return nil, "custom mux buffers"
@@ -164,6 +166,18 @@ func planWSSMux(cfg *config.Config, role string, dualStack func() bool) (*rustPl
 	p.set("RECV", recv)
 	p.set("STREAM", stream)
 	return p, ""
+}
+
+type rustHub struct {
+	addr, name string
+}
+
+// Each managed client exits on control loss. Advance even if the previous
+// probe succeeded but the worker could not establish its control channel.
+func (p *rustPlan) selectHub(index int) {
+	hub := p.hubs[index]
+	p.addr = hub.addr
+	p.probe = &network.WSSClientOptions{ServerName: hub.name, HTTP11Only: true}
 }
 
 // peerLeaf obtains the certificate only after WebSocketDialer has checked both
@@ -198,6 +212,7 @@ func (p *rustPlan) inputs(ctx context.Context) ([]string, []byte, error) {
 	field := func(data []byte) { b.Write(binary.BigEndian.AppendUint32(nil, uint32(len(data)))); b.Write(data) }
 	field([]byte(p.token))
 	addr := p.addr
+	env := p.env
 	if p.generate {
 		cert, err := network.GenerateSelfSigned("localhost")
 		if err != nil {
@@ -216,8 +231,9 @@ func (p *rustPlan) inputs(ctx context.Context) ([]string, []byte, error) {
 		}
 		field(leaf)
 		addr = peer
+		env = append(env, "W7_NAME="+p.probe.ServerName)
 	}
-	return append(p.env, "W7_HUB="+addr), b.Bytes(), nil
+	return append(env, "W7_HUB="+addr), b.Bytes(), nil
 }
 
 // workerStatus receives stdout from one supervised worker. Ignore diagnostics
@@ -311,6 +327,7 @@ func runRustWSSMux(ctx context.Context, cfg *config.Config, role string) bool {
 	}
 	defer worker.Close()
 	logger.Infof("wssmux engine=rust role=%s", role)
+	hub := 0
 	for ctx.Err() == nil {
 		err := p.serve(ctx, worker)
 		if ctx.Err() != nil {
@@ -322,6 +339,11 @@ func runRustWSSMux(ctx context.Context, cfg *config.Config, role string) bool {
 		}
 		if err != nil {
 			logger.Warnf("wssmux Rust worker: %v", err)
+		}
+		if len(p.hubs) > 1 {
+			hub = (hub + 1) % len(p.hubs)
+			p.selectHub(hub)
+			logger.Infof("wssmux Rust retrying endpoint %d/%d", hub+1, len(p.hubs))
 		}
 		select {
 		case <-ctx.Done():

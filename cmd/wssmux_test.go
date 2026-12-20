@@ -118,6 +118,28 @@ func TestWSSMuxWildcardWithoutDualStack(t *testing.T) {
 	}
 }
 
+func TestWSSMuxRustBackupHubs(t *testing.T) {
+	cfg := nativeConfig()
+	cfg.Client.FallbackAddrs = []string{"backup.example:9443", "[::1]:8443"}
+	check := func(want []rustHub) {
+		t.Helper()
+		p, reason := planWSSMux(cfg, "client", dualStackAvailable)
+		if p == nil || len(p.hubs) != len(want) {
+			t.Fatalf("unexpected hub plan: %s", reason)
+		}
+		for i, h := range want {
+			p.selectHub(i)
+			if p.addr != h.addr || p.probe.ServerName != h.name || !p.probe.HTTP11Only {
+				t.Fatalf("hub %d: %s %s", i, p.addr, p.probe.ServerName)
+			}
+		}
+	}
+	check([]rustHub{{"127.0.0.1:8443", "127.0.0.1"}, {"backup.example:9443", "backup.example"}, {"[::1]:8443", "::1"}})
+	cfg.Client.WSSServerName = "shared.example"
+	cfg.Client.EdgeIP = "192.0.2.1"
+	check([]rustHub{{"192.0.2.1:8443", "shared.example"}, {"192.0.2.1:9443", "shared.example"}, {"192.0.2.1:8443", "shared.example"}})
+}
+
 func TestWSSMuxCompatibilitySelection(t *testing.T) {
 	for _, test := range []struct {
 		name, role string
@@ -131,7 +153,8 @@ func TestWSSMuxCompatibilitySelection(t *testing.T) {
 			c.Client.WSSCAFile = "trusted.pem"
 		}},
 		{"legacy", "client", func(c *config.Config) { c.Client.WSSAllowLegacyServer = true }},
-		{"failover", "client", func(c *config.Config) { c.Client.FallbackAddrs = []string{"localhost:8444"} }},
+		{"health", "client", func(c *config.Config) { c.Client.HealthFailover = true }},
+		{"balance", "client", func(c *config.Config) { c.Client.LoadBalance = true }},
 		{"proxy", "client", func(c *config.Config) { c.Client.Proxy = "socks5://localhost:9000" }},
 		{"limits", "server", func(c *config.Config) { c.Server.BandwidthMbps = 5 }},
 		{"acme", "server", func(c *config.Config) { c.Server.ACMEDomain = "test.local" }},
