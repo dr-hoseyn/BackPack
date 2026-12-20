@@ -16,7 +16,7 @@ version:
 	@echo "VERSION -> $$(cat VERSION)"
 
 build: tidy
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) .
+	sh tools/build-backpack.sh $(BIN) "$(LDFLAGS)"
 
 vendor:
 	go mod tidy
@@ -35,7 +35,7 @@ ARMS   := 5 6 7
 
 release-linux:
 	mkdir -p dist
-	@for a in $(ARCHES); do 	  echo "  building linux/$$a"; 	  CGO_ENABLED=0 GOOS=linux GOARCH=$$a 	    go build -trimpath -ldflags "$(LDFLAGS)" -o dist/backpack-linux-$$a . || exit 1; 	done
+	@for a in $(ARCHES); do 	  echo "  building linux/$$a"; 	  GOOS=linux GOARCH=$$a 	    sh tools/build-backpack.sh dist/backpack-linux-$$a "$(LDFLAGS)" || exit 1; 	done
 	@for v in $(ARMS); do 	  echo "  building linux/armv$$v"; 	  CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=$$v 	    go build -trimpath -ldflags "$(LDFLAGS) -X github.com/backpack/backpack/internal/app.GOARM=$$v" 	    -o dist/backpack-linux-armv$$v . || exit 1; 	done
 
 # GitHub release assets: backpack_linux_<arch>.tar.gz, each containing a single
@@ -76,6 +76,8 @@ release: version release-linux
 sbom:
 	@mkdir -p release
 	@{ 	  echo "# Backpack $$(cat VERSION) — bill of materials"; 	  echo "#"; 	  echo "# Read out of the built binary, so it describes what was linked"; 	  echo "# rather than what go.mod asked for."; 	  echo "#"; 	  echo "# Verify a binary you downloaded against this with:"; 	  echo "#     go version -m ./backpack"; 	  echo; 	  go version -m dist/backpack-linux-amd64; 	} > release/SBOM.txt
+	@printf '\n# Embedded WSSMux worker (Linux amd64 and arm64)\n' >> release/SBOM.txt
+	@cd experimental/wssmux && cargo tree --locked -p wssmux --target x86_64-unknown-linux-musl -e normal,build >> ../../release/SBOM.txt
 	@echo "SBOM -> release/SBOM.txt"
 
 # reproducible checks that two builds of the same source are byte-identical.
@@ -86,8 +88,8 @@ sbom:
 # the whole point of a reproducible build, since the property is only useful if
 # a third party can confirm it.
 reproducible:
-	@CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o /tmp/backpack-repro-a .
-	@CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o /tmp/backpack-repro-b .
+	@sh tools/build-backpack.sh /tmp/backpack-repro-a "$(LDFLAGS)"
+	@sh tools/build-backpack.sh /tmp/backpack-repro-b "$(LDFLAGS)"
 	@if cmp -s /tmp/backpack-repro-a /tmp/backpack-repro-b; then 	  echo "reproducible: two builds are byte-identical"; 	else 	  echo "NOT reproducible: two builds of the same source differ"; exit 1; 	fi
 	@rm -f /tmp/backpack-repro-a /tmp/backpack-repro-b
 

@@ -24,3 +24,6 @@ premium-fa.html
 idea.md
 todo.md
 fix-*.html
+
+# Built and embedded only for the target Linux architecture
+/cmd/wssmux-worker.bin

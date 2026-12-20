@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.31.0 — 2026-12-20
+
+- Linux amd64 and arm64 release builds now use the embedded Rust engine for
+  supported reverse TCP WSSMux tunnels. Keep the existing TOML. Set
+  `BP_WSSMUX_ENGINE=go` and restart either endpoint to switch back.
+  [Compatibility and limits](https://github.com/dr-hoseyn/BackPack/blob/v1.31.0/experimental/wssmux/README.md)
+- Improve carrier selection on lossy links, detect stalled connections and
+  signal interrupted streams between compatible peers. Update Go smux v2
+  flow control under load. [#323](https://github.com/dr-hoseyn/BackPack/pull/323)
+- Preserve IPv4 access to wildcard listeners on hosts without default
+  dual-stack sockets. Clients with `wss_ca_file` keep using Go so configured
+  certificates supplement the system trust store.
+
 ## v1.30.0 — 2026-12-15
 
 - WSSMux v2 sends groups of up to 16 ready frames without waiting for more

@@ -1,0 +1,285 @@
+package smux
+
+import (
+	"encoding/binary"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+)
+
+func beginEV(t *testing.T) *EvWindow {
+	t.Helper()
+	w := EvStart("enable", 3, time.Minute)
+	if w == nil {
+		t.Fatal("start")
+	}
+	t.Cleanup(func() { w.Finish(nil) })
+	return w
+}
+func resultEV(t *testing.T, w *EvWindow) func(int) uint64 {
+	t.Helper()
+	var p [EVBytes]byte
+	if w.Finish(p[:]) != EVBytes || w.Finish(p[:]) != 0 || w.Request() {
+		t.Fatal("export")
+	}
+	return func(i int) uint64 { return binary.LittleEndian.Uint64(p[8*(8+208+i):]) }
+}
+func TestObserverLife(t *testing.T) {
+	if EvOn() || EvStart("", 3, time.Second) != nil || EvStart("enable", 4, time.Second) != nil || EvStart("enable", 1, 11*time.Minute) != nil {
+		t.Fatal("off")
+	}
+	w := beginEV(t)
+	if EvStart("enable", 3, time.Minute) != nil {
+		t.Fatal("duplicate")
+	}
+	now := time.Now()
+	var x EvTrack
+	x.Delivery(1, 1, 1, 2, now, time.Second)
+	x.Delivery(1, 1, 9, 10, now.Add(time.Second), time.Second)
+	x.Delivery(1, 1, 8, 10, now.Add(2*time.Second), 0)
+	x.End(0)
+	x.End(1)
+	for range 2 {
+		x.Delivery(1, 0, 100, 100, now, time.Second)
+		x.Delivery(1, 0, 12, 12, now, 0)
+	}
+	x.End(0)
+	c := resultEV(t, w)
+	if c(0) != 7 || c(11) != 2 || c(12) != 1 || c(13) != 1 || c(14) != 1 || c(15) != 0 || c(18) != 17 || c(19) != 2e9 || c(25) != 1 || c(24) != 200 {
+		t.Fatal("boundary")
+	}
+}
+func TestObserverSlots(t *testing.T) {
+	w := beginEV(t)
+	var tracks [257]EvTrack
+	now := time.Now()
+	for i := range tracks {
+		tracks[i].Delivery(1, 1, 5, 10, now, time.Second)
+	}
+	if ev.data.active.Load() != 256 || ev.data.peak.Load() != 256 {
+		t.Fatal("slots")
+	}
+	tracks[0].End(1)
+	tracks[256].Delivery(1, 1, 1, 1, now, time.Second)
+	for i := range tracks {
+		tracks[i].End(1)
+	}
+	tracks[256].Delivery(1, 1, 1, 1, now, time.Second)
+	tracks[256].Delivery(1, 1, 99, 99, now, 0)
+	c := resultEV(t, w)
+	if c(12) != 257 || c(27) != 1 || c(15) != 256 || c(16) != 1 || c(17) != 256 || c(22) != 99 {
+		t.Fatal("lost slots")
+	}
+	w = beginEV(t)
+	tracks[256].End(0)
+	c = resultEV(t, w)
+	if c(14) != 0 {
+		t.Fatal("stale")
+	}
+}
+func TestObserverRetire(t *testing.T) {
+	w := beginEV(t)
+	g := w.gen
+	if enter(g, 0) == nil {
+		t.Fatal("pin")
+	}
+	if w.Finish(make([]byte, EVBytes)) != 0 || EvStart("enable", 1, time.Second) != nil {
+		t.Fatal("quiescence")
+	}
+	leave(0)
+	w = EvStart("enable", 2, 100*time.Millisecond)
+	if w == nil || enter(g, 0) != nil {
+		t.Fatal("generation")
+	}
+	var x EvTrack
+	x.Delivery(1, 1, 100, 100, time.Now(), time.Second)
+	select {
+	case <-w.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("alarm")
+	}
+	x.End(0)
+	c := resultEV(t, w)
+	if c(16) != 1 || c(17) != 1 || EvOn() {
+		t.Fatal("expiry")
+	}
+}
+func TestObserverSnapshots(t *testing.T) {
+	w := beginEV(t)
+	var wg sync.WaitGroup
+	var dst [EVBytes]byte
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var x EvTrack
+			for range 400 {
+				now := time.Now()
+				x.Delivery(1, 1, 1, 2, now, time.Second)
+				x.Delivery(1, 1, 22, 22, now, 0)
+				evFrame(22, false)
+				x.End(0)
+				w.Request()
+			}
+		}()
+	}
+	if !w.Request() {
+		runtime.Gosched()
+	}
+	limit := time.Now().Add(4 * time.Second)
+	for !w.Take(dst[:]) {
+		if time.Now().After(limit) {
+			t.Fatal("request")
+		}
+		runtime.Gosched()
+	}
+	wg.Wait()
+	c := resultEV(t, w)
+	if binary.LittleEndian.Uint64(dst[:]) != 2 || c(18) != 32*400*22 || c(14) != 32*400 || c(27) != 0 {
+		t.Fatal("parallel")
+	}
+}
+func TestObserverAlloc(t *testing.T) {
+	w := beginEV(t)
+	now := time.Now()
+	var x EvTrack
+	n := testing.AllocsPerRun(2000, func() {
+		x.Delivery(1, 1, 20, 20, now, time.Second)
+		x.Delivery(1, 1, 1, 2, now, time.Millisecond)
+		evFrame(11, false)
+		evFrame(1, true)
+		x.End(1)
+	})
+	t.Log("allocations", n)
+	if n != 0 {
+		t.Fatal(n)
+	}
+	resultEV(t, w)
+}
+
+func TestObserverResetWithLiveRelays(t *testing.T) {
+	var wg sync.WaitGroup
+	for round := 0; round < 12; round++ {
+		w := beginEV(t)
+		var ready sync.WaitGroup
+		ready.Add(8)
+		gate := make(chan struct{})
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var x EvTrack
+				now := time.Now()
+				x.Delivery(3, 1, 77, 77, now, time.Second)
+				ready.Done()
+				<-gate
+				for range 50 {
+					x.Delivery(3, 1, 10, 10, time.Now(), 0)
+					evFrame(10, false)
+					w.Request()
+				}
+				x.End(1)
+			}()
+		}
+		ready.Wait()
+		close(gate)
+		var dst [EVBytes]byte
+		n := w.Finish(dst[:])
+		if n != 0 && n != EVBytes {
+			t.Fatal("truncated output")
+		}
+		wg.Wait()
+		if EvOn() || w.Request() {
+			t.Fatal("dead generation")
+		}
+		next := beginEV(t)
+		c := resultEV(t, next)
+		if c(12) != 0 || c(13) != 0 || ev.data.active.Load() != 0 || ev.data.bins[0][0].total[3].Load() != 0 {
+			t.Fatal("cross-window state")
+		}
+	}
+}
+
+func TestObserverOutputSizes21(t *testing.T) {
+	if EvSized("enable", 3, time.Minute, 1) != nil {
+		t.Fatal("unbounded output accepted")
+	}
+	for _, size := range []int{EVBytes, EVSmall, EVLarge} {
+		w := EvSized("enable", 3, time.Minute, size)
+		if w == nil {
+			t.Fatal("disabled")
+		}
+		var x EvTrack
+		now := time.Now()
+		x.Delivery(1, 1, 1, 1, now, time.Second)
+		x.Delivery(1, 1, 71, 100, now.Add(time.Second), 0)
+		x.End(0)
+		x.Delivery(1, 0, 9, 10, now, time.Second)
+		x.Delivery(1, 0, 20, 20, now, 0)
+		x.End(0)
+		b := make([]byte, size+1)
+		b[size] = 211
+		if !w.Request() || w.Take(b[:size-1]) {
+			t.Fatal("request")
+		}
+		limit := time.Now().Add(2 * time.Second)
+		for !w.Take(b) {
+			if time.Now().After(limit) {
+				t.Fatal("reply")
+			}
+			runtime.Gosched()
+		}
+		check := func() {
+			value := func(i int) uint64 { return binary.LittleEndian.Uint64(b[8*i:]) }
+			stride := 208
+			if size == EVSmall {
+				stride = 48
+			}
+			j := 8 + stride
+			if value(3) != uint64(size) || b[size] != 211 || value(j+11) != 1 || value(j+13) != 1 || value(j+18) != 71 || value(j+19) != 1e9 || value(j+24) != 9 || value(j+1) != 101 {
+				t.Fatal("layout", size)
+			}
+			if size == EVLarge {
+				var s uint64
+				for i := 0; i < 8; i++ {
+					s += value(EVBytes/8 + i*4*208 + 208 + 1)
+				}
+				if s != 101 {
+					t.Fatal("shards")
+				}
+			}
+		}
+		check()
+		if w.Finish(b) != size {
+			t.Fatal("finish")
+		}
+		check()
+	}
+}
+func TestObserverConcurrentRequests21(t *testing.T) {
+	for _, size := range []int{EVSmall, EVLarge} {
+		w := EvSized("enable", 3, time.Minute, size)
+		if w == nil {
+			t.Fatal("activation")
+		}
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b := make([]byte, size)
+				for range 250 {
+					w.Request()
+					if w.Take(b) && binary.LittleEndian.Uint64(b[24:]) != uint64(size) {
+						t.Error("torn output")
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if w.Finish(make([]byte, size)) != size {
+			t.Fatal("final output")
+		}
+	}
+}

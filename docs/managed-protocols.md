@@ -214,4 +214,4 @@ Direct → UDP → Hysteria2 یا TUIC استفاده کن؛ این حالت ب�
 
 ---
 
-*Last verified against Backpack v1.30.0 (2026-12-15)*
+*Last verified against Backpack v1.31.0 (2026-12-20)*

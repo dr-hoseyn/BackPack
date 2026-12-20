@@ -30,4 +30,4 @@ temporary list does not grow with the total number of open sockets.
 
 ---
 
-*Last verified against Backpack v1.30.0 (2026-12-15)*
+*Last verified against Backpack v1.31.0 (2026-12-20)*
