@@ -257,16 +257,23 @@ fn carrier(
     opts: Options,
     info: Negotiated,
 ) -> Upgraded {
-    let input = Input::new(link.rx, tail);
+    let (rx, tx) = (link.rx, link.tx);
+    #[cfg(target_os = "linux")]
+    let (rx, tx) = if info.route == Route::Data && info.data_heartbeat_4s && !raw {
+        wssmux_transport::tune_data_carrier(rx, tx)
+    } else {
+        (rx, tx)
+    };
+    let input = Input::new(rx, tail);
     let limits = if info.route == Route::Control {
         Limits::CONTROL
     } else {
         opts.limits
     };
     let carrier = if raw {
-        Carrier::Raw(input, link.tx)
+        Carrier::Raw(input, tx)
     } else {
-        Carrier::Framed(Socket::open(input, link.tx, server, limits))
+        Carrier::Framed(Socket::open(input, tx, server, limits))
     };
     Upgraded { carrier, info }
 }

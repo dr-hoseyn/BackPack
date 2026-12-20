@@ -16,6 +16,8 @@ With negotiated data heartbeats and idle retirement, a new user arriving while a
 
 When both Rust workers negotiate data heartbeats, the server can send the stream SYN and a short target prelude in one WebSocket message. Up to 512 bytes including the target, optional PROXY header and immediately available user data fit in the first compact PUSH. Server-first protocols proceed without waiting for user data. Existing streams stay on their original carrier.
 
+On Linux, each Rust worker checks the allowed and available TCP congestion control lists when upgrading a framed WSS data connection with a negotiated four-second heartbeat. If both lists include `bbr` and the socket uses `cubic`, the worker tries BBR on that socket to improve throughput on lossy paths. Missing procfs entries or rejected socket options leave the connection usable with its original policy. Control, probe, legacy and application sockets keep their existing settings. No system default or persistent configuration is changed. Higher throughput can increase queueing delay on a saturated link.
+
 ### Idle memory
 
 Managed peers also negotiate `X-Backpack-Mux-Heartbeat: 4` separately on each framed WSS data connection. Both ends send a smux keepalive every four seconds. After 12 seconds without an incoming frame, sampled at four-second intervals, the affected carrier normally expires in 12 to 16 seconds. Local receive backpressure suspends expiry. Streams on that carrier must reconnect. Other carriers remain available. Without mutual support, data keepalives retain the 20-second interval and 40-second silence threshold.

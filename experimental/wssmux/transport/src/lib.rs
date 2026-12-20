@@ -104,6 +104,52 @@ enum Output {
     Plain(tcp::OwnedWriteHalf),
     Tls(WriteHalf<Secure>),
 }
+
+#[cfg(target_os = "linux")]
+fn bbr_available(mut read: impl FnMut(&str) -> io::Result<String>) -> bool {
+    [
+        "/proc/sys/net/ipv4/tcp_allowed_congestion_control",
+        "/proc/sys/net/ipv4/tcp_available_congestion_control",
+    ]
+    .iter()
+    .all(|path| read(path).is_ok_and(|list| list.split_whitespace().any(|name| name == "bbr")))
+}
+
+#[cfg(target_os = "linux")]
+fn is_cubic(name: &[u8]) -> bool {
+    // Linux may return a NUL-padded TCP_CA_NAME_MAX buffer.
+    name.split(|b| *b == 0).next() == Some(b"cubic")
+}
+
+/// Prefer an already available BBR for authenticated Rust data carriers.
+/// Reunite the matching TLS halves briefly to borrow the original socket.
+/// This keeps pending handshakes and established links at one fd each.
+#[cfg(target_os = "linux")]
+pub fn tune_data_carrier(rx: Rx, tx: Tx) -> (Rx, Tx) {
+    use socket2::SockRef;
+    if !bbr_available(|path| std::fs::read_to_string(path)) {
+        return (rx, tx);
+    }
+    match (rx, tx) {
+        (
+            Rx(Input::Tls(r)),
+            Tx {
+                inner: Output::Tls(w),
+                state: State::Open,
+            },
+        ) if r.is_pair_of(&w) => {
+            let tls = r.unsplit(w);
+            let socket = SockRef::from(tls.get_ref().0);
+            if socket.tcp_congestion().is_ok_and(|name| is_cubic(&name)) {
+                // A denied or unsupported option must not fail the tunnel.
+                let _ = socket.set_tcp_congestion(b"bbr");
+            }
+            split_secure(tls)
+        }
+        pair => pair,
+    }
+}
+
 pub struct Rx(Input);
 impl Rx {
     /// Larger plain application socket receives for the TCP forwarding path.
@@ -231,5 +277,38 @@ impl Tx {
         self.checked(r)?;
         self.state = State::Closed;
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod congestion_tests {
+    use super::*;
+
+    #[test]
+    fn bbr_requires_both_permission_and_availability() {
+        for (allowed, available, expected) in [
+            ("reno cubic bbr\n", "reno bbr cubic", true),
+            ("reno cubic", "reno cubic bbr", false),
+            ("bbr", "reno cubic", false),
+            ("bbr2", "bbr", false),
+        ] {
+            let mut lists = [allowed, available].into_iter();
+            assert_eq!(
+                bbr_available(|_| Ok(lists.next().unwrap().into())),
+                expected
+            );
+        }
+        assert!(!bbr_available(|_| Err(
+            io::ErrorKind::PermissionDenied.into()
+        )));
+    }
+
+    #[test]
+    fn preserve_non_cubic_socket_policy() {
+        assert!(is_cubic(b"cubic"));
+        assert!(is_cubic(b"cubic\0\0"));
+        for name in [b"reno".as_slice(), b"bbr", b"cubic2", b""] {
+            assert!(!is_cubic(name));
+        }
     }
 }
