@@ -3,6 +3,7 @@ mod client;
 mod control;
 mod datagram;
 mod relay;
+mod routes;
 mod server;
 mod settings;
 use settings::{Config, Security};
@@ -279,6 +280,11 @@ async fn run(app: Arc<App>) -> Result<()> {
             Side::First(out) => break out,
             #[cfg(feature = "diagnostics")]
             Side::Second(Some(line)) if line == "detail" => app.details(),
+            Side::Second(Some(line)) if line.starts_with("routes ") => {
+                if let Some(routes) = &app.cfg.routes {
+                    routes.lock().unwrap().update(&line)?;
+                }
+            }
             Side::Second(Some(line)) if line == "status" => app.stats(),
             Side::Second(Some(line)) if line == "drain" => {
                 app.users.close();

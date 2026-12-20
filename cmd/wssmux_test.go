@@ -140,6 +140,29 @@ func TestWSSMuxRustBackupHubs(t *testing.T) {
 	check([]rustHub{{"192.0.2.1:8443", "shared.example"}, {"192.0.2.1:9443", "shared.example"}, {"192.0.2.1:8443", "shared.example"}})
 }
 
+func TestRustRouting(t *testing.T) {
+	cfg := nativeConfig()
+	c := &cfg.Client
+	c.FallbackAddrs = []string{"backup.test:443"}
+	c.WSSMuxRoutes = map[string]config.WSSMuxRoute{"backup.test:443": {EdgeIP: "::1", ServerName: "edge.test"}}
+	c.LoadBalance = true
+	for _, health := range []bool{false, true} {
+		c.HealthFailover = health
+		p, reason := planWSSMux(cfg, "client", dualStackAvailable)
+		if p == nil || p.routing == nil || p.routing.spread == health || (p.routing.probe != nil) != health {
+			t.Fatalf("routing plan for health=%v: %s", health, reason)
+		}
+		p.selectHub(1)
+		if p.addr != "[::1]:443" || p.probe.ServerName != "edge.test" {
+			t.Fatal("route override lost")
+		}
+		p.selectHub(0)
+		if p.addr != c.RemoteAddr || p.probe.ServerName != "127.0.0.1" {
+			t.Fatal("override leaked to primary")
+		}
+	}
+}
+
 func TestWSSMuxCompatibilitySelection(t *testing.T) {
 	for _, test := range []struct {
 		name, role string
@@ -153,8 +176,6 @@ func TestWSSMuxCompatibilitySelection(t *testing.T) {
 			c.Client.WSSCAFile = "trusted.pem"
 		}},
 		{"legacy", "client", func(c *config.Config) { c.Client.WSSAllowLegacyServer = true }},
-		{"health", "client", func(c *config.Config) { c.Client.HealthFailover = true }},
-		{"balance", "client", func(c *config.Config) { c.Client.LoadBalance = true }},
 		{"proxy", "client", func(c *config.Config) { c.Client.Proxy = "socks5://localhost:9000" }},
 		{"limits", "server", func(c *config.Config) { c.Server.BandwidthMbps = 5 }},
 		{"acme", "server", func(c *config.Config) { c.Server.ACMEDomain = "test.local" }},

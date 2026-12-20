@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/binary"
@@ -27,6 +28,8 @@ var errUseGo = errors.New("Rust worker unavailable")
 // credentials off argv and out of the environment, including generated keys.
 type rustPlan struct {
 	hubs              []rustHub
+	active            int
+	routing           *rustRouting
 	role, token, addr string
 	env               []string
 	retry             time.Duration
@@ -101,8 +104,8 @@ func planWSSMux(cfg *config.Config, role string, dualStack func() bool) (*rustPl
 		if c.Transport != config.WSSMUX {
 			return nil, ""
 		}
-		if len(c.FallbackTransports) > 0 || len(c.WSSMuxRoutes) > 0 ||
-			c.WSSAllowLegacyServer || c.HealthFailover || c.LoadBalance || c.Proxy != "" || c.Interface != "" ||
+		if len(c.FallbackTransports) > 0 ||
+			c.WSSAllowLegacyServer || c.Proxy != "" || c.Interface != "" ||
 			c.LocalAddr != "" || c.SOMark != 0 || c.MPTCP || c.MPTCPRequired || c.MSS != 0 || c.SOPinTCP ||
 			c.Sniffer || c.PPROF || c.AggressivePool {
 			return nil, "client requires Go transport features"
@@ -124,17 +127,20 @@ func planWSSMux(cfg *config.Config, role string, dualStack func() bool) (*rustPl
 			return nil, "custom dial timeout"
 		}
 		p.set("DIAL", c.DialTimeout)
-		for _, addr := range append([]string{c.RemoteAddr}, c.FallbackAddrs...) {
+		addresses := append([]string{c.RemoteAddr}, c.FallbackAddrs...)
+		p.routing = newRustRouting(c, addresses)
+		for _, addr := range addresses {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil || host == "" {
 				return nil, "invalid hub address"
 			}
-			name := c.WSSServerName
+			route := c.WSSMuxRoutes[addr]
+			name := cmp.Or(route.ServerName, c.WSSServerName)
 			if name == "" {
 				name = host
 			}
-			if c.EdgeIP != "" {
-				addr = net.JoinHostPort(c.EdgeIP, port)
+			if edge := cmp.Or(route.EdgeIP, c.EdgeIP); edge != "" {
+				addr = net.JoinHostPort(edge, port)
 			}
 			p.hubs = append(p.hubs, rustHub{addr, name})
 		}
@@ -175,6 +181,7 @@ type rustHub struct {
 // Each managed client exits on control loss. Advance even if the previous
 // probe succeeded but the worker could not establish its control channel.
 func (p *rustPlan) selectHub(index int) {
+	p.active = index
 	hub := p.hubs[index]
 	p.addr = hub.addr
 	p.probe = &network.WSSClientOptions{ServerName: hub.name, HTTP11Only: true}
@@ -231,6 +238,11 @@ func (p *rustPlan) inputs(ctx context.Context) ([]string, []byte, error) {
 		}
 		field(leaf)
 		addr = peer
+		if p.routing != nil {
+			env = append(env, fmt.Sprintf("W7_ROUTING=%d", p.active))
+			p.routing.initial = p.routeTable(ctx, p.active)
+			field([]byte(p.routing.initial))
+		}
 		env = append(env, "W7_NAME="+p.probe.ServerName)
 	}
 	return append(env, "W7_HUB="+addr), b.Bytes(), nil
@@ -298,6 +310,10 @@ func (p *rustPlan) serve(ctx context.Context, worker *os.File) error {
 	clear(secret)
 	if writeErr != nil {
 		_ = stdin.Close()
+	}
+	if writeErr == nil && p.routing != nil {
+		stop := p.watchRoutes(ctx, stdin)
+		defer stop()
 	}
 	if err = proc.Wait(); err != nil {
 		return err
