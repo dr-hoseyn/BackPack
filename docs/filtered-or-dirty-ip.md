@@ -86,4 +86,4 @@ automatically, and can reach it through a CDN edge instead of the origin:
 
 ---
 
-*Last verified against Backpack v1.30.0 (2026-12-15)*
+*Last verified against Backpack v1.31.0 (2026-12-20)*

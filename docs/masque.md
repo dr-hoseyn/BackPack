@@ -148,4 +148,4 @@ Xray ارائه نمی‌شود. گواهی TLS معتبر یا CA خصوصی د
 
 ---
 
-*Last verified against Backpack v1.30.0 (2026-12-15)*
+*Last verified against Backpack v1.31.0 (2026-12-20)*

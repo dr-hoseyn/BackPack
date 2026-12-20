@@ -1,6 +1,6 @@
 # dr-hoseyn fork
 
-Linux amd64 and arm64 Makefile builds now default to [Rust for supported WSSMux tunnels](experimental/wssmux/README.md). Existing TOML continues to use `transport = "wssmux"`. Set `BP_WSSMUX_ENGINE=go` to use Go.
+**v1.31.0** Linux amd64 and arm64 Makefile builds now default to [Rust for supported WSSMux tunnels](experimental/wssmux/README.md). Existing TOML continues to use `transport = "wssmux"`. Set `BP_WSSMUX_ENGINE=go` to use Go.
 
 **v1.30.0** batches ready WSSMux v2 frames during bulk transfers and adds
 experimental [WSSMux over Linux MPTCP](tools/hybrid/README.md).

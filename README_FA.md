@@ -1,6 +1,6 @@
 # فورک dr-hoseyn
 
-در ساخت لینوکس amd64 و arm64 با Makefile، موتور پیش‌فرض [WSSMux برای تنظیمات پشتیبانی‌شده](experimental/wssmux/README.md) به Rust تغییر کرده است. مقدار `transport = "wssmux"` در TOML ثابت می‌ماند. برای بازگشت به Go، متغیر `BP_WSSMUX_ENGINE=go` را تنظیم و سرویس را دوباره اجرا کنید.
+**v1.31.0** در ساخت لینوکس amd64 و arm64 با Makefile، موتور پیش‌فرض [WSSMux برای تنظیمات پشتیبانی‌شده](experimental/wssmux/README.md) به Rust تغییر کرده است. مقدار `transport = "wssmux"` در TOML ثابت می‌ماند. برای بازگشت به Go، متغیر `BP_WSSMUX_ENGINE=go` را تنظیم و سرویس را دوباره اجرا کنید.
 
 **نسخهٔ v1.30.0** در انتقال‌های حجیم، فریم‌های آمادهٔ WSSMux نسخهٔ ۲ را
 به‌صورت گروهی می‌فرستد. [WSSMux روی MPTCP لینوکس](tools/hybrid/README.md)
