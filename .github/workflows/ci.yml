@@ -658,6 +658,7 @@ jobs:
       - name: Verify the embedded WSSMux server and client
         run: |
           python3 -B experimental/wssmux/interop/backpack.py dist/backpack-linux-amd64
+          python3 -B experimental/wssmux/interop/routing.py dist/backpack-linux-amd64
           python3 -B experimental/wssmux/interop/retirement.py dist/backpack-linux-amd64
           cd experimental/wssmux
           go run ./interop/testdata/keygen/main.go

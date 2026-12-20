@@ -1,16 +1,60 @@
 use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 pub async fn dial(app: &App, path: &str, stop: Stop) -> Result<ws::Upgraded> {
+    if path.starts_with("/tunnel")
+        && let Some(routes) = &app.cfg.routes
+    {
+        let candidates = routes.lock().unwrap().candidates();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(app.cfg.dial);
+        let mut remaining = candidates.len();
+        for route in candidates {
+            if stop.requested() {
+                return Err("stopped".into());
+            }
+            let budget =
+                deadline.saturating_duration_since(tokio::time::Instant::now()) / remaining as u32;
+            let security = Security::Dial(route.tls);
+            if let Ok(Ok(up)) = timeout(
+                budget,
+                dial_peer(app, path, stop.clone(), route.peer, &route.name, &security),
+            )
+            .await
+            {
+                return Ok(up);
+            }
+            remaining -= 1;
+        }
+        return Err("no available WSSMux route".into());
+    }
+    dial_peer(
+        app,
+        path,
+        stop,
+        app.cfg.hub,
+        &app.cfg.name,
+        &app.cfg.security,
+    )
+    .await
+}
+
+async fn dial_peer(
+    app: &App,
+    path: &str,
+    stop: Stop,
+    hub: std::net::SocketAddr,
+    server_name: &str,
+    security: &Security,
+) -> Result<ws::Upgraded> {
     let mut ctx = scope(stop, app.cfg.dial);
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
-    let tcp = Tcp::connect(app.cfg.hub, &mut ctx).await?;
+    let tcp = Tcp::connect(hub, &mut ctx).await?;
     #[cfg(feature = "diagnostics")]
     let connected = started.elapsed();
-    let link = match &app.cfg.security {
+    let link = match security {
         Security::Plain => ws::Link::plain(tcp),
         Security::Dial(tls) => {
-            let name = app.cfg.name.clone().try_into()?;
+            let name = server_name.to_owned().try_into()?;
             ws::Link::secure(tls.connect(tcp, name, &mut ctx).await?, app.cfg.bound)?
         }
         _ => unreachable!(),
@@ -20,7 +64,7 @@ pub async fn dial(app: &App, path: &str, stop: Stop) -> Result<ws::Upgraded> {
     if app.cfg.raw && path.starts_with("/tunnel") {
         return Ok(ws::connect_legacy(
             link,
-            &app.cfg.name,
+            server_name,
             path,
             &app.cfg.token,
             app.cfg.opts,
@@ -30,7 +74,7 @@ pub async fn dial(app: &App, path: &str, stop: Stop) -> Result<ws::Upgraded> {
     }
     let upgraded = ws::connect(
         link,
-        &app.cfg.name,
+        server_name,
         path,
         &app.cfg.token,
         app.cfg.opts,

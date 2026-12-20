@@ -51,6 +51,7 @@ pub enum Security {
 }
 pub struct Config {
     pub hub: SocketAddr,
+    pub routes: Option<Mutex<routes::Routes>>,
     pub role: String,
     pub name: String,
     pub token: String,
@@ -182,10 +183,25 @@ impl Config {
             allow_raw: true,
             ..Default::default()
         };
+        let name = value("NAME", &hub.ip().to_string());
+        let routes = match (&security, env::var("W7_ROUTING")) {
+            (Security::Dial(tls), Ok(index)) if managed => {
+                let control = routes::Route {
+                    id: index.parse()?,
+                    peer: hub,
+                    name: name.clone(),
+                    tls: tls.clone(),
+                };
+                let line = String::from_utf8(field(&mut input, 16 * 1024 * 1024)?)?;
+                Some(Mutex::new(routes::Routes::new(control, &line)?))
+            }
+            _ => None,
+        };
         Ok(Self {
             role,
             hub,
-            name: value("NAME", &hub.ip().to_string()),
+            name,
+            routes,
             token,
             security,
             bound,
