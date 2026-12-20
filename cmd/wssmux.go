@@ -35,7 +35,7 @@ type rustPlan struct {
 
 func (p *rustPlan) set(k string, v any) { p.env = append(p.env, fmt.Sprint("W7_", k, "=", v)) }
 
-func planWSSMux(cfg *config.Config, role string) (*rustPlan, string) {
+func planWSSMux(cfg *config.Config, role string, dualStack func() bool) (*rustPlan, string) {
 	s, c := &cfg.Server, &cfg.Client
 	p := &rustPlan{role: role, retry: time.Second}
 	p.set("ADMIN", 1)
@@ -60,6 +60,15 @@ func planWSSMux(cfg *config.Config, role string) (*rustPlan, string) {
 		}
 		if _, err := netip.ParseAddrPort(p.addr); err != nil {
 			return nil, "non-literal bind address"
+		}
+		// Rust binds [::] with the kernel default IPV6_V6ONLY. Let Go
+		// choose the address family if that would lose IPv4 clients.
+		wildcard := strings.HasPrefix(p.addr, "[::]:")
+		for _, rule := range rules {
+			wildcard = wildcard || strings.HasPrefix(rule, "[::]:")
+		}
+		if wildcard && !dualStack() {
+			return nil, "wildcard listener requires Go address selection"
 		}
 		if s.MaxConnections < 0 || s.MaxConnections > 65536 || s.MuxCon > 65536 {
 			return nil, "admission limits"
@@ -127,13 +136,12 @@ func planWSSMux(cfg *config.Config, role string) (*rustPlan, string) {
 		if c.EdgeIP != "" {
 			p.addr = net.JoinHostPort(c.EdgeIP, port)
 		}
-		if c.WSSCAFile != "" {
-			p.set("CA", c.WSSCAFile)
-		} else if simple {
-			return nil, "system CA selection for simple authentication"
-		} else {
-			p.probe = &network.WSSClientOptions{ServerName: name, HTTP11Only: true}
+		// Go augments the system roots with the configured PEM. The
+		// standalone Rust CA store only contains roots from that file.
+		if c.WSSCAFile != "" || simple {
+			return nil, "system CA selection"
 		}
+		p.probe = &network.WSSClientOptions{ServerName: name, HTTP11Only: true}
 	}
 	if frame < 1 || frame > 65536 || recv < 1 || recv > 2147483647 || stream < 1 || stream > recv {
 		return nil, "custom mux buffers"
@@ -208,30 +216,8 @@ func (p *rustPlan) inputs(ctx context.Context) ([]string, []byte, error) {
 		}
 		field(leaf)
 		addr = peer
-	} else if p.role == "client" {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, nil, err
-		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil || len(ips) == 0 {
-			return nil, nil, fmt.Errorf("cannot resolve WSSMux hub")
-		}
-		addr, err = workerAddress(ips, port)
-		if err != nil {
-			return nil, nil, err
-		}
 	}
 	return append(p.env, "W7_HUB="+addr), b.Bytes(), nil
-}
-
-// The worker accepts one literal address. Let the Go dialer handle
-// failover and Happy Eyeballs for multi-address CA-verified hubs.
-func workerAddress(ips []netip.Addr, port string) (string, error) {
-	if len(ips) != 1 {
-		return "", fmt.Errorf("%w: multiple hub addresses", errUseGo)
-	}
-	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
 // workerStatus receives stdout from one supervised worker. Ignore diagnostics
@@ -304,7 +290,7 @@ func (p *rustPlan) serve(ctx context.Context, worker *os.File) error {
 }
 
 func runRustWSSMux(ctx context.Context, cfg *config.Config, role string) bool {
-	p, reason := planWSSMux(cfg, role)
+	p, reason := planWSSMux(cfg, role, workerDualStack)
 	if p == nil && reason == "" {
 		return false
 	}

@@ -67,3 +67,15 @@ func releaseWorkerPages() {
 		}
 	}
 }
+
+// Probe the same default socket options used by the Rust listener.
+// Binding port zero avoids reserving any configured service port.
+func workerDualStack() bool {
+	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	only, err := unix.GetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)
+	return err == nil && only == 0 && unix.Bind(fd, &unix.SockaddrInet6{}) == nil
+}

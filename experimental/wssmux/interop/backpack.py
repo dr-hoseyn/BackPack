@@ -42,11 +42,13 @@ def free_port():
 
 
 @contextlib.contextmanager
-def endpoint(binary, directory, role, engine, config, expect_probe_failure=False):
+def endpoint(binary, directory, role, engine, config, expect_probe_failure=False, *, system_ca=None):
     path = directory / (role + ".toml")
     path.write_text(f'[{role}]\ntransport = "wssmux"\nskip_optz = true\n' + config)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "W7_"))}
-    if engine == "go":
+    if system_ca is not None:
+        env["SSL_CERT_FILE"] = str(system_ca)
+    elif engine == "go":
         env["BP_WSSMUX_ENGINE"] = "go"
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen([binary, "-c", path], env=env, cwd=directory,
@@ -134,6 +136,29 @@ def interruption(binary, directory, server_config, client_config, user):
     print("PASS interrupted streams reset in both directions", flush=True)
 
 
+def compatibility(binary, directory, target):
+    # The server certificate is trusted by only one source at a time.
+    for name in ("server", "other"):
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-days", "1", "-keyout", name + ".key", "-out", name + ".pem"],
+                       cwd=directory, check=True, stderr=subprocess.PIPE)
+    hub, user = free_port(), free_port()
+    while hub == user:
+        user = free_port()
+    shared = f'token = "{secrets.token_hex(24)}"\n'
+    server = shared + f'bind_addr = ":{hub}"\nports = ["{user}={target}"]\n'
+    server += f'tls_cert = "{directory}/server.pem"\ntls_key = "{directory}/server.key"\n'
+    client = shared + f'remote_addr = "127.0.0.1:{hub}"\nconnection_pool = 2\nretry_interval = 1\n'
+    for system, extra in (("server", "other"), ("other", "server")):
+        config = client + f'wss_ca_file = "{directory}/{extra}.pem"\n'
+        with endpoint(binary, directory, "server", "rust", server) as s, \
+                endpoint(binary, directory, "client", "go", config,
+                         system_ca=directory / (system + ".pem")) as c:
+            exchange(user, (c, s))
+    print("PASS wildcard IPv4 echo with system and additional CA roots", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -144,6 +169,7 @@ def main():
         udp.max_packet_size = 65535
         threading.Thread(target=udp.serve_forever, daemon=True).start()
         directory = Path(tmp)
+        compatibility(binary, directory, echo.server_address[1])
         for server, client in [("rust", "rust"), ("go", "rust"), ("rust", "go")]:
             hub, user = free_port(), free_port()
             while user == hub:

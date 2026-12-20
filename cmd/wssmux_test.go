@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -60,7 +59,7 @@ func TestWSSMuxDefaultRustPlan(t *testing.T) {
 	cfg.Server.MaxReceiveBuffer = 16 << 20
 	cfg.Server.MaxStreamBuffer = 8 << 20
 	cfg.Server.SO_RCVBUF = 8 << 20
-	plan, reason := planWSSMux(cfg, "server")
+	plan, reason := planWSSMux(cfg, "server", dualStackAvailable)
 	if plan == nil {
 		t.Fatal(reason)
 	}
@@ -94,14 +93,28 @@ func TestWSSMuxDefaultRustPlan(t *testing.T) {
 	if buf.Len() != 0 {
 		t.Fatal("unexpected data in admin input")
 	}
-	client, reason := planWSSMux(cfg, "client")
+	client, reason := planWSSMux(cfg, "client", dualStackAvailable)
 	if client == nil || client.probe == nil || client.probe.AllowLegacyServer {
 		t.Fatalf("missing authenticated probe %q", reason)
 	}
-	cfg.Client.WSSCAFile = "trusted.pem"
-	client, reason = planWSSMux(cfg, "client")
-	if client == nil || client.probe != nil || !strings.Contains(strings.Join(client.env, "\n"), "W7_CA=trusted.pem") {
-		t.Fatalf("explicit CA lost %q", reason)
+}
+
+func dualStackAvailable() bool { return true }
+
+func TestWSSMuxWildcardWithoutDualStack(t *testing.T) {
+	cfg := nativeConfig()
+	unavailable := func() bool { return false }
+	cfg.Server.Ports = []string{"127.0.0.1:8080"}
+	if p, _ := planWSSMux(cfg, "server", unavailable); p != nil {
+		t.Fatal("wildcard hub could lose IPv4")
+	}
+	cfg.Server.BindAddr = "127.0.0.1:8443"
+	if p, reason := planWSSMux(cfg, "server", unavailable); p == nil {
+		t.Fatal(reason)
+	}
+	cfg.Server.Ports = []string{"127.0.0.1:8080", "8081-8082"}
+	if p, _ := planWSSMux(cfg, "server", unavailable); p != nil {
+		t.Fatal("wildcard forwarding range could lose IPv4")
 	}
 }
 
@@ -112,6 +125,11 @@ func TestWSSMuxCompatibilitySelection(t *testing.T) {
 	}{
 		{"hybrid", "client", func(c *config.Config) { c.Client.Transport = config.WSSMUXMPTCP }},
 		{"plain", "server", func(c *config.Config) { c.Server.Transport = config.WSMUX }},
+		{"custom CA", "client", func(c *config.Config) { c.Client.WSSCAFile = "trusted.pem" }},
+		{"simple CA", "client", func(c *config.Config) {
+			c.Client.SimpleAuth = true
+			c.Client.WSSCAFile = "trusted.pem"
+		}},
 		{"legacy", "client", func(c *config.Config) { c.Client.WSSAllowLegacyServer = true }},
 		{"failover", "client", func(c *config.Config) { c.Client.FallbackAddrs = []string{"localhost:8444"} }},
 		{"proxy", "client", func(c *config.Config) { c.Client.Proxy = "socks5://localhost:9000" }},
@@ -125,20 +143,10 @@ func TestWSSMuxCompatibilitySelection(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := nativeConfig()
 			test.change(cfg)
-			if p, _ := planWSSMux(cfg, test.role); p != nil {
+			if p, _ := planWSSMux(cfg, test.role, dualStackAvailable); p != nil {
 				t.Fatal("unsupported configuration selected Rust")
 			}
 		})
-	}
-}
-
-func TestWSSMuxWorkerAddress(t *testing.T) {
-	ips := []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1")}
-	if _, err := workerAddress(ips, "443"); !errors.Is(err, errUseGo) {
-		t.Fatal(err)
-	}
-	if addr, err := workerAddress(ips[:1], "443"); err != nil || addr != "[2001:db8::1]:443" {
-		t.Fatal(addr, err)
 	}
 }
 
@@ -151,7 +159,7 @@ func TestWSSMuxWorkerExecFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	plan, reason := planWSSMux(nativeConfig(), "server")
+	plan, reason := planWSSMux(nativeConfig(), "server", dualStackAvailable)
 	if plan == nil {
 		t.Fatal(reason)
 	}
