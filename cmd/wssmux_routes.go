@@ -14,6 +14,7 @@ import (
 )
 
 type rustRouting struct {
+	initial   string
 	addresses []string
 	spread    bool
 	probe     func(context.Context, string, int) network.EndpointScore
@@ -91,6 +92,7 @@ func (p *rustPlan) watchRoutes(parent context.Context, w io.Writer) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		last := p.routing.initial
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -105,9 +107,15 @@ func (p *rustPlan) watchRoutes(parent context.Context, w io.Writer) func() {
 			if ctx.Err() != nil {
 				return
 			}
+			// Keep probing for DNS and certificate changes, but avoid rebuilding
+			// Rust TLS clients when pins, peers and preference are unchanged.
+			if table == last {
+				continue
+			}
 			if _, err := fmt.Fprintln(w, table); err != nil {
 				return
 			}
+			last = table
 		}
 	}()
 	return func() {

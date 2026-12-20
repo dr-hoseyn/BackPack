@@ -7,13 +7,13 @@ pub async fn dial(app: &App, path: &str, stop: Stop) -> Result<ws::Upgraded> {
         let candidates = routes.lock().unwrap().candidates();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(app.cfg.dial);
         let mut remaining = candidates.len();
-        for route in candidates {
+        for route in candidates.iter() {
             if stop.requested() {
                 return Err("stopped".into());
             }
             let budget =
                 deadline.saturating_duration_since(tokio::time::Instant::now()) / remaining as u32;
-            let security = Security::Dial(route.tls);
+            let security = Security::Dial(route.tls.clone());
             if let Ok(Ok(up)) = timeout(
                 budget,
                 dial_peer(app, path, stop.clone(), route.peer, &route.name, &security),

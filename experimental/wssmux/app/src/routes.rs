@@ -12,7 +12,7 @@ pub struct Route {
 
 pub struct Routes {
     control: Route,
-    available: Vec<Route>,
+    available: Arc<[Route]>,
     cursor: usize,
     spread: bool,
 }
@@ -21,7 +21,7 @@ impl Routes {
     pub fn new(control: Route, line: &str) -> Result<Self> {
         let mut routes = Self {
             control,
-            available: Vec::new(),
+            available: Arc::default(),
             cursor: 0,
             spread: false,
         };
@@ -56,7 +56,7 @@ impl Routes {
             });
         }
         next.sort_by_key(|r| r.id);
-        self.available = next;
+        self.available = next.into();
         self.spread = spread;
         if !spread {
             self.cursor = self
@@ -73,14 +73,33 @@ impl Routes {
         Ok(())
     }
 
-    pub fn candidates(&mut self) -> Vec<Route> {
-        let mut order = self.available.clone();
-        let start = self.cursor % order.len();
-        order.rotate_left(start);
+    // A dial keeps a consistent snapshot across awaits without holding the
+    // policy lock or cloning every endpoint's name and TLS client.
+    pub fn candidates(&mut self) -> Candidates {
+        let start = self.cursor % self.available.len();
         if self.spread {
             self.cursor = start + 1;
         }
-        order
+        Candidates {
+            peers: self.available.clone(),
+            start,
+        }
+    }
+}
+
+pub struct Candidates {
+    peers: Arc<[Route]>,
+    start: usize,
+}
+
+impl Candidates {
+    pub fn iter(&self) -> impl Iterator<Item = &Route> {
+        let (head, tail) = self.peers.split_at(self.start);
+        tail.iter().chain(head)
+    }
+
+    pub fn len(&self) -> usize {
+        self.peers.len()
     }
 }
 
@@ -108,23 +127,26 @@ mod tests {
         };
         let row = "0,127.0.0.1:444,616263,02";
         let mut routes = Routes::new(control, &format!("routes true 1 {row}")).unwrap();
-        assert_eq!(routes.candidates()[0].name, "abc");
-        assert_eq!(routes.candidates()[0].id, 1);
-        assert_eq!(routes.candidates()[0].id, 0);
+        assert_eq!(routes.candidates().iter().next().unwrap().name, "abc");
+        assert_eq!(routes.candidates().iter().next().unwrap().id, 1);
+        assert_eq!(routes.candidates().iter().next().unwrap().id, 0);
         routes.update(&format!("routes false 0 {row}")).unwrap();
         for _ in 0..3 {
-            let peers = routes.candidates();
-            assert_eq!(peers[0].peer.port(), 444);
-            assert_eq!(peers[1].id, 1);
+            let snapshot = routes.candidates();
+            let mut peers = snapshot.iter();
+            assert_eq!(peers.next().unwrap().peer.port(), 444);
+            assert_eq!(peers.next().unwrap().id, 1);
         }
         assert!(
             routes
                 .update("routes false 1 0,127.0.0.1:444,61,xx")
                 .is_err()
         );
-        assert_eq!(routes.candidates()[0].id, 0);
+        assert_eq!(routes.candidates().iter().next().unwrap().id, 0);
+        let old = routes.candidates();
         routes.update("routes false 0").unwrap();
+        assert_eq!(old.iter().map(|r| r.id).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(routes.candidates().len(), 1);
-        assert_eq!(routes.candidates()[0].id, 1);
+        assert_eq!(routes.candidates().iter().next().unwrap().id, 1);
     }
 }

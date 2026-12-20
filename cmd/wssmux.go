@@ -240,7 +240,8 @@ func (p *rustPlan) inputs(ctx context.Context) ([]string, []byte, error) {
 		addr = peer
 		if p.routing != nil {
 			env = append(env, fmt.Sprintf("W7_ROUTING=%d", p.active))
-			field([]byte(p.routeTable(ctx, p.active)))
+			p.routing.initial = p.routeTable(ctx, p.active)
+			field([]byte(p.routing.initial))
 		}
 		env = append(env, "W7_NAME="+p.probe.ServerName)
 	}
